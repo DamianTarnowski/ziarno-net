@@ -83,13 +83,13 @@ When an answer hits the output limit in the middle of a tool call, the arguments
 
 In an OpenAI voice session nothing is thrown, because the conversation goes on. The tool does not run either. When the output limit cut the call off, the model is told and can call the tool again, but only once in a row: if the next call is cut off too, `MaxOutputTokens` is too low for this tool. The `ResponseDone` message has the reason in `Error`.
 
-Other wrong arguments, such as a missing required field or a value outside an enum, go back to the model as an error so that it can try again. So does an argument with an unknown name when a declared one is missing: a misspelled optional filter would otherwise be ignored, and the tool would work on everything. Names are checked at the top level of the arguments, not inside nested objects. A call with blank arguments is refused when the tool has parameters. At any depth, Ziarno also refuses a number that is not a member of its enum and a number too large for `float` or `double`, because .NET would silently turn them into an undefined value or infinity. The error text is general; `Tools:DetailedErrors` adds the reason. With `ToolErrors: Fail` in the task, the turn ends with a `ToolCallException` instead.
+Other wrong arguments, such as a missing required field or a value outside an enum, go back to the model as an error so that it can try again. So does an argument with an unknown name when a declared one is missing: a misspelled optional filter would otherwise be ignored, and the tool would work on everything. Names are checked at the top level of the arguments, not inside nested objects. When OpenAI or a compatible server sends a call with blank arguments, or without them, it is refused if the tool has parameters and runs if it has none. At any depth, Ziarno also refuses a number that is not a member of its enum and a number too large for `float` or `double`, because .NET would silently turn them into an undefined value or infinity. The error text is general; `Tools:DetailedErrors` adds the reason. With `ToolErrors: Fail` in the task, the turn ends with a `ToolCallException` instead.
 
 With `ChatToolMode.None` in the options, a tool does not run even if the model calls one. The call stays in the answer, marked `InformationalOnly`, and you can keep it in the history: in the next request Ziarno tells the model that it was not executed.
 
 In the `Suggest` mode the user is not asked about a call that would be refused anyway.
 
-`MaxToolRounds`, `MaxToolCalls` and `MaxWriteCalls` limit one turn. When the limit of rounds or calls is reached, the model is asked for a final answer without tools. When the limit of writes is reached, further writes are refused and the turn goes on.
+`MaxToolRounds`, `MaxToolCalls` and `MaxWriteCalls` limit one turn. When the limit of rounds or calls is reached, the model is asked for a final answer without tools. When the limit of writes is reached, further writes are refused and the turn goes on. A write tool of one `Toolbox` that you add to another one counts once. A tool that writes several times inside takes a slot for every write.
 
 ## Many tools
 

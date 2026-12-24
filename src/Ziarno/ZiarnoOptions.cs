@@ -610,6 +610,22 @@ public sealed class ModelPricing
         }
     }
 
+    /// <summary>A voice conversation with this pricing costs nothing: only zeros, also in the audio and image rates.</summary>
+    internal bool IsFreeVoice
+    {
+        get
+        {
+            var price = Current;
+            return price.UseProviderCost != true && new[]
+            {
+                price.InputPerMillion, price.CachedInputPerMillion, price.OutputPerMillion, price.LongContextInputPerMillion,
+                price.LongContextCachedInputPerMillion, price.LongContextOutputPerMillion, price.AudioInputPerMillion,
+                price.CachedAudioInputPerMillion, price.AudioOutputPerMillion, price.ImageInputPerMillion, price.CachedImageInputPerMillion,
+                price.AudioInputPerMinute,
+            }.All(static rate => rate.GetValueOrDefault() == 0);
+        }
+    }
+
     private ModelPricing Merge(ModelPricing change) => new()
     {
         Currency = Currency,

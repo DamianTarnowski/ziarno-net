@@ -74,17 +74,23 @@ app.Use(async (http, next) =>
 });
 ```
 
-Limits are in the currency of your prices, which is US dollars for the built-in list. Give all models the same currency: `InMemoryLlmBudget` refuses a call priced in another currency than the spending it already holds. A cost that is already incurred in another currency, for example of a collected batch, is kept in a separate sum that the limit does not cover; read it with `Spent(tenant, user, currency)`. Put the middleware after `UseAuthentication`, and use an identifier that does not change, not a display name. A payer without a user has only the limits of the tenant.
+Limits are in the currency of your prices, which is US dollars for the built-in list. Give all models the same currency: `InMemoryLlmBudget` refuses a call priced in another currency than the spending it already holds. A cost that is already incurred in another currency, for example of a collected batch, is kept in a separate sum that the limit does not cover; read it with `Spent(tenant, user, currency)`. The reranker of Vertex counts in US dollars.
+
+The cost of a voice conversation is not known before the first response, so a budget that already counts in another currency refuses the conversation before it connects. Give the model, its fallbacks and the transcription of a voice task prices in the same currency.
+
+Put the middleware after `UseAuthentication`, and use an identifier that does not change, not a display name. A payer without a user has only the limits of the tenant.
 
 Before each request Ziarno reserves an estimated amount, and afterwards it settles the real cost. Calls running at the same time count against the same limit. The reservation is an estimate, so spending can end slightly above the limit, mostly when an answer is longer than expected. Set `MaxOutputTokens` in the task to keep the estimate close. When the limit is reached, the call fails with `LlmErrorKind.BudgetExceeded` before anything is sent, and `LlmException.Budget` tells you which limit it was.
 
 `RequireSubject` makes a call without a payer fail with an `InvalidOperationException`. Without it, a forgotten payer means a call without a limit, which is easy to miss in a background job.
 
-`InMemoryLlmBudget` counts inside one process and starts from zero after a restart. With several instances, implement `ILlmBudget` on your database. A PostgreSQL version is on the [roadmap](../ROADMAP.md).
+`InMemoryLlmBudget` counts inside one process and starts from zero after a restart. With several instances, implement `ILlmBudget` on your database. It has to accept a reservation with `AlreadyIncurred`, because that money is already spent, and to refuse one with `CostUnknown` when the currency is not its own. A PostgreSQL version is on the [roadmap](../ROADMAP.md).
 
 A budget does not see the calls to a model without a price; they go through with one warning per model in the log. Check that every paid model has a price. The [experimental](experimental-apis.md) option `RequirePricing` in `BudgetOptions` (`ZIARNO006`) refuses chat and embeddings of models without one. It looks only at calls with a payer, so use it together with `RequireSubject`.
 
 ## Background jobs
+
+A batch keeps the payer that was set when you sent it. A batch sent without one charges nobody, not even the tenant that collects the results; the log warns about it.
 
 The payer follows the asynchronous flow, and a job queue breaks that flow. Capture the context when you add the job and restore it when the job runs:
 

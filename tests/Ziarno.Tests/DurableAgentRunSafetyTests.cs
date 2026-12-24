@@ -97,6 +97,40 @@ public sealed class DurableAgentRunSafetyTests
         Assert.Equal((AgentRunStatus.Failed, "ToolExecutionUncertain"), (resumed.Run.Status, resumed.Run.ErrorCode));
     }
 
+    /// <summary>The journal failed before it accepted the call: the tool did not start, so the next worker runs it instead of closing the run.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Call_that_the_journal_did_not_accept_runs_after_a_resume(bool approved)
+    {
+        var store = new InMemoryAgentRunStore();
+        var journal = new PlainJournal(new InMemoryToolExecutionJournal()) { FailClaims = 1 };
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var request = Request(approved ? ToolWriteMode.Suggest : ToolWriteMode.AutoExecute);
+        DurableAgentRunner Worker() => new(Client(host), store, new Toolbox().Write(WriteFunction(() => writes++), trusted: true), toolJournal: journal);
+
+        if (approved)
+        {
+            var paused = await Worker().StartOrResumeAsync(request, Ct);
+            await Assert.ThrowsAsync<IOException>(() => Worker().ResolveApprovalAndResumeAsync("firma", "jan", paused.Run.RunId,
+                new AgentRunApprovalDecision(paused.Run.PendingApproval!.ApprovalId, Approved: true), request, Ct));
+            Assert.Null((await store.GetAsync("firma", paused.Run.RunId, Ct))!.ActiveToolCall);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<IOException>(() => Worker().StartOrResumeAsync(request, Ct));
+        }
+
+        Assert.Equal(0, writes);
+
+        var resumed = await Worker().StartOrResumeAsync(request, Ct);
+
+        Assert.Equal(AgentRunStatus.Completed, resumed.Run.Status);
+        Assert.Equal(1, writes);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -513,7 +547,11 @@ public sealed class DurableAgentRunSafetyTests
     /// <summary>A journal without the <see cref="IExistingToolExecutionJournal"/> capability.</summary>
     private sealed class PlainJournal(IToolExecutionJournal inner) : IToolExecutionJournal
     {
-        public Task<ToolExecutionClaim> ClaimAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default) => inner.ClaimAsync(request, lease, ct);
+        /// <summary>How many claims fail as if the connection to the database broke.</summary>
+        public int FailClaims { get; set; }
+
+        public Task<ToolExecutionClaim> ClaimAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default) =>
+            FailClaims-- > 0 ? throw new IOException("The connection to the database broke.") : inner.ClaimAsync(request, lease, ct);
         public Task<ToolExecutionClaim> ClaimUndoAsync(string tenant, string id, string? actor, TimeSpan lease, CancellationToken ct = default) => inner.ClaimUndoAsync(tenant, id, actor, lease, ct);
         public Task CompleteAsync(string tenant, string id, Guid fence, ToolStoredResult result, CancellationToken ct = default) => inner.CompleteAsync(tenant, id, fence, result, ct);
         public Task MarkUncertainAsync(string tenant, string id, Guid fence, ToolExecutionFailure failure, CancellationToken ct = default) => inner.MarkUncertainAsync(tenant, id, fence, failure, ct);

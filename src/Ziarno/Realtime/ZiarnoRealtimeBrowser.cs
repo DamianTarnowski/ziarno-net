@@ -194,91 +194,76 @@ internal sealed partial class ZiarnoRealtimeBrowser(
         }
 
         var payer = LlmBudget.Subject ?? defaultPayer;
-        BudgetReservation? reservation = null;
-        if (budget is not null)
+        var order = health.Order(configured, static c => c.ModelAlias);
+        LlmException? last = null;
+        NotSupportedException? unsupported = null;
+        foreach (var candidate in order)
         {
+            var request = new RealtimeBrowserRequest(
+                candidate,
+                RealtimeCatalog.Merge(route, candidate, options),
+                Clamp(browser?.TokenLifetime ?? DefaultTokenLifetime, TimeSpan.FromSeconds(10), TimeSpan.FromHours(2)),
+                route.MaxSessionSeconds > 0 ? TimeSpan.FromSeconds(route.MaxSessionSeconds) : DefaultSessionLifetime,
+                Clamp(browser?.NewSessionWindow ?? DefaultNewSessionWindow, TimeSpan.FromSeconds(10), TimeSpan.FromHours(1)),
+                browser?.SafetyIdentifier is { Length: > 0 } user ? Hash(user) : null)
+            { ResumeHandle = resume };
+
+            // The reservation checks the budget before the credentials are issued; the side channel settles the cost, so it is released here.
+            var reservation = budget is null ? null : await BudgetGuard.ReserveVoiceAsync(
+                budget, payer, requirePayer, "Browser voice session", route.Task, candidate, cancellationToken).ConfigureAwait(false);
             try
             {
-                reservation = await BudgetGuard.ReserveAsync(
-                    budget, payer, requirePayer, "Browser voice session", route.Task, configured[0].ModelAlias, 0m,
-                    configured[0].Pricing?.Currency ?? "USD", cancellationToken).ConfigureAwait(false);
-            }
-            catch (LlmException ex)
-            {
-                ex.FillModel(configured[0].ModelAlias, configured[0].Provider, configured[0].ModelId);   // the error names the model
-                throw;
-            }
-        }
-
-        try
-        {
-            var order = health.Order(configured, static c => c.ModelAlias);
-            LlmException? last = null;
-            NotSupportedException? unsupported = null;
-            foreach (var candidate in order)
-            {
-                var request = new RealtimeBrowserRequest(
-                    candidate,
-                    RealtimeCatalog.Merge(route, candidate, options),
-                    Clamp(browser?.TokenLifetime ?? DefaultTokenLifetime, TimeSpan.FromSeconds(10), TimeSpan.FromHours(2)),
-                    route.MaxSessionSeconds > 0 ? TimeSpan.FromSeconds(route.MaxSessionSeconds) : DefaultSessionLifetime,
-                    Clamp(browser?.NewSessionWindow ?? DefaultNewSessionWindow, TimeSpan.FromSeconds(10), TimeSpan.FromHours(1)),
-                    browser?.SafetyIdentifier is { Length: > 0 } user ? Hash(user) : null)
-                { ResumeHandle = resume };
                 using var timeout = new CancellationTokenSource(connectTimeout);
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-                try
-                {
-                    var result = await action(provider(candidate.Provider), request, linked.Token).ConfigureAwait(false);
-                    health.Success(candidate.ModelAlias);
-                    LogIssued(logger, route.Task, candidate.ModelAlias, what);
-                    return result;
-                }
-                catch (NotSupportedException ex)
-                {
-                    // The provider does not support this path (e.g. Gemini without WebRTC). This is not a model failure, so the circuit breaker is unchanged.
-                    unsupported = ex;
-                }
-                catch (Exception ex) when (!cancellationToken.IsCancellationRequested
-                    && ex is LlmException or OperationCanceledException
-                    && ex is not LlmException { Kind: LlmErrorKind.BudgetExceeded, ProviderCode: LlmException.TransportAttemptLimitCode }
-                    && ex is not LlmException { Kind: LlmErrorKind.InvalidRequest, ProviderCode: LlmException.PrivateNetworkBlockedCode })
-                {
-                    var failure = ex as LlmException ?? new LlmException(
-                        LlmErrorKind.Timeout,
-                        $"{candidate.Provider} ({candidate.ModelId}): {what} — no answer within {connectTimeout.TotalSeconds:0} s.",
-                        candidate.Provider,
-                        candidate.ModelId,
-                        innerException: ex);
-                    failure.FillModel(candidate.ModelAlias, candidate.Provider, candidate.ModelId);   // the error names the model
-                    // A rejected request (400) can be caused by data from the browser (the SDP offer). It is recorded in the model state, but does not
-                    // open the circuit breaker: one user's invalid offer must not disable the model for everyone.
-                    health.Failure(candidate.ModelAlias, failure, breaker: failure.Kind != LlmErrorKind.InvalidRequest);
-                    LogFailed(logger, route.Task, candidate.ModelAlias, what, failure.Kind, failure.Message);
-                    last = failure;
-                }
+                var result = await action(provider(candidate.Provider), request, linked.Token).ConfigureAwait(false);
+                health.Success(candidate.ModelAlias);
+                LogIssued(logger, route.Task, candidate.ModelAlias, what);
+                return result;
             }
-
-            if (last is not null)
+            catch (NotSupportedException ex)
             {
-                throw last;
+                // The provider does not support this path (e.g. Gemini without WebRTC). This is not a model failure, so the circuit breaker is unchanged.
+                unsupported = ex;
             }
-
-            // Resuming at a provider without resumption (OpenAI) is an invalid browser request, not a server configuration error.
-            if (resume is not null)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested
+                && ex is LlmException or OperationCanceledException
+                && ex is not LlmException { Kind: LlmErrorKind.BudgetExceeded, ProviderCode: LlmException.TransportAttemptLimitCode }
+                && ex is not LlmException { Kind: LlmErrorKind.InvalidRequest, ProviderCode: LlmException.PrivateNetworkBlockedCode })
             {
-                throw new ArgumentException($"Ziarno: the model of voice task '{route.Task}' does not resume conversations with a handle.", nameof(browser), unsupported);
+                var failure = ex as LlmException ?? new LlmException(
+                    LlmErrorKind.Timeout,
+                    $"{candidate.Provider} ({candidate.ModelId}): {what} — no answer within {connectTimeout.TotalSeconds:0} s.",
+                    candidate.Provider,
+                    candidate.ModelId,
+                    innerException: ex);
+                failure.FillModel(candidate.ModelAlias, candidate.Provider, candidate.ModelId);   // the error names the model
+                // A rejected request (400) can be caused by data from the browser (the SDP offer). It is recorded in the model state, but does not
+                // open the circuit breaker: one user's invalid offer must not disable the model for everyone.
+                health.Failure(candidate.ModelAlias, failure, breaker: failure.Kind != LlmErrorKind.InvalidRequest);
+                LogFailed(logger, route.Task, candidate.ModelAlias, what, failure.Kind, failure.Message);
+                last = failure;
             }
-
-            throw new InvalidOperationException($"Ziarno: voice task '{route.Task}' — {what} is not supported by the providers of its models.", unsupported);
+            finally
+            {
+                if (reservation is not null)
+                {
+                    await BudgetGuard.SettleAsync(budget!, reservation, 0m, logger).ConfigureAwait(false);
+                }
+            }
         }
-        finally
+
+        if (last is not null)
         {
-            if (reservation is not null && budget is not null)
-            {
-                await BudgetGuard.SettleAsync(budget, reservation, 0m, logger).ConfigureAwait(false);
-            }
+            throw last;
         }
+
+        // Resuming at a provider without resumption (OpenAI) is an invalid browser request, not a server configuration error.
+        if (resume is not null)
+        {
+            throw new ArgumentException($"Ziarno: the model of voice task '{route.Task}' does not resume conversations with a handle.", nameof(browser), unsupported);
+        }
+
+        throw new InvalidOperationException($"Ziarno: voice task '{route.Task}' — {what} is not supported by the providers of its models.", unsupported);
     }
 
     /// <summary>Tool name as at the providers: 1–128 characters from letters, digits, "_", "-" and ".".</summary>

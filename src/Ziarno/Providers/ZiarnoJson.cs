@@ -172,13 +172,18 @@ public static class ZiarnoJson
     /// <see cref="FunctionCallContent.CreateFromParsedArguments{TEncoding}"/>. For text that is not a JSON object (cut off at the
     /// output limit, corrupted): <c>Arguments</c> = <c>null</c>, <c>Exception</c> holds the read error (as in MEAI) and the raw text
     /// (at most <see cref="MaxRawToolArgumentsChars"/> characters) is under <see cref="ZiarnoKeys.RawToolArguments"/>.
-    /// <para>Null = no arguments (<c>{}</c>). Blank text also gives empty <c>Arguments</c> without an <c>Exception</c>, because many servers
-    /// send it for a tool without parameters, but the blank text stays under <see cref="ZiarnoKeys.RawToolArguments"/>: Ziarno's tool loops do
+    /// <para>Null = no arguments (<c>{}</c>). Blank text and the text <c>null</c> also give empty <c>Arguments</c> without an <c>Exception</c>, because
+    /// many servers send them for a tool without parameters, but the blank text stays under <see cref="ZiarnoKeys.RawToolArguments"/>: Ziarno's tool loops do
     /// not run a tool that declares parameters with such a call and tell the model to send <c>{}</c> when it wants none. An application with
     /// its own loop should do the same.</para>
     /// </summary>
     public static FunctionCallContent CreateFunctionCall(string callId, string name, string? argumentsJson)
     {
+        if (argumentsJson is not null && argumentsJson.AsSpan().Trim() is "null")
+        {
+            argumentsJson = "";
+        }
+
         var call = FunctionCallContent.CreateFromParsedArguments(argumentsJson ?? "", callId, name, static json => ParseArguments(json));
         if (call.Exception is not null || string.IsNullOrWhiteSpace(argumentsJson))
         {
@@ -187,6 +192,9 @@ public static class ZiarnoJson
 
         return call;
     }
+
+    /// <summary>Argument text that gives no argument and is not the object <c>{}</c>: blank or <c>null</c>.</summary>
+    internal static bool IsBlankArguments(string? argumentsJson) => argumentsJson is null || argumentsJson.AsSpan().Trim() is "" or "null";
 
     /// <summary>
     /// Tool call from arguments given as a JSON element (Gemini, Ollama). A missing element or <c>null</c> = no arguments;
@@ -329,7 +337,7 @@ public static class ZiarnoJson
 
         try
         {
-            using var recorded = JsonDocument.Parse(string.IsNullOrWhiteSpace(recordedJson) ? "{}" : SerializeArguments(ParseArguments(recordedJson)));
+            using var recorded = JsonDocument.Parse(IsBlankArguments(recordedJson) ? "{}" : SerializeArguments(ParseArguments(recordedJson)));
             using var current = JsonDocument.Parse(SerializeArguments(call.Arguments));
             return JsonElement.DeepEquals(recorded.RootElement, current.RootElement);
         }

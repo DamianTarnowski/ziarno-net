@@ -397,10 +397,14 @@ internal static class ResponsesParser
     internal static bool HasBlankArguments(FunctionCallContent call) =>
         call.Exception is null && call.AdditionalProperties?.ContainsKey(ZiarnoKeys.RawToolArguments) == true;
 
+    /// <summary>Whether the event gave the arguments. Blank text and <c>null</c> mean the same as in <see cref="ZiarnoJson.CreateFunctionCall(string, string, string?)"/>.</summary>
+    internal static bool GivesArguments([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? arguments) => arguments is not null && arguments.AsSpan().Trim() is not ("" or "null");
+
     /// <summary>
     /// A call with the <c>arguments</c> of <paramref name="owner"/>: JSON text, or the object itself from some proxies and local servers.
-    /// Without the field, or with anything else in it, nobody knows what the model asked for, so the arguments are unreadable, not empty.
-    /// Blank text stays marked in the call (<see cref="ZiarnoJson.CreateFunctionCall(string, string, string?)"/>).
+    /// With anything else in it, nobody knows what the model asked for, so the arguments are unreadable, not empty. Blank text and a missing
+    /// field (some servers leave it out for a function without parameters) stay marked in the call
+    /// (<see cref="ZiarnoJson.CreateFunctionCall(string, string, string?)"/>).
     /// </summary>
     internal static FunctionCallContent FunctionCall(string callId, string name, JsonElement owner)
     {
@@ -408,8 +412,7 @@ internal static class ResponsesParser
         return arguments.ValueKind switch
         {
             JsonValueKind.String => ZiarnoJson.CreateFunctionCall(callId, name, arguments.GetString()),
-            JsonValueKind.Undefined or JsonValueKind.Null =>
-                ZiarnoJson.CreateUnreadableFunctionCall(callId, name, "", new JsonException("The function call has no arguments field.")),
+            JsonValueKind.Undefined or JsonValueKind.Null => ZiarnoJson.CreateFunctionCall(callId, name, ""),
             _ => ZiarnoJson.CreateFunctionCall(callId, name, arguments.GetRawText()),
         };
     }
@@ -588,7 +591,7 @@ internal sealed class ResponsesStreamState(string provider, string model, string
             case "response.reasoning_summary_text.delta" when ResponsesParser.String(evt, "delta") is { Length: > 0 } delta:
                 return [Update(new TextReasoningContent(delta))];
 
-            case "response.function_call_arguments.done" when !string.IsNullOrWhiteSpace(ResponsesParser.String(evt, "arguments")):
+            case "response.function_call_arguments.done" when ResponsesParser.GivesArguments(ResponsesParser.String(evt, "arguments")):
                 if (ResponsesParser.String(evt, "item_id") is { Length: > 0 } argued)
                 {
                     _arguedItems.Add(argued);

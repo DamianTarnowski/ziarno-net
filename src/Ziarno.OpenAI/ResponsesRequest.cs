@@ -74,7 +74,7 @@ internal static partial class ResponsesRequest
                 throw ResponsesRouteBinding.Reject(settings.ProviderName, model, "A pinned Responses route requires declarative request options.");
             }
 
-            ApplyOptions(body, options, settings, client);
+            ApplyOptions(body, options, settings, client, stream);
         }
 
         binding = ResponsesRouteBinding.ForRequest(settings.ResponsesScope, body);
@@ -258,13 +258,19 @@ internal static partial class ResponsesRequest
             var saved = savedCalls[i];
             var current = calls[i];
             if (current.Exception is not null || Str(saved["status"]) is not (null or "completed")
-                || Str(saved["name"]) != current.Name || RawArguments(saved) is not { } raw)
+                || Str(saved["name"]) != current.Name)
             {
                 return false;
             }
+            var raw = RawArguments(saved);
+            if (raw is null && saved["arguments"] is not null)
+            {
+                return false;
+            }
+
             try
             {
-                using var a = JsonDocument.Parse(string.IsNullOrWhiteSpace(raw) ? "{}" : ZiarnoJson.ReplaceUnpairedSurrogates(raw));   // blank: no arguments
+                using var a = JsonDocument.Parse(ResponsesParser.GivesArguments(raw) ? ZiarnoJson.ReplaceUnpairedSurrogates(raw) : "{}");   // blank: no arguments
                 using var b = JsonDocument.Parse(ZiarnoJson.SerializeArguments(current.Arguments));
                 if (!JsonElement.DeepEquals(a.RootElement, b.RootElement))
                 {
@@ -459,7 +465,7 @@ internal static partial class ResponsesRequest
         return parts.Count == 0 ? JsonValue.Create("") : parts;
     }
 
-    private static void ApplyOptions(JsonObject body, ChatOptions options, OpenAISettings settings, IChatClient? client)
+    private static void ApplyOptions(JsonObject body, ChatOptions options, OpenAISettings settings, IChatClient? client, bool stream)
     {
         if (options.MaxOutputTokens is { } maxOutputTokens)
         {
@@ -564,7 +570,7 @@ internal static partial class ResponsesRequest
         // Escape hatch for new API parameters without waiting for a library release: RawRepresentationFactory returns a JsonObject that is merged
         // into the finished request like a JSON Merge Patch (RFC 7386): objects (reasoning, text) are merged field by field, null removes a
         // field, anything else replaces it; include is appended to. The escape hatch takes precedence over everything else.
-        if (RawRequest.Read(options, client, settings.ProviderName, options.ModelId ?? "") is { } overrides)
+        if (RawRequest.Read(options, client, settings.ProviderName, options.ModelId ?? "", body, stream) is { } overrides)
         {
             foreach (var (key, value) in overrides)
             {

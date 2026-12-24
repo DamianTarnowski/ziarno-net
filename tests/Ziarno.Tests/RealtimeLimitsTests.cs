@@ -44,6 +44,182 @@ public sealed class RealtimeLimitsTests
         Assert.Equal(0.01m, budget.Spent(Payer.Tenant).Today);
     }
 
+    /// <summary>The cost of a conversation is known only after each answer. A budget in another currency could not record it, so nothing is opened.</summary>
+    [Theory]
+    [InlineData("PLN", false)]
+    [InlineData("USD", true)]
+    public async Task Session_priced_in_another_currency_than_the_budget_does_not_start(string currency, bool opens)
+    {
+        var provider = new ChannelProvider();
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m));
+        await budget.SettleAsync(await budget.ReserveAsync(new BudgetRequest(Payer, "chat", "m", 1m, "USD"), Ct), 1m, Ct);
+        await using var host = Host(provider, o => o.Models["rt"].Pricing!.Currency = currency, s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+
+        var opening = host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+
+        if (opens)
+        {
+            await (await opening).DisposeAsync();
+        }
+        else
+        {
+            Assert.Equal(LlmErrorKind.InvalidRequest, (await Assert.ThrowsAsync<LlmException>(() => opening)).Kind);
+        }
+
+        Assert.Equal(opens ? 1 : 0, provider.Opened);
+    }
+
+    private static async Task<InMemoryLlmBudget> UsdBudgetAsync()
+    {
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m));
+        await budget.SettleAsync(await budget.ReserveAsync(new BudgetRequest(Payer, "chat", "m", 1m, "USD"), Ct), 1m, Ct);
+        return budget;
+    }
+
+    /// <summary>What counts is the model that holds the conversation, not the first one of the task.</summary>
+    [Theory]
+    [InlineData("USD", "PLN", false)]
+    [InlineData("USD", "USD", true)]
+    public async Task Fallback_model_starts_only_with_the_currency_of_the_budget(string primary, string fallback, bool opens)
+    {
+        var provider = new ChannelProvider { Unavailable = "voice-model" };
+        var budget = await UsdBudgetAsync();
+        await using var host = Host(provider, o => AddFallback(o, primary, fallback), s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+
+        var opening = host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+
+        if (opens)
+        {
+            await using var session = await opening;
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<LlmException>(() => opening);
+            Assert.Equal((LlmErrorKind.InvalidRequest, "backup"), (error.Kind, error.ModelAlias));
+        }
+
+        Assert.Equal(opens ? 1 : 0, provider.Opened);
+    }
+
+    [Theory]
+    [InlineData("backup", true)]
+    [InlineData("rt", false)]
+    public async Task Side_channel_is_checked_with_the_model_of_the_connection(string model, bool opens)
+    {
+        var provider = new ChannelProvider();
+        var budget = await UsdBudgetAsync();
+        await using var host = Host(provider, o => AddFallback(o, "PLN", "USD"), s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+
+        var opening = host.GetRequiredService<IZiarno>().Realtime("voice")
+            .CreateSessionAsync(new ZiarnoRealtimeSessionOptions { CallId = "call-1", CallModel = model }, Ct);
+
+        if (opens)
+        {
+            await using var session = await opening;
+        }
+        else
+        {
+            Assert.Equal(LlmErrorKind.InvalidRequest, (await Assert.ThrowsAsync<LlmException>(() => opening)).Kind);
+        }
+
+        Assert.Equal(opens ? 1 : 0, provider.Opened);
+    }
+
+    /// <summary>A model without a price list or with zeros in it costs nothing, so its currency does not matter.</summary>
+    [Fact]
+    public async Task Free_model_in_another_currency_starts()
+    {
+        var provider = new ChannelProvider();
+        var budget = await UsdBudgetAsync();
+        await using var host = Host(provider, o => o.Models["rt"].Pricing = new ModelPricing { Currency = "PLN", AudioInputPerMillion = 0m, AudioOutputPerMillion = 0m },
+            s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+
+        Assert.Equal(1, provider.Opened);
+    }
+
+    /// <summary>The conversation and its transcription make one sum.</summary>
+    [Theory, InlineData("USD", true), InlineData("PLN", false)]
+    public async Task Transcription_priced_in_another_currency_does_not_start(string currency, bool opens)
+    {
+        var provider = new ChannelProvider();
+        var budget = await UsdBudgetAsync();
+        await using var host = Host(provider, o =>
+        {
+            o.Models["stt"] = new() { Provider = "fake", Model = "stt-model", Pricing = new ModelPricing { Currency = currency, AudioInputPerMinute = 0.01m } };
+            o.Realtime.Tasks["voice"].Transcription = new() { Model = "stt" };
+        }, s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+
+        var opening = host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+
+        if (opens)
+        {
+            await using var session = await opening;
+        }
+        else
+        {
+            Assert.Contains("PLN", (await Assert.ThrowsAsync<LlmException>(() => opening)).Message, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(opens ? 1 : 0, provider.Opened);
+    }
+
+    /// <summary>Another call took the counter in its own currency during the conversation, so the next answer could not be recorded.</summary>
+    [Fact]
+    public async Task Counter_taken_by_another_currency_ends_the_conversation_after_the_answer()
+    {
+        var provider = new ChannelProvider();
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m));
+        await using var host = Host(provider, o => o.Models["rt"].Pricing!.Currency = "PLN", s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        await budget.SettleAsync(await budget.ReserveAsync(new BudgetRequest(Payer, "chat", "m", 1m, "USD"), Ct), 1m, Ct);
+
+        provider.Emit(ResponseDone(outputTokens: 1000));
+        var messages = await ReadAsync(session).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        var end = Assert.IsType<RealtimeSessionEndedMessage>(messages[^1]);
+        Assert.Equal(RealtimeEndReason.BudgetExceeded, end.Reason);
+        Assert.Contains("PLN", end.Detail, StringComparison.Ordinal);
+        Assert.Equal(1, provider.Closed);
+    }
+
+    /// <summary>Options that do not fit the task stop the browser session before anything is reserved for it.</summary>
+    [Fact]
+    public async Task Browser_session_with_wrong_options_leaves_no_reservation()
+    {
+        var budget = new ChatUsageBudget();
+        var services = new ServiceCollection();
+        services.AddSingleton<ILlmBudget>(budget);
+        services.AddZiarno(o =>
+        {
+            o.Providers["openai"] = new() { Type = "OpenAI", Endpoint = "http://127.0.0.1:1/v1", ApiKey = "k" };
+            o.Models["rt"] = new() { Provider = "openai", Model = "voice-model", Pricing = new ModelPricing { AudioInputPerMillion = 10m, AudioOutputPerMillion = 10m } };
+            o.Realtime.Tasks["voice"] = new() { Model = "rt", MaxSessionCost = 1m };
+        }).AddOpenAI();
+        await using var host = services.BuildServiceProvider();
+        using var payer = LlmBudget.For(Payer);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => host.GetRequiredService<IZiarno>().RealtimeBrowser("voice").CreateClientSecretAsync(
+            new RealtimeSessionOptions { TranscriptionOptions = new TranscriptionOptions { ModelId = "stt" } }, cancellationToken: Ct));
+
+        Assert.Contains("session cost limit", error.Message, StringComparison.Ordinal);
+        Assert.Equal(budget.Requests.Count, budget.Settled.Count);
+    }
+
+    private static void AddFallback(ZiarnoOptions options, string primary, string fallback)
+    {
+        options.Models["rt"].Pricing!.Currency = primary;
+        options.Models["backup"] = new() { Provider = "fake", Model = "backup-model", Pricing = new ModelPricing { Currency = fallback, OutputPerMillion = 10m } };
+        options.Realtime.Tasks["voice"].Fallback = ["backup"];
+    }
+
     [Fact]
     public async Task Cost_limit_closes_the_provider_before_the_consumer_gets_the_message()
     {
@@ -350,6 +526,12 @@ public sealed class RealtimeLimitsTests
 
         public int Closed => _closed;
 
+        /// <summary>How many sessions were opened.</summary>
+        public int Opened { get; private set; }
+
+        /// <summary>Model that cannot be reached.</summary>
+        public string? Unavailable { get; init; }
+
         /// <summary>When set, closing the session takes until the test completes it.</summary>
         public TaskCompletionSource? Closing { get; init; }
 
@@ -370,6 +552,12 @@ public sealed class RealtimeLimitsTests
         public Task<IRealtimeClientSession> CreateSessionAsync(RealtimeSessionOptions? options = null, CancellationToken cancellationToken = default)
         {
             Options = options;
+            if (options?.Model == Unavailable && Unavailable is not null)
+            {
+                return Task.FromException<IRealtimeClientSession>(new LlmException(LlmErrorKind.Unavailable, "No connection."));
+            }
+
+            Opened++;
             return Task.FromResult<IRealtimeClientSession>(this);
         }
 

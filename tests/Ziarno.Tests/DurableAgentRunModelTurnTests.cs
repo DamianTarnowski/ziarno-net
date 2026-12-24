@@ -671,6 +671,34 @@ public sealed class DurableAgentRunModelTurnTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(Wait, Ct));
     }
 
+    /// <summary>The journal refused the call, so its marker is taken back; a store that hangs then holds the cancellation as briefly as elsewhere.</summary>
+    [Fact]
+    public async Task Store_that_hangs_on_a_tool_that_did_not_start_holds_a_cancellation_only_for_a_short_time()
+    {
+        var clock = Clock();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(Recorded(WriteCall));
+        using var host = Host(provider);
+        var writes = 0;
+        var store = new StuckStore(new InMemoryAgentRunStore(clock)) { Stuck = false };
+        var journal = new ClaimRecorder(new InMemoryToolExecutionJournal(), () =>
+        {
+            store.Stuck = true;
+            stop.Cancel();
+            throw new IOException("The connection to the database broke.");
+        });
+
+        var running = new DurableAgentRunner(Client(host), store, new Toolbox().Write(WriteFunction(() => writes++), trusted: true), toolJournal: journal, time: clock)
+            .StartOrResumeAsync(Request(), stop.Token);
+        await store.Saving.Task.WaitAsync(Wait, Ct);
+        Assert.False(running.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(15));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => running.WaitAsync(Wait, Ct));
+        Assert.True(running.IsCompleted);
+        Assert.Equal(0, writes);
+    }
+
     [Fact]
     public async Task Cancellation_after_the_lease_was_taken_over_changes_nothing_in_the_run()
     {
@@ -967,10 +995,17 @@ public sealed class DurableAgentRunModelTurnTests
     /// <summary>A store that never finishes saving and ignores the cancellation.</summary>
     private sealed class StuckStore(IAgentRunStore inner) : DelegatingAgentRunStore(inner)
     {
+        public bool Stuck { get; set; } = true;
+
         public TaskCompletionSource Saving { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public override Task<AgentRunRecord?> AppendCheckpointAsync(string tenant, string runId, AgentRunCheckpoint checkpoint, CancellationToken cancellationToken = default)
         {
+            if (!Stuck)
+            {
+                return base.AppendCheckpointAsync(tenant, runId, checkpoint, cancellationToken);
+            }
+
             Saving.TrySetResult();
             return new TaskCompletionSource<AgentRunRecord?>().Task;
         }

@@ -52,20 +52,25 @@ public sealed class RegistrationTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Budget_options_work_as_an_object_and_through_Configure(bool configure)
+    [InlineData("Add")]
+    [InlineData("TryAdd")]
+    [InlineData("Configure")]
+    public async Task Budget_options_work_as_an_object_and_through_Configure(string way)
     {
         var services = new ServiceCollection();
         services.AddSingleton<ILlmBudget>(new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m)));
         services.AddZiarno(new ConfigurationBuilder().AddInMemoryCollection(Assistant).Build()).AddOllama();
-        if (configure)
+        switch (way)
         {
-            services.Configure<BudgetOptions>(o => o.RequireSubject = true);
-        }
-        else
-        {
-            services.AddSingleton(new BudgetOptions { RequireSubject = true });
+            case "Configure":
+                services.Configure<BudgetOptions>(o => o.RequireSubject = true);
+                break;
+            case "TryAdd":
+                Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new BudgetOptions { RequireSubject = true });
+                break;
+            default:
+                services.AddSingleton(new BudgetOptions { RequireSubject = true });
+                break;
         }
 
         await using var provider = services.BuildServiceProvider();

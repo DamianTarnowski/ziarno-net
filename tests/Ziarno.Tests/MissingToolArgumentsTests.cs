@@ -8,20 +8,21 @@ using Ziarno.Tools;
 namespace Ziarno.Tests;
 
 /// <summary>
-/// A call whose arguments are missing or are not a JSON object is not a call without arguments: a tool with optional parameters would
-/// run without any of the restrictions the model meant. The calls are recorded ones with the <c>arguments</c> field changed.
+/// Arguments that are not a JSON object are unreadable. A missing field, null and the text null are read like a blank text: some servers leave
+/// the field out for a function without parameters, so such a tool runs, and one with parameters does not, because its optional ones would
+/// silently get their defaults (<see cref="BlankToolArgumentsTests"/>). The calls are recorded ones with the <c>arguments</c> field changed.
 /// </summary>
 public sealed class MissingToolArgumentsTests
 {
     private static string Fixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
 
     /// <summary>The recorded call read by the provider's parser; <paramref name="arguments"/> is the JSON of the field, null leaves it out.</summary>
-    private static FunctionCallContent Read(string provider, string? arguments)
+    private static FunctionCallContent Read(string provider, string? arguments, bool inEveryEvent = false)
     {
         void Change(JsonNode owner)
         {
             var call = owner.AsObject();
-            Assert.True(call.Remove("arguments"));
+            Assert.True(call.Remove("arguments") || inEveryEvent);
             if (arguments is not null)
             {
                 call["arguments"] = JsonNode.Parse(arguments);
@@ -42,6 +43,16 @@ public sealed class MissingToolArgumentsTests
                 foreach (var line in Fixture("responses-reasoning-function-call.sse").Split('\n').Where(l => l.StartsWith("data: {", StringComparison.Ordinal)))
                 {
                     var data = JsonNode.Parse(line["data: ".Length..])!;
+                    if (inEveryEvent && ((string?)data["type"])!.StartsWith("response.function_call_arguments", StringComparison.Ordinal))
+                    {
+                        continue;   // arguments that came earlier and are gone at the end are an error of the stream
+                    }
+
+                    if (inEveryEvent && data["item"] is JsonObject item && (string?)item["type"] == "function_call")
+                    {
+                        Change(item);
+                    }
+
                     if ((string?)data["type"] == "response.completed")
                     {
                         Change(Item(data["response"]!["output"]!));
@@ -53,9 +64,9 @@ public sealed class MissingToolArgumentsTests
                 return updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Single();
             case "realtime":
                 var done = JsonNode.Parse(Fixture("realtime-tool-call.jsonl").Split('\n').First(l => l.StartsWith("{\"type\":\"response.done\"", StringComparison.Ordinal)))!;
-                var item = Item(done["response"]!["output"]!);
-                Change(item);
-                return OpenAIRealtimeProtocol.Item(Element(item)).Contents.OfType<FunctionCallContent>().Single();
+                var called = Item(done["response"]!["output"]!);
+                Change(called);
+                return OpenAIRealtimeProtocol.Item(Element(called)).Contents.OfType<FunctionCallContent>().Single();
             case "chat":
                 var completion = JsonNode.Parse(Fixture("chat-completions/ollama-v1-tool-call.json"))!;
                 Change(completion["choices"]![0]!["message"]!["tool_calls"]![0]!["function"]!);
@@ -84,13 +95,38 @@ public sealed class MissingToolArgumentsTests
         var data = new TheoryData<string, string?>();
         foreach (var provider in new[] { "responses", "responses-stream", "realtime", "chat", "chat-stream" })
         {
-            foreach (var arguments in new[] { null, "null", "7", "true", "[]", "\"null\"", "\"[]\"", "\"7\"" })
+            foreach (var arguments in new[] { "7", "true", "[]", "\"[]\"", "\"7\"" })
             {
                 data.Add(provider, arguments);
             }
         }
 
         return data;
+    }
+
+    public static TheoryData<string, string?> NotGiven()
+    {
+        var data = new TheoryData<string, string?>();
+        foreach (var provider in new[] { "responses", "responses-stream", "realtime", "chat", "chat-stream" })
+        {
+            foreach (var arguments in new[] { null, "null", "\"null\"", "\" null \"" })
+            {
+                data.Add(provider, arguments);
+            }
+        }
+
+        return data;
+    }
+
+    [Theory, MemberData(nameof(NotGiven))]
+    public void Missing_field_and_null_run_only_a_tool_without_parameters(string provider, string? arguments)
+    {
+        var call = Read(provider, arguments, inEveryEvent: true);
+
+        Assert.Null(call.Exception);
+        Assert.Empty(call.Arguments!);
+        Assert.False(ToolArguments.LacksArguments(AIFunctionFactory.Create(() => "done", "run"), call));
+        Assert.True(ToolArguments.LacksArguments(AIFunctionFactory.Create((string? filter = null) => filter, "run"), call));
     }
 
     [Theory, MemberData(nameof(Unusable))]
@@ -123,9 +159,9 @@ public sealed class MissingToolArgumentsTests
     }
 
     [Fact]
-    public void Text_null_is_unreadable_and_a_missing_element_is_a_call_without_arguments()
+    public void Text_null_is_marked_as_blank_and_a_missing_element_is_a_call_without_arguments()
     {
-        Assert.NotNull(ZiarnoJson.CreateFunctionCall("c", "f", "null").Exception);
+        Assert.True(ZiarnoJson.HasBlankArguments(ZiarnoJson.CreateFunctionCall("c", "f", "null")));
         Assert.Throws<JsonException>(() => ZiarnoJson.ParseArguments(" null "));
 
         // Gemini and Ollama leave the object out when the function takes no arguments.

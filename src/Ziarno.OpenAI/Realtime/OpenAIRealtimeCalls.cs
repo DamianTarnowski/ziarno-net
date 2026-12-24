@@ -24,7 +24,7 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
     public IReadOnlyList<RealtimeServerMessage> Apply(RealtimeServerMessage message)
     {
         if (message.Type.Value == "response.function_call_arguments.done" && message.RawRepresentation is JsonElement raw
-            && !string.IsNullOrWhiteSpace(OpenAIRealtimeProtocol.Str(raw, "arguments")) && OpenAIRealtimeProtocol.Str(raw, "call_id") is { } argued)
+            && ResponsesParser.GivesArguments(OpenAIRealtimeProtocol.Str(raw, "arguments")) && OpenAIRealtimeProtocol.Str(raw, "call_id") is { } argued)
         {
             _argued.Add(argued);
         }

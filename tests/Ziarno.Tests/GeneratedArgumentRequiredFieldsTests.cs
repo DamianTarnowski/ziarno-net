@@ -26,7 +26,10 @@ public sealed class PersonForm
 
 public readonly record struct PageSettings(string Key, int Limit = 10, int Page = 0);
 
+public sealed record OrderNote(string Item, string? Remark, int? Amount, [property: JsonRequired] string? Reason);
+
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+[JsonSerializable(typeof(OrderNote))]
 [JsonSerializable(typeof(PersonFilter))]
 [JsonSerializable(typeof(PersonForm))]
 [JsonSerializable(typeof(PageSettings))]
@@ -56,6 +59,13 @@ public sealed partial class RequiredFieldsTools
     {
         Calls++;
         return form.Name;
+    }
+
+    [ZiarnoTool("save_note", Writes = true), Description("Saves a note.")]
+    public string SaveNote(OrderNote note)
+    {
+        Calls++;
+        return $"{note.Item}|{note.Remark ?? "null"}|{note.Amount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"}";
     }
 
     [ZiarnoTool("set_page", Writes = true), Description("Sets a page.")]
@@ -100,6 +110,8 @@ public sealed class GeneratedArgumentRequiredFieldsTests
     [InlineData("apply_all", """{"filters":[{"who":"a","id":1},{"id":2}]}""", "filters[1]")]
     [InlineData("apply_all", """{"filters":[null]}""", "filters[0]")]
     [InlineData("save_form", """{"form":{"name":null}}""", "form.name")]
+    [InlineData("save_note", """{"note":{"remark":"x","amount":1,"reason":"y"}}""", "item")]
+    [InlineData("save_note", """{"note":{"item":"a"}}""", "reason")]   // System.Text.Json itself refuses the record without it
     [InlineData("set_page", """{"settings":{"limit":5}}""", "key")]
     [InlineData("set_page", """{"settings":{"key":"a"}}""", "limit")]
     public async Task Missing_or_null_field_is_an_argument_error_before_the_call(string name, string json, string field)
@@ -121,6 +133,8 @@ public sealed class GeneratedArgumentRequiredFieldsTests
     [InlineData("apply_all", """{"filters":[{"who":"a","id":1}]}""", "a")]
     [InlineData("save_form", """{"form":{}}""", "")]
     [InlineData("save_form", """{"form":{"name":"a","note":null,"nick":null,"label":null,"legacy":null}}""", "a")]
+    [InlineData("save_note", """{"note":{"item":"a","reason":null}}""", "a|null|null")]   // a nullable field left out is null
+    [InlineData("save_note", """{"note":{"item":"a","remark":"b","amount":2,"reason":"c"}}""", "a|b|2")]
     [InlineData("set_page", """{"settings":{"key":"a","limit":5}}""", "a|5|0")]
     public async Task Complete_value_and_null_where_the_type_allows_it_are_accepted(string name, string json, string expected)
     {
@@ -203,6 +217,12 @@ public sealed class GeneratedArgumentRequiredFieldsTests
         Assert.False(settings.GetProperty("properties").GetProperty("limit").TryGetProperty("default", out _));
         Assert.Equal("0", settings.GetProperty("properties").GetProperty("page").GetProperty("default").GetRawText());
     }
+
+    /// <summary>The model is still asked for every field: a value left out is only not an error.</summary>
+    [Fact]
+    public void Schema_still_requires_a_nullable_field_without_a_default() =>
+        Assert.Equal("""["item","remark","amount","reason"]""",
+            Tool(new RequiredFieldsTools(), "save_note").JsonSchema.GetProperty("properties").GetProperty("note").GetProperty("required").GetRawText());
 
     [Fact]
     public async Task Read_only_tool_calls_its_own_method_and_not_an_overload_with_an_array()

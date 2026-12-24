@@ -80,7 +80,7 @@ public sealed record CriticIssue(string Field, string Message, bool Blocking = t
 public sealed record CriticVerdict(
     [property: JsonRequired] bool Approved,
     string? Summary,
-    [property: JsonRequired] CriticIssue[] Issues);
+    CriticIssue[] Issues);
 
 /// <summary>Record of a single generation or repair round, with issues and costs split between the generator and the critic.</summary>
 [Experimental(ZiarnoDiagnostics.Generation)]
@@ -675,9 +675,18 @@ public static class StructuredGeneration
             model = response.GetModelAlias() ?? model;
 
             // JSON without the decision or with an empty issue is not a verdict: approving or rejecting on it would be a guess.
-            if (response.TryGetResult(out var verdict) && verdict is { Issues: { } issues } && issues.All(i => i is { Message: not null }))
+            // An approval without the list of issues is not one either, but a rejection without it is clear, and the reason is in the summary.
+            if (response.TryGetResult(out var verdict))
             {
-                return MapVerdict(verdict, model, cost);
+                if (verdict is { Approved: false, Issues: null })
+                {
+                    verdict = verdict with { Issues = [] };
+                }
+
+                if (verdict is { Issues: { } issues } && issues.All(i => i is { Message: not null }))
+                {
+                    return MapVerdict(verdict, model, cost);
+                }
             }
 
             if (StructuredOutputs.IsTruncated(response))

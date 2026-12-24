@@ -906,7 +906,7 @@ internal sealed partial class ToolAnalyzer
 
                 var hasDefault = parameter is { HasExplicitDefaultValue: true } && (!ignoresDefaults || IsZeroValue(parameter));
                 yield return (member, parameter, jsonName,
-                    (parameter is not null && !hasDefault) || property is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true } || HasAttribute(property, "System.Text.Json.Serialization.JsonRequiredAttribute"),
+                    (parameter is not null && !hasDefault) || IsRequiredMember(property),
                     hasDefault);
             }
         }
@@ -920,6 +920,11 @@ internal sealed partial class ToolAnalyzer
     private static bool IsZeroValue(IParameterSymbol parameter) =>
         parameter.ExplicitDefaultValue is not { } value
         || (NullableUnderlying(parameter.Type) is null && value.GetType().IsValueType && value.Equals(Activator.CreateInstance(value.GetType())));
+
+    /// <summary>A member without which System.Text.Json itself refuses the object: <c>required</c> or <c>[JsonRequired]</c>.</summary>
+    private static bool IsRequiredMember(ISymbol member) =>
+        member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true }
+        || HasAttribute(member, "System.Text.Json.Serialization.JsonRequiredAttribute");
 
     private static bool HasAttribute(ISymbol symbol, string name) => symbol.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == name);
 

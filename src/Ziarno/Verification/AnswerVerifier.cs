@@ -1539,7 +1539,7 @@ public static partial class AnswerVerifier
 
     /// <summary>
     /// Starts of the numbers that a source certainly gives with a minus sign: „-120,00”, „−120,00”, „-$120.00”, „120,00-” and „(120,00)”. Doubtful
-    /// notation is left out, because it would give a false warning: a list dash, a range, an en dash after a word („Montaż –1 200 zł”) and an
+    /// notation is left out, because it would give a false warning: a list dash, a range, a dash after a word („Montaż –1 200 zł”) and an
     /// amount in a parenthesis after a word („kara (120,00 zł)”, „czternaście (14) dni”).
     /// </summary>
     private static HashSet<int> NegativeNumbers(string text, List<NumberToken> numbers)
@@ -1565,7 +1565,7 @@ public static partial class AnswerVerifier
                 && (left.DecimalPlaces != 2 || left.Percent || left.Value >= number.Value || found.Contains(left.Start));
             if (number.Value != 0
                 && ((MinusBefore(text, number, IsYearLike(text, number), amount && AmountEndsLine().IsMatch(after) ? [] : listDashes, column) is var minus and >= 0
-                        && !IsEnDashAfterWord(text, minus))
+                        && !IsDashAfterWord(text, minus, amount))
                     || TrailingMinus().IsMatch(after)
                     || (amount && NegativeBracketEnd().IsMatch(after)
                         && (NegativeBracketStart().IsMatch(before) || (after.TrimStart() is [')', ..] && NegativeBracketAfterLabel().IsMatch(before))))))
@@ -1579,12 +1579,17 @@ public static partial class AnswerVerifier
         return found;
     }
 
-    /// <summary>An en dash after a word may be only a dash; after a currency („PLN –120,00”) it is a sign.</summary>
-    private static bool IsEnDashAfterWord(string text, int dash)
+    /// <summary>
+    /// An en dash after a word may be only a dash, and before a number without cents so may a hyphen („Montaż -1 200 zł”, „Termin -14 dni”). After
+    /// a currency („PLN –120,00”) it is a sign, and a hyphen is one also after the name of a result („Saldo końcowe -500 zł”) and in a column of
+    /// its own.
+    /// </summary>
+    private static bool IsDashAfterWord(string text, int dash, bool amount)
     {
         var from = Math.Max(0, dash - 40);
         var before = text.AsSpan(from, dash - from);
-        return text[dash] == '\u2013' && WordAtEnd().IsMatch(before) && !CurrencyAtEnd().IsMatch(before);
+        return text[dash] != '\u2212' && WordAtEnd().IsMatch(before) && !CurrencyAtEnd().IsMatch(before)
+            && (text[dash] == '\u2013' || !(amount || ColumnGapAtEnd().IsMatch(before) || ResultLabelAtEnd().IsMatch(before)));
     }
 
     /// <summary>Whether the number has a dash or an accounting bracket that may be a minus sign. Broad on purpose: without certainty there is no warning.</summary>
@@ -1839,6 +1844,16 @@ public static partial class AnswerVerifier
     [GeneratedRegex(@"\p{L}\.?[ \t\u00A0\u202F*_]*\z")]
     private static partial Regex WordAtEnd();
 
+    // A tab or at least two spaces: this is how text read from DOCX and PDF separates columns.
+    [GeneratedRegex(@"(?:\t|[ \u00A0\u202F]{2})[ \t\u00A0\u202F*_]*\z")]
+    private static partial Regex ColumnGapAtEnd();
+
+    [GeneratedRegex(@"(?<!\p{L})(?:sald[oa]|razem|suma|łącznie|ogółem|wynik|bilans|różnica|korekta|zmiana|zysk|dochód|marża|netto|brutto|stan|temperatura"
+        + @"|total|sum|balance|result|net|gross|difference|change|profit|income|temperature)"
+        + @"(?:[ \u00A0]+(?:(?:końcow|początkow|finansow|operacyjn|księgow|bilansow|roczn|miesięczn|kwartaln|bieżąc)\p{L}{1,3}|netto|brutto|konta|rachunku|kasy|roku|obrotów"
+        + @"|net|gross|profit|income|loss)){0,2}[ \t\u00A0\u202F*_]*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ResultLabelAtEnd();
+
     // A currency next to a sign, also with a country („US$”).
     private const string SignedCurrency = @"(?:(?<!\p{L})\p{Lu}{1,3}\$|" + CurrencyExpression + ")";
 
@@ -1880,10 +1895,13 @@ public static partial class AnswerVerifier
     // Words that express a minus sign: loss, negative balance, decrease, deduction, expense and cost („strata 1 200 zł” and „-1 200 zł” are the
     // same amount, and reports give costs and payments sometimes with the sign and sometimes without). „Do zapłaty” is not an outflow, only
     // the amount on an invoice. Money that goes out or is overpaid („wydał 120,50 zł”, „nadpłata”) is negative in a statement of an account.
-    [GeneratedRegex(@"minus|(?<!\p{L})(?:strat(?!eg)|ujemn|niedob|debet|deficyt|spad|zmniejsz|obniż|pomniejsz|potrąc|odlicz|odj[ąę]|rabat|upust|bonifik"
-        + @"|zniż|korekt|zwrot|zwróc|wydat|wydał|wydan[eoy](?!\p{L})|kupi|pobra[nł]|przela[nł]|nadpłat|oszczęd|wypłat|rozch|obciąż|zadłuż|niedopłat|ubyt|odpis|niższ|mal(?:ał|ej|eją)|zmal|reduk|poniżej|mróz|mroz|(?<!nie\s)mniej"
-        + @"|koszt|opłat|opłac|płatnoś|zapłac|(?<!do\s)zapłat|wychodz|utrat|utrac|tani|tańsz|dług(?!o|ie(?!m)|a|ą)|dłużn|zaległ"
-        + @"|loss|negativ|decreas|declin|deficit|discount|refund|debit|below|fell|fall|drop|down(?!l)|lower|reduc|expens|cost|payment|paid|withdr|spent|spend|bought|charged|overpa|saving)",
+    [GeneratedRegex(@"minus|(?<!\p{L})(?:strat(?!eg)|strac(?:i[łlć]|on)|ujemn|niedob|debet|deficyt|spad|zmniejsz|obniż|pomniejsz|potrąc|odlicz|odj[ąę]|rabat|upust|bonifik"
+        + @"|zniż|korekt|zwrot|zwróc|wydat|wydał|wydan[eoy](?!\p{L})|kupi|pobra[nł]|przela[nł]|nadpłat|oszczęd|wypłat|rozch|obciąż|zadłuż|niedopłat|uby[tłl]|odpis|niższ|mal(?:ał|ej|eją)|zmal|reduk|poniżej|mróz|mroz|(?<!nie\s)mniej"
+        + @"|koszt|opłat|opłac|płatnoś|zapłac|(?<!do\s)zapłat|wychodz|utrat|utrac|tani|tańsz|dług(?!o|ie(?!m)|a|ą)|dłużn|zaleg(?!aliz)|(?:za)?brak(?:uj|ł|ował)"
+        // „Winien firmie 500 zł” is a debt, and „winien wnieść 500 zł” a duty. „Przekroczono o 500 zł” is a difference, and „przekroczył 500 zł” a value.
+        + @"|win(?:ien|na|ne|ni)(?!\p{L})(?!(?:[^\n.!?;]|\.(?=\d)){0,60}?(?<!\p{L})\p{L}*(?:(?<!oś|zęś|ę)ć|móc)(?!\p{L}))"
+        + @"|przekrocz(?:enie(?!\p{L})|(?=(?:[^\n.!?;]|\.(?=\d|\s+(?-i:\p{Ll}))){0,60}?(?<!\p{L})o(?!\p{L})))"
+        + @"|loss|lost|owe[ds]?(?!\p{L})|negativ|decreas|declin|deficit|discount|refund|debit|below|fell|fall|drop|down(?!l)|lower|reduc|expens|cost|payment|paid|withdr|spent|spend|bought|charged|overpa|saving)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NegativeWord();
 

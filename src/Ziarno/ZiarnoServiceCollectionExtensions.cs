@@ -96,11 +96,10 @@ public static class ZiarnoServiceCollectionExtensions
         services.TryAddSingleton<IZiarno, ZiarnoClient>();
         services.TryAddSingleton<Ziarno.Audit.AiAuditEmitter>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<ILlmUsageSink, LoggingUsageSink>());
-        services.TryAddSingleton(static sp => sp.GetRequiredService<IOptions<Ziarno.Budgets.BudgetOptions>>().Value);   // for Configure<BudgetOptions>
         services.TryAddSingleton<ILlmUsageReporter>(static sp => new SinkUsageReporter(
             sp.GetServices<ILlmUsageSink>(),
             sp.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>().CreateLogger("Ziarno.Usage"),
-            sp.GetService<Ziarno.Budgets.BudgetOptions>()?.DefaultSubject,
+            Ziarno.Budgets.BudgetOptionsSource.Get(sp)?.DefaultSubject,
             sp.GetService<IOptions<ZiarnoOptions>>()?.Value.Telemetry ?? true,
             sp.GetService<Ziarno.Audit.AiAuditEmitter>()));
         // Store of conversation compaction summaries: in process memory; multiple instances need a shared ICompactionStore implementation.

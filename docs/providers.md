@@ -62,7 +62,7 @@ Images for Ollama are passed as `DataContent`; an address of an image is refused
 options.RawRepresentationFactory = _ => new JsonObject { ["options"] = new JsonObject { ["num_ctx"] = 32768 } };
 ```
 
-The other chat providers accept a `JsonObject` with fields of their request in the same way. The fields `model` and `stream` are refused with `InvalidRequest` in all of them. To use another model, add it to the configuration and use it in a task or by its alias. For a stream, call `GetStreamingResponseAsync`.
+The other chat providers accept a `JsonObject` with fields of their request in the same way. The fields `model` and `stream` cannot change the request: a value other than the one that Ziarno sends is refused with `InvalidRequest`. For Gemini they are always refused, because the model is in the address. To use another model, add it to the configuration and use it in a task or by its alias. For a stream, call `GetStreamingResponseAsync`.
 
 Mark models that run on your own hardware with `"Local": true`. Only such models are allowed in tasks with `Sensitive: true`. For a server in a private network, `Settings:PrivateNetwork` set to `true` refuses connections that resolve to a public address. It also turns off redirects and proxies.
 

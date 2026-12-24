@@ -700,6 +700,14 @@ internal sealed partial class AnthropicChatClient(
             observed?.Reject();
             throw;
         }
+        catch (LlmException ex) when (ex.InnerException is HttpRequestException
+        {
+            HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError or HttpRequestError.SecureConnectionError,
+        })
+        {
+            observed?.Reject();   // no connection was made, so the provider did not see the request and charged nothing
+            throw;
+        }
         if (response.IsSuccessStatusCode)
         {
             observed?.Accept();

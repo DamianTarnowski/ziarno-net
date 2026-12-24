@@ -60,10 +60,9 @@ internal sealed class LiteLlmReliabilityChatClient(IChatClient innerClient, int 
                 await foreach (var update in base.GetStreamingResponseAsync(messages, options, attempt.Token).ConfigureAwait(false))
                 {
                     if (update.FinishReason == ChatFinishReason.ContentFilter)
-                        throw new LlmException(LlmErrorKind.ContentFiltered, "The gateway blocked the stream content.") { ChatRecovery = ChatRecoveryMode.Stop };
+                        throw Refused(LlmErrorKind.ContentFiltered, "The gateway blocked the stream content.", update);
                     if (update.FinishReason == ChatFinishReason.Length)
-                        throw new LlmException(LlmErrorKind.OutputTruncated, "The model ended the stream after reaching the output limit.")
-                        { ChatRecovery = ChatRecoveryMode.Stop };
+                        throw Refused(LlmErrorKind.OutputTruncated, "The model ended the stream after reaching the output limit.", update);
                     if (update.Contents.OfType<ErrorContent>().Any() || finished && (update.Contents.Count > 0 || update.FinishReason is not null))
                         throw new LlmException(LlmErrorKind.Unavailable, "Invalid order of the LiteLLM stream ending.");
                     if (update.FinishReason is { } finish)
@@ -110,6 +109,18 @@ internal sealed class LiteLlmReliabilityChatClient(IChatClient innerClient, int 
             yield return update;
         }
     }
+
+    /// <summary>
+    /// A refusal with the usage of the response: the gateway finished and charged it, so the cost goes with the error. A provider that reported
+    /// the request for settlement itself has already counted it.
+    /// </summary>
+    private static LlmException Refused(LlmErrorKind kind, string message, ChatResponseUpdate update)
+    {
+        var error = new LlmException(kind, message) { ChatRecovery = ChatRecoveryMode.Stop };
+        return ProviderUsageProgress.AttemptCounted ? error : BilledUsage.Attach(error, UsageOf(update));
+    }
+
+    private static UsageDetails? UsageOf(ChatResponseUpdate update) => update.Contents.OfType<UsageContent>().LastOrDefault()?.Details;
 
     private static long BufferedSize(IEnumerable<AIContent> contents) => contents.Sum(content => content switch
     {

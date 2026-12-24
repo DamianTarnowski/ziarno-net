@@ -457,6 +457,46 @@ public sealed class VerifierMultipliersAndQuoteBoundsTests
         Assert.True(AnswerVerifier.Verify("Faktura opiewa na 120,00 zł.", [source + "\n\nPierwotnie: 120,00 zł"]).AllSupported);
     }
 
+    /// <summary>A hyphen after the name of a result is the sign also without two decimal places.</summary>
+    [Theory]
+    [InlineData("Saldo -500 zł")]
+    [InlineData("Razem -500 zł")]
+    [InlineData("**Saldo** -500 zł")]
+    [InlineData("Balance -500 PLN")]
+    [InlineData("| Montaż | -500 zł |")]
+    [InlineData("Montaż: -500 zł")]
+    [InlineData("Saldo końcowe -500 zł")]
+    [InlineData("Wynik finansowy netto -500 zł")]
+    [InlineData("Zysk -500 zł")]
+    [InlineData("Montaż\t-500 zł")]   // a column of a table read from a document
+    [InlineData("Montaż  -500 zł")]
+    public void Whole_amount_after_a_result_label_needs_its_minus_sign(string source) =>
+        Assert.StartsWith("500", Assert.Single(AnswerVerifier.Verify("Kwota to 500 zł.", [source]).Unsupported).Text, StringComparison.Ordinal);
+
+    /// <summary>The new words do not change the meaning of similar ones.</summary>
+    [Theory]
+    [InlineData("Wina klienta: 500 zł.")]
+    [InlineData("Winnica za 500 zł.")]
+    [InlineData("The owner has 500 PLN.")]
+    [InlineData("Wynik netto przekroczył 500 zł.")]
+    [InlineData("Klient winien otrzymać 500 zł.")]
+    [InlineData("Klient winien niezwłocznie otrzymać 500 zł.")]
+    [InlineData("Limit został przekroczony. O zmianie decyduje kwota 500 zł.")]
+    [InlineData("Po przekroczeniu progu 500 zł stawka rośnie.")]
+    [InlineData("Zalegalizowanie licznika to 500 zł.")]
+    public void Similar_word_does_not_replace_the_minus_sign(string answer) =>
+        Assert.NotEmpty(AnswerVerifier.Verify(answer, ["Saldo: -500 zł"]).Unsupported);
+
+    /// <summary>The same words in the source do not make its positive amount negative.</summary>
+    [Theory]
+    [InlineData("Wykonawca winien wnieść wadium 5 000 zł.")]
+    [InlineData("Wykonawca był winien wnieść wadium 5 000 zł.")]
+    [InlineData("Wykonawca winien w terminie 14 dni wnieść wadium 5 000 zł.")]
+    [InlineData("Wykonawca winien, zgodnie z umową, wnieść wadium 5 000 zł.")]
+    [InlineData("Kwota nie może przekroczyć 5 000 zł.")]
+    public void Added_minus_sign_is_reported(string source) =>
+        Assert.NotEmpty(AnswerVerifier.Verify("Kwota to -5 000 zł.", [source]).Unsupported);
+
     [Theory]
     [InlineData("- 120,00 zł brutto")]
     [InlineData("- €120,00 brutto")]
@@ -475,6 +515,28 @@ public sealed class VerifierMultipliersAndQuoteBoundsTests
     [InlineData("Montaż 1 200 zł, dojazd 300 zł.", "Zakres:\n-1 200 zł za montaż\n-300 zł za dojazd")]
     [InlineData("Montaż 1 200 zł.", "Montaż –1 200 zł, płatne z góry")]
     [InlineData("Montaż 1 200 zł.", "Montaż 1 200- płatne z góry")]
+    [InlineData("Montaż 1 200 zł, dojazd 300 zł, termin 14 dni.", "Montaż -1 200 zł, płatne z góry\nDojazd -300 zł\nTermin -14 dni")]   // a hyphen typed for a dash
+    [InlineData("Montaż $1,200.", "Installation -$1,200, paid in advance")]
+    [InlineData("Spółka straciła w zeszłym roku 1 230 000 zł.", "Wynik netto: -1 230 000 zł")]   // the sign is in a word
+    [InlineData("Ze stanu ubyło 25 szt.", "Zmiana stanu: -25 szt.")]
+    [InlineData("Brakuje 25 szt.", "Zmiana stanu: -25 szt.")]
+    [InlineData("Klient jest winien 500 zł.", "Saldo: -500 zł")]
+    [InlineData("Klient jest nam winien **500 zł**.", "Saldo: -500 zł")]
+    [InlineData("Klient winien jest 500 zł.", "Saldo: -500 zł")]
+    [InlineData("Jan winien firmie 500 zł.", "Saldo: -500 zł")]
+    [InlineData("Kwota, którą klient jest nam winien, to 500 zł.", "Saldo: -500 zł")]
+    [InlineData("Klient jest winien spółce należność 500 zł.", "Saldo: -500 zł")]
+    [InlineData("Klient jest winien pozostałą część 500 zł.", "Saldo: -500 zł")]
+    [InlineData("Klient jest winien dziewięć tysięcy, czyli 9 000 zł.", "Saldo: -9 000 zł")]
+    [InlineData("Klient zalega z kwotą 500 zł.", "Saldo: -500 zł")]
+    [InlineData("Przekroczenie budżetu wyniosło 500 zł.", "Budżet: -500 zł")]
+    [InlineData("Przekroczenie budżetu: 500 zł.", "Budżet: -500 zł")]
+    [InlineData("Przekroczono limit 10 000 zł o 500 zł.", "Limit 10 000 zł, zostało -500 zł")]
+    [InlineData("Przekroczono limit 10 tys. zł o 500 zł.", "Limit 10 tys. zł, zostało -500 zł")]
+    [InlineData("Przekroczono budżet na 2026 r. o 500 zł.", "Budżet na 2026 r.: -500 zł")]
+    [InlineData("Budżet przekroczono o 1 200 zł.", "Budżet: -1 200 zł")]
+    [InlineData("The company lost $1,200.", "Result: -$1,200")]
+    [InlineData("The client owes $500.", "Balance: -$500")]
     [InlineData("Kara 120 zł.", "Kara umowna (120,00 zł) za dzień")]
     [InlineData("Kara 120 zł.", "Kara umowna (120,00) za dzień")]
     [InlineData("Kara 120 zł.", "Za każdy dzień należy się kara umowna (120,00 zł)")]

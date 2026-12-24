@@ -15,6 +15,7 @@
     <Compile Include="..\Ziarno\ZiarnoDiagnostics.cs" Link="ZiarnoDiagnostics.cs" />
     <Compile Include="..\Ziarno\PartialEmbeddings.cs" Link="PartialEmbeddings.cs" />
     <Compile Include="..\Ziarno\BilledUsage.cs" Link="BilledUsage.cs" />
+    <Compile Include="..\Ziarno\Budgets\BudgetOptionsSource.cs" Link="Budgets\BudgetOptionsSource.cs" />
     <Compile Include="..\Ziarno\Providers\RawRequest.cs" Link="Providers\RawRequest.cs" />
     <Compile Include="..\Ziarno\Realtime\FinishedResponse.cs" Link="Realtime\FinishedResponse.cs" />
   </ItemGroup>

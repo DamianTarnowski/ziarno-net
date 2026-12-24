@@ -125,8 +125,47 @@ public static partial class BudgetGuard
         }
         // Without rates, the gateway's confirmed USD cost can still be settled after the response. An estimate still requires pricing.
         return gatewayCost
-            ? ReserveAsync(budget, payer, requireSubject, what, task, model, 0m, "USD", cancellationToken)
+            ? ReserveUnknownAsync(budget, payer, task, model, "USD", cancellationToken)
             : ValueTask.FromResult<BudgetReservation?>(null);
+    }
+
+    private static async ValueTask<BudgetReservation?> ReserveUnknownAsync(
+        ILlmBudget budget, BudgetSubject payer, string task, string model, string currency, CancellationToken cancellationToken) =>
+        await budget.ReserveAsync(new BudgetRequest(payer, task, model, 0m, currency) { CostUnknown = true }, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
+    /// Reservation of a voice conversation for the model that is to lead it; null without a payer. The cost is not known before a response, so the
+    /// reservation is zero, and a budget in another currency refuses right away (<see cref="BudgetRequest.CostUnknown"/>). Transcription goes
+    /// into the same total, so paid transcription in another currency is refused too.
+    /// </summary>
+    internal static async ValueTask<BudgetReservation?> ReserveVoiceAsync(
+        ILlmBudget budget, BudgetSubject? payer, bool requireSubject, string what, string task, RealtimeModelRoute model, CancellationToken cancellationToken)
+    {
+        RequirePayer(payer, requireSubject, what);
+        if (payer is null)
+        {
+            return null;
+        }
+
+        var paid = new[] { model.Pricing, model.TranscriptionPricing }.OfType<ModelPricing>().Where(static price => !price.IsFreeVoice).ToList();
+        try
+        {
+            if (paid.Count > 1 && !string.Equals(paid[0].Currency, paid[1].Currency, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new LlmException(LlmErrorKind.InvalidRequest,
+                    $"Voice task '{task}': the conversation model is priced in {paid[0].Currency} and transcription in {paid[1].Currency}. The budget counts the cost " +
+                    "of a conversation in one currency, so give both prices in the same one.") { ChatRecovery = ChatRecoveryMode.Stop };
+            }
+
+            return paid.Count == 0
+                ? await budget.ReserveAsync(new BudgetRequest(payer, task, model.ModelAlias, 0m, "USD"), cancellationToken).ConfigureAwait(false)
+                : await ReserveUnknownAsync(budget, payer, task, model.ModelAlias, paid[0].Currency, cancellationToken).ConfigureAwait(false);
+        }
+        catch (LlmException ex)
+        {
+            ex.FillModel(model.ModelAlias, model.Provider, model.ModelId);   // the error names the model
+            throw;
+        }
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Budget for model {Model}: no pricing, so cost reservation is unavailable.")]

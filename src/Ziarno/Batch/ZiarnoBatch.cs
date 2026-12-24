@@ -421,8 +421,14 @@ internal sealed partial class ZiarnoBatch(
                 CancellationToken.None, payer).ConfigureAwait(false);
         }
 
-        if (budget is null || payer is null || model.Pricing is null || knownTotal <= 0)
+        if (budget is null || model.Pricing is null || knownTotal <= 0)
         {
+            return;
+        }
+
+        if (payer is null)
+        {
+            LogNoPayer(logger, handle.ProviderBatchId, knownTotal, model.Pricing.Currency);
             return;
         }
 
@@ -494,6 +500,9 @@ internal sealed partial class ZiarnoBatch(
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Batch {BatchId}: state check failed ({Kind}); checking again")]
     private static partial void LogPollFailed(ILogger logger, string batchId, LlmErrorKind kind);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Batch {BatchId} has no payer: the cost {Cost:0.######} {Currency} is in the usage records without a tenant and outside the budget. Submit the batch inside LlmBudget.For or set DefaultSubject")]
+    private static partial void LogNoPayer(ILogger logger, string batchId, decimal cost, string currency);
 
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "Batch {BatchId}: the budget of tenant {Tenant} refused to settle {Cost} (limit exhausted after sending); the cost is only in the usage records: {Reason}")]

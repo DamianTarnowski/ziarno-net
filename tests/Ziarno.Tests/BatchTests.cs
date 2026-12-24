@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Ziarno.Activities;
 using Ziarno.Audit;
 using Ziarno.Batch;
@@ -362,11 +363,13 @@ public sealed class BatchTests : IDisposable
             _ => Reply.NotFound,
         });
         var sink = new Collector();
+        var log = new PricingDriftTests.WarningLog();
         var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m));
         await using var host = OpenAIHost(server, services =>
         {
             services.AddSingleton<ILlmBudget>(budget);
             services.AddSingleton<ILlmUsageSink>(sink);
+            services.AddLogging(b => b.AddProvider(log));
         });
 
         using var collector = LlmBudget.For(new BudgetSubject("firma-b", "jan"));
@@ -374,6 +377,7 @@ public sealed class BatchTests : IDisposable
 
         Assert.All(sink.Records, r => Assert.Equal((null, null), (r.Tenant, r.User)));
         Assert.Equal(0m, budget.Spent("firma-b").Today);
+        Assert.Single(log.Messages, w => w.Contains("no payer", StringComparison.Ordinal));   // the cost is in no counter, so the log says so once
     }
 
     /// <summary>A paid batch priced in another currency than the counter: the results arrive and the counter keeps its own currency.</summary>

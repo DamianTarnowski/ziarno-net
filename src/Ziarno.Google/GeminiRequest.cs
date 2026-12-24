@@ -356,7 +356,7 @@ internal static class GeminiRequest
     }
 
     /// <summary>The schema in the form that Gemini reads: a type with derived types written by System.Text.Json is refused or not kept otherwise.</summary>
-    private static JsonNode? Schema(JsonElement schema)
+    internal static JsonNode? Schema(JsonElement schema)
     {
         var node = JsonNode.Parse(schema.GetRawText());
         SchemaEdit.ForEach(node, static s =>
@@ -510,7 +510,7 @@ internal static class GeminiRequest
         }
 
         // Escape hatch for new parameters: the object from RawRepresentationFactory; fields that are objects (e.g. generationConfig) are merged.
-        if (RawRequest.Read(options, client, providerName, model) is { } overrides)
+        if (RawRequest.Read(options, client, providerName, model, body, stream: false) is { } overrides)
         {
             foreach (var (key, value) in overrides)
             {

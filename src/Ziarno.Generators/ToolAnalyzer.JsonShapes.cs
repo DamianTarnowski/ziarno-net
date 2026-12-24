@@ -137,7 +137,11 @@ internal sealed partial class ToolAnalyzer
                 var converted = IsConverted(property.Symbol, property.Type);
                 var notNull = populated || (!converted && MustNotBeNull(property.Type) && !AllowsNull(property.Symbol)
                     && (parameter is null || (MustNotBeNull(parameter.Type) && !AllowsNull(parameter))));
-                var slot = Slot(converted ? null : property.Type, notNull, required, HasStringEnumConverter(property.Symbol));
+                // System.Text.Json gives an omitted "string? Notes" parameter as null, and the type allows it. The schema still requires it.
+                var omitted = parameter is { HasExplicitDefaultValue: false } && !IsRequiredMember(property.Symbol)
+                    && (AllowsNull(parameter) || NullableUnderlying(parameter.Type) is not null
+                        || (parameter.Type.IsReferenceType && !MustNotBeNull(parameter.Type)));
+                var slot = Slot(converted ? null : property.Type, notNull, required && !omitted, HasStringEnumConverter(property.Symbol));
                 if (slot.Entries.Count > 0)
                 {
                     properties.Set(jsonName, slot);

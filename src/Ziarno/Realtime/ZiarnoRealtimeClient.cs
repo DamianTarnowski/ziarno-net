@@ -81,59 +81,44 @@ internal sealed partial class ZiarnoRealtimeClient(
             }
         }
 
-        // The budget is checked before connecting: a tenant over its limit does not open a paid conversation. The zero reservation lasts until
-        // the first response; it is then settled with the cost and replaced with the next one (the limit is enforced between responses).
-        BudgetReservation? reservation = null;
-        if (budget is not null)
-        {
-            try
-            {
-                reservation = await BudgetGuard.ReserveAsync(
-                    budget, payer, requirePayer, "Voice session", route.Task, route.Primary.ModelAlias, 0m,
-                    route.Primary.Pricing?.Currency ?? "USD", cancellationToken).ConfigureAwait(false);
-            }
-            catch (LlmException ex)
-            {
-                ex.FillModel(route.Primary.ModelAlias, route.Primary.Provider, route.Primary.ModelId);   // the error names the model
-                throw;
-            }
-        }
-
         // The same order as in chat: models skipped by the circuit breaker go last (with no other option they are still tried).
         var order = health.Order(configured, static c => c.ModelAlias);
         LlmException? last = null;
-        try
+        foreach (var candidate in order)
         {
-            foreach (var candidate in order)
+            var merged = RealtimeCatalog.Merge(route, candidate, options);
+
+            // The budget is checked before connecting: a tenant over its limit does not open a paid conversation. The zero reservation lasts until
+            // the first response; it is then settled with the cost and replaced with the next one (the limit is enforced between responses). Every
+            // model has its own, because a fallback may be priced in another currency.
+            var reservation = budget is null ? null : await BudgetGuard.ReserveVoiceAsync(
+                budget, payer, requirePayer, "Voice session", route.Task, candidate, cancellationToken).ConfigureAwait(false);
+            var started = time.GetTimestamp();
+            try
             {
-                var merged = RealtimeCatalog.Merge(route, candidate, options);
-                var started = time.GetTimestamp();
-                try
-                {
-                    var session = await ConnectAsync(candidate, merged, cancellationToken).ConfigureAwait(false);
-                    health.Success(candidate.ModelAlias);
-                    LogConnected(logger, route.Task, candidate.ModelAlias, (long)time.GetElapsedTime(started).TotalMilliseconds);
-                    var wrapped = new ZiarnoRealtimeSession(
-                        session, route, candidate, options, reporter, budget, payer, reservation, telemetry, time, logger);
-                    reservation = null; // owned by the session from here on
-                    return wrapped;
-                }
-                catch (LlmException ex) when (!cancellationToken.IsCancellationRequested
-                    && ex is not { Kind: LlmErrorKind.BudgetExceeded, ProviderCode: LlmException.TransportAttemptLimitCode }
-                    && ex is not { Kind: LlmErrorKind.InvalidRequest, ProviderCode: LlmException.PrivateNetworkBlockedCode })
-                {
-                    ex.FillModel(candidate.ModelAlias, candidate.Provider, candidate.ModelId);   // the error names the model
-                    health.Failure(candidate.ModelAlias, ex);
-                    LogConnectFailed(logger, route.Task, candidate.ModelAlias, ex.Kind, ex.Message);
-                    last = ex;
-                }
+                var session = await ConnectAsync(candidate, merged, cancellationToken).ConfigureAwait(false);
+                health.Success(candidate.ModelAlias);
+                LogConnected(logger, route.Task, candidate.ModelAlias, (long)time.GetElapsedTime(started).TotalMilliseconds);
+                var wrapped = new ZiarnoRealtimeSession(
+                    session, route, candidate, options, reporter, budget, payer, reservation, telemetry, time, logger);
+                reservation = null; // owned by the session from here on
+                return wrapped;
             }
-        }
-        finally
-        {
-            if (reservation is not null && budget is not null)
+            catch (LlmException ex) when (!cancellationToken.IsCancellationRequested
+                && ex is not { Kind: LlmErrorKind.BudgetExceeded, ProviderCode: LlmException.TransportAttemptLimitCode }
+                && ex is not { Kind: LlmErrorKind.InvalidRequest, ProviderCode: LlmException.PrivateNetworkBlockedCode })
             {
-                await BudgetGuard.SettleAsync(budget, reservation, 0m, logger).ConfigureAwait(false);
+                ex.FillModel(candidate.ModelAlias, candidate.Provider, candidate.ModelId);   // the error names the model
+                health.Failure(candidate.ModelAlias, ex);
+                LogConnectFailed(logger, route.Task, candidate.ModelAlias, ex.Kind, ex.Message);
+                last = ex;
+            }
+            finally
+            {
+                if (reservation is not null)
+                {
+                    await BudgetGuard.SettleAsync(budget!, reservation, 0m, logger).ConfigureAwait(false);
+                }
             }
         }
 
@@ -616,12 +601,11 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         {
             try
             {
-                var next = await BudgetGuard.ReserveAsync(
-                    _budget!, _payer, requireSubject: false, "Voice session", _route.Task, _candidate.ModelAlias, 0m,
-                    pricing?.Currency ?? "USD", CancellationToken.None).ConfigureAwait(false);
+                var next = await BudgetGuard.ReserveVoiceAsync(
+                    _budget!, _payer, requireSubject: false, "Voice session", _route.Task, _candidate, CancellationToken.None).ConfigureAwait(false);
                 Interlocked.Exchange(ref _reservation, next);   // closed in the meantime: ReadAsync frees it
             }
-            catch (LlmException ex) when (ex.Kind == LlmErrorKind.BudgetExceeded)
+            catch (LlmException ex) when (ex.Kind is LlmErrorKind.BudgetExceeded or LlmErrorKind.InvalidRequest)   // also a counter taken by another currency
             {
                 _budgetExceeded = ex.Budget;
                 return (RealtimeEndReason.BudgetExceeded, (ZiarnoTexts.Polish

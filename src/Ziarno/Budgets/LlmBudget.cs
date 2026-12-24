@@ -36,6 +36,13 @@ public sealed record BudgetRequest(BudgetSubject Subject, string Task, string Mo
     /// a limit is used up; it charges every counter. A budget that does not know this property refuses as usual, and Ziarno logs the cost.
     /// </summary>
     public bool AlreadyIncurred { get; init; }
+
+    /// <summary>
+    /// The cost cannot be estimated before the call (a voice conversation, a gateway without pricing), so <see cref="EstimatedCost"/> equal to 0
+    /// does not mean free. A budget in another currency must refuse right away: it could not record the settlement after the call, and the limit
+    /// would not work.
+    /// </summary>
+    public bool CostUnknown { get; init; }
 }
 
 /// <summary>A cost reservation. Ziarno settles it exactly once, also when the call failed.</summary>
@@ -400,7 +407,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             // Currencies first: numbers of different currencies must not be compared, and the refusal names the real reason.
             foreach (var (key, max, name) in counters)
             {
-                if (max is not null && estimate > 0 && !request.AlreadyIncurred && _spent.TryGetValue(key, out var counter) && !counter.Accepts(request.Currency))
+                if (max is not null && (estimate > 0 || request.CostUnknown) && !request.AlreadyIncurred && _spent.TryGetValue(key, out var counter) && !counter.Accepts(request.Currency))
                 {
                     var currency = counter.Currency;
                     throw new LlmException(LlmErrorKind.InvalidRequest,

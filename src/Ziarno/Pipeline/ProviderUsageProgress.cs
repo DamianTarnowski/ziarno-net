@@ -38,6 +38,9 @@ public sealed class ProviderUsageProgress
         get { lock (_gate) return _invocations.Any(value => value.Requests.Any(request => request.Id > _retried && !request.Rejected)); }
     }
 
+    /// <summary>Like <see cref="CurrentAttemptCounted"/>, for a layer below the settlement that does not have its object.</summary>
+    internal static bool AttemptCounted => Current.Value?.CurrentAttemptCounted == true;
+
     /// <summary>
     /// Usage that the provider had sent before the caller stopped reading the stream. It goes to the caller with the end of the response, so
     /// without this note the settlement of a stopped stream would have only an estimate. It is not used when the caller got the usage itself.

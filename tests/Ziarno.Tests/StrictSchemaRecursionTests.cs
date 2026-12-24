@@ -91,14 +91,14 @@ public sealed class StrictSchemaRecursionTests
               "type": "object",
               "properties": {
                 "name": { "type": "string" },
-                "next": { "description": "Następny węzeł", "$ref": "#" }
+                "next": { "anyOf": [{ "description": "Następny węzeł", "$ref": "#" }, { "type": "null" }] }
               },
               "required": ["name", "next"]
             }
             """);
         var strict = StrictSchema.TryCreate(described.RootElement, requireAll: true);
         Assert.NotNull(strict);
-        Assert.Equal("""{"$ref":"#"}""", strict!["properties"]!["next"]!.ToJsonString());
+        Assert.Equal("""{"$ref":"#"}""", strict!["properties"]!["next"]!["anyOf"]![0]!.ToJsonString());
 
         // A cycle through a #/properties/… pointer (neither # nor #/$defs) is not accepted by strict mode, so there is no strict.
         using var cyclic = JsonDocument.Parse("""
@@ -242,6 +242,10 @@ public sealed class StrictSchemaRecursionTests
     [InlineData("""{"oneOf":[{"type":["object","null"],"properties":{"kind":{"const":"a"}},"required":["kind"]},{"type":"object","properties":{"kind":{"const":"b"}},"required":["kind"]}]}""")]
     [InlineData("""{"oneOf":[{"anyOf":[{"type":"string"},{"type":"null"}]},{"type":"integer"}]}""")]
     [InlineData("""{"oneOf":[{"type":"object","properties":{"at":{"type":"object","properties":{"kind":{"const":"a"}},"required":["kind"]}},"required":["at"]},{"type":"object","properties":{"at":{"type":"object","properties":{"kind":{"const":"b"}},"required":["kind"]}},"required":["at"]}]}""")]
+    // One object needs a field that the other does not have: a strict object has exactly the declared fields.
+    [InlineData("""{"oneOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},{"type":"object","properties":{"b":{"type":"string"}},"required":["b"]}]}""")]
+    [InlineData("""{"oneOf":[{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false},{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}]}""")]
+    [InlineData("""{"oneOf":[{"type":"object","properties":{"id":{"type":"integer"}},"additionalProperties":false},{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["name"]}]}""")]
     public void OneOf_with_alternatives_that_exclude_each_other_stays_strict(string property)
     {
         var strict = StrictSchema.TryCreate(Schema(property), requireAll: true);
@@ -250,7 +254,10 @@ public sealed class StrictSchemaRecursionTests
         Assert.DoesNotContain("oneOf", strict.ToJsonString(), StringComparison.Ordinal);
     }
 
-    /// <summary>A value that fits two alternatives is invalid for oneOf and valid for anyOf, so the schema has no strict version.</summary>
+    /// <summary>
+    /// A value of the strict version that fits two alternatives of the original is invalid for oneOf and valid for anyOf, so the schema has no
+    /// strict version. An open object, or one with patternProperties, may accept the fields of the other even when it does not declare them.
+    /// </summary>
     [Theory]
     [InlineData("""{"oneOf":[{"type":"string","enum":["a","b"]},{"type":"string","enum":["b","c"]}]}""")]
     [InlineData("""{"oneOf":[{"type":"string","enum":["a"]},{"type":"string"}]}""")]
@@ -258,8 +265,9 @@ public sealed class StrictSchemaRecursionTests
     [InlineData("""{"oneOf":[{"type":"integer","const":1},{"type":"number","const":1.0}]}""")]
     [InlineData("""{"oneOf":[{"type":["string","null"]},{"type":["integer","null"]}]}""")]
     [InlineData("""{"oneOf":[{"type":"string","enum":["a"]},{"type":"string","enum":["b"]},{"type":"string","enum":["a"]}]}""")]
-    [InlineData("""{"oneOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},{"type":"object","properties":{"b":{"type":"string"}},"required":["b"]}]}""")]
     [InlineData("""{"oneOf":[{"type":"object","properties":{"kind":{"const":"a"}},"required":["kind"]},{"type":"object","properties":{"kind":{"type":"string"}},"required":["kind"]}]}""")]
+    [InlineData("""{"oneOf":[{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":true},{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["name"],"additionalProperties":false}]}""")]
+    [InlineData("""{"oneOf":[{"type":"object","properties":{"id":{"type":"integer"}},"patternProperties":{"^n":{}},"additionalProperties":false},{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}]}""")]
     [InlineData("""{"oneOf":[{"type":"array","items":{"type":"string"}},{"type":"array","items":{"type":"integer"}}]}""")]   // the empty array
     [InlineData("""{"anyOf":[{"type":"object","properties":{"in":{"oneOf":[{"type":"string"},{"type":"string"}]}}},{"type":"null"}]}""")]
     public void OneOf_with_alternatives_that_may_overlap_has_no_strict_version(string property) =>
@@ -268,7 +276,9 @@ public sealed class StrictSchemaRecursionTests
     [Theory]
     [InlineData("""{"type":"null"}""", true)]
     [InlineData("""{"type":"object","properties":{"kind":{"const":"leaf"}},"required":["kind"],"additionalProperties":false}""", true)]
-    [InlineData("""{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}""", false)]
+    [InlineData("""{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}""", true)]
+    [InlineData("""{"type":"object","properties":{"kind":{"type":"string"},"next":{"type":"string"}},"required":["kind"],"additionalProperties":false}""", true)]   // next is text in one and an object in the other
+    [InlineData("""{"type":"object","properties":{"kind":{"type":"string"},"next":{"$ref":"#/$defs/node"}},"required":["kind","next"],"additionalProperties":false}""", false)]
     [InlineData("""{"$ref":"#/$defs/node"}""", false)]
     public void Recursive_reference_in_oneOf_is_compared_by_its_target(string other, bool strict)
     {
@@ -276,6 +286,71 @@ public sealed class StrictSchemaRecursionTests
             {"type":"object","properties":{"root":{"$ref":"#/$defs/node"}},"required":["root"],
              "$defs":{"node":{"type":"object","properties":{"kind":{"const":"branch"},"next":{"oneOf":[{"$ref":"#/$defs/node"},OTHER]}},"required":["kind","next"],"additionalProperties":false}}}
             """.Replace("OTHER", other, StringComparison.Ordinal));
+
+        Assert.Equal(strict, StrictSchema.TryCreate(schema.RootElement, requireAll: true) is not null);
+    }
+
+    /// <summary>Strict mode needs every field in required and no default, also in $defs, where a recursive type stays.</summary>
+    [Theory]
+    [InlineData("$defs")]
+    [InlineData("definitions")]
+    public void Optional_field_of_a_recursive_definition_is_required_in_the_strict_version(string definitions)
+    {
+        using var schema = JsonDocument.Parse("""
+            {"type":"object","properties":{"root":{"$ref":"#/DEFS/node"}},"required":["root"],
+             "DEFS":{"node":{"type":"object","properties":{"name":{"type":"string"},"size":{"type":["integer","null"],"default":null},
+              "child":{"anyOf":[{"$ref":"#/DEFS/node"},{"type":"null"}]}},"required":["name"],"additionalProperties":false}}}
+            """.Replace("DEFS", definitions, StringComparison.Ordinal));
+
+        var node = StrictSchema.TryCreate(schema.RootElement, requireAll: true)![definitions]!["node"]!;
+
+        Assert.Equal(["name", "size", "child"], node["required"]!.AsArray().Select(n => (string)n!));
+        Assert.Null(node["properties"]!["size"]!["default"]);
+        Assert.Equal(["name", "size", "child"], node["properties"]!["child"]!["anyOf"]![0]!["required"]!.AsArray().Select(n => (string)n!));
+    }
+
+    /// <summary>
+    /// Strict mode requires every field, so an optional child that is neither null nor a list could never end: a server that enforces the
+    /// schema would nest it until the output limit.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"$ref":"#/$defs/node"}""", false)]
+    [InlineData("""{"type":"object","properties":{"inner":{"$ref":"#/$defs/node"}},"required":["inner"],"additionalProperties":false}""", false)]
+    [InlineData("""{"type":"array","minItems":1,"items":{"$ref":"#/$defs/node"}}""", false)]
+    [InlineData("""{"type":"array","items":{"$ref":"#/$defs/node"}}""", true)]
+    [InlineData("""{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]}""", true)]
+    [InlineData("""{"anyOf":[{"$ref":"#/$defs/node"},{"type":"string"}]}""", true)]
+    public void Recursive_type_without_a_finite_value_has_no_strict_version(string child, bool strict)
+    {
+        using var definitions = JsonDocument.Parse("""
+            {"type":"object","properties":{"root":{"$ref":"#/$defs/node"}},"required":["root"],"additionalProperties":false,
+             "$defs":{"node":{"type":"object","properties":{"name":{"type":"string"},"child":CHILD},"required":["name"],"additionalProperties":false}}}
+            """.Replace("CHILD", child, StringComparison.Ordinal));
+        using var root = JsonDocument.Parse("""
+            {"type":"object","properties":{"name":{"type":"string"},"child":CHILD},"required":["name"],"additionalProperties":false}
+            """.Replace("CHILD", child.Replace("#/$defs/node", "#", StringComparison.Ordinal), StringComparison.Ordinal));
+
+        Assert.Equal(strict, StrictSchema.TryCreate(definitions.RootElement, requireAll: true) is not null);
+        Assert.Equal(strict, StrictSchema.TryCreate(root.RootElement, requireAll: true) is not null);
+    }
+
+    /// <summary>Only the types that the schema uses count, also when a reference points inside a definition.</summary>
+    [Theory]
+    [InlineData("""{"type":"string"}""", true)]
+    [InlineData("""{"$ref":"#/$defs/node"}""", false)]
+    [InlineData("""{"$ref":"#/$defs/node/properties/child"}""", false)]
+    [InlineData("""{"$ref":"#/$defs/outer/properties/part"}""", false)]
+    [InlineData("""{"$ref":"#/$defs/list/properties/part"}""", true)]
+    public void Only_the_used_types_need_a_finite_value(string used, bool strict)
+    {
+        using var schema = JsonDocument.Parse("""
+            {"type":"object","properties":{"value":USED},"required":["value"],"additionalProperties":false,"$defs":{
+             "node":{"type":"object","properties":{"child":{"$ref":"#/$defs/node"}},"required":["child"],"additionalProperties":false},
+             "outer":{"type":"object","properties":{"part":{"type":"object","properties":{"next":{"$ref":"#/$defs/outer/properties/part"}},
+              "required":["next"],"additionalProperties":false}},"required":["part"],"additionalProperties":false},
+             "list":{"type":"object","properties":{"part":{"type":"object","properties":{"next":{"type":"array","items":{"$ref":"#/$defs/list/properties/part"}}},
+              "required":["next"],"additionalProperties":false}},"required":["part"],"additionalProperties":false}}}
+            """.Replace("USED", used, StringComparison.Ordinal));
 
         Assert.Equal(strict, StrictSchema.TryCreate(schema.RootElement, requireAll: true) is not null);
     }

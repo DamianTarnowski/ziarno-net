@@ -34,6 +34,7 @@ public sealed record UiWidgetLimits
 
     public int MaxDepth { get; init; } = 8;
 
+    /// <summary>Text fields in the whole widget, also empty ones.</summary>
     public int MaxTotalStrings { get; init; } = 200;
 
     /// <summary>Distinct dictionary keys in a widget (for example column names); a repeated key counts once and is not part of <see cref="MaxTotalStrings"/>.</summary>

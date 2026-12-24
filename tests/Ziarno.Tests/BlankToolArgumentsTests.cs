@@ -24,9 +24,9 @@ public sealed class BlankToolArgumentsTests
         .Replace("\r\n", "\n", StringComparison.Ordinal);
 
     /// <summary>The recording with every argument text replaced; fragments of the arguments are left out.</summary>
-    private static List<string> Blank(IEnumerable<string> events, string blank)
+    private static List<string> Blank(IEnumerable<string> events, string? blank)
     {
-        static bool Set(JsonNode? node, string blank)
+        static bool Set(JsonNode? node, string? blank)
         {
             var changed = false;
             switch (node)
@@ -69,18 +69,23 @@ public sealed class BlankToolArgumentsTests
         return result;
     }
 
-    private static string Reply(string name, string blank) => name.EndsWith(".json", StringComparison.Ordinal)
+    private static string Reply(string name, string? blank) => name.EndsWith(".json", StringComparison.Ordinal)
         ? Blank([Fixture(name)], blank).Single()
         : string.Concat(Blank(Fixture(name).Split('\n').Where(l => l.StartsWith("data: {", StringComparison.Ordinal)).Select(l => l["data: ".Length..]), blank)
             .Select(e => $"data: {e}\n\n")) + "data: [DONE]\n\n";
 
-    private static ServiceProvider Host(string type, string endpoint)
+    private static ServiceProvider Host(string type, string endpoint, bool pinned = false)
     {
         var services = new ServiceCollection();
         services.AddZiarno(o =>
         {
             o.Retry.MaxRetries = 0;
             o.Providers["main"] = new() { Type = type, Endpoint = endpoint, ApiKey = "offline-fixture", TimeoutSeconds = 10 };
+            if (pinned)
+            {
+                o.Providers["main"].Settings["LiteLlmResponsesRevision"] = "r1";
+            }
+
             o.Models["main"] = new() { Provider = "main", Model = "test-model" };
             o.Tasks["default"] = new() { Model = "main" };
             if (type == "OpenAI")
@@ -104,13 +109,14 @@ public sealed class BlankToolArgumentsTests
             {
                 data.Add(api, streaming, "");
                 data.Add(api, streaming, " \n");
+                data.Add(api, streaming, "null");
             }
         }
 
         return data;
     }
 
-    private static async Task<(int Runs, string SecondRequest)> ChatAsync(string api, bool streaming, string blank, bool parameters)
+    private static async Task<(int Runs, string SecondRequest)> ChatAsync(string api, bool streaming, string? blank, bool parameters, bool pinned = false)
     {
         var (call, text, tool) = api == "OpenAI"
             ? ("responses-reasoning-function-call", streaming ? "responses-text-stream" : "responses-cache-write", "otworz_skrzynke")
@@ -118,7 +124,7 @@ public sealed class BlankToolArgumentsTests
         var extension = streaming ? ".sse" : ".json";
         FaultyReply Answer(string body) => streaming ? FaultyReply.Stream(body) : FaultyReply.Body(body);
         await using var server = new FaultyProvider(Answer(Reply(call + extension, blank)), Answer(Fixture(text + extension)));
-        using var host = Host(api, server.Url);
+        using var host = Host(api, pinned ? server.Url.TrimEnd('/') + "/v1" : server.Url, pinned);
         var runs = 0;
         var options = new ChatOptions { Tools = [Tool(tool, parameters, () => runs++)] };
         var chat = host.GetRequiredService<IZiarno>().Chat();
@@ -148,7 +154,17 @@ public sealed class BlankToolArgumentsTests
         Assert.Contains("done", second, StringComparison.Ordinal);
     }
 
-    [Theory, InlineData(true, ""), InlineData(true, " "), InlineData(false, ""), InlineData(false, " ")]
+    /// <summary>A pinned LiteLLM route sends the recorded turn back only when it matches the call in the history.</summary>
+    [Theory, InlineData(""), InlineData(" "), InlineData("null"), InlineData(null)]
+    public async Task Pinned_route_continues_after_a_call_without_arguments(string? blank)
+    {
+        var (runs, second) = await ChatAsync("OpenAI", streaming: false, blank, parameters: false, pinned: true);
+
+        Assert.Equal(1, runs);
+        Assert.Contains("done", second, StringComparison.Ordinal);
+    }
+
+    [Theory, InlineData(true, ""), InlineData(true, " "), InlineData(true, "null"), InlineData(false, ""), InlineData(false, " "), InlineData(false, "null")]
     public async Task Voice_session_runs_only_a_tool_without_parameters(bool parameters, string blank)
     {
         var lines = Blank(Fixture("realtime-tool-call.jsonl").Split('\n', StringSplitOptions.RemoveEmptyEntries), blank);
@@ -200,6 +216,10 @@ public sealed class BlankToolArgumentsTests
         Assert.Equal(parameters ? 0 : 1, runs);
         Assert.Contains(parameters ? Hint : "done", server.Bodies[1], StringComparison.Ordinal);
     }
+
+    [Theory, InlineData("null"), InlineData(" null\n")]
+    public void Text_null_is_the_same_call_as_the_recorded_one(string arguments) =>
+        Assert.True(ZiarnoJson.SameArguments(arguments, ZiarnoJson.CreateFunctionCall("c1", "lookup", arguments)));
 
     [Theory, InlineData(""), InlineData(" ")]
     public void Blank_text_stays_with_the_call_in_a_saved_history(string blank)

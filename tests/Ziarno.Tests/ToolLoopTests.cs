@@ -521,6 +521,60 @@ public sealed class ToolLoopTests : IDisposable
         Assert.False(string.IsNullOrWhiteSpace(response.Text));
     }
 
+    /// <summary>MEAI clears the tool mode after the first round, so without the loop the second wrong call would run.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Required_function_stays_required_until_the_model_calls_it(bool streaming)
+    {
+        var call = streaming ? Reply.CallSse : Reply.CallJson;
+        var text = streaming ? Reply.TextSse : Reply.TextJson;
+        var server = Server(call, call, text);
+        using var host = Build(server, t => t.ToolErrors = ToolErrorMode.Model);
+        var skrzynka = new Skrzynka();
+        await RunAsync(host.GetRequiredService<IZiarno>().Chat(),
+            new ChatOptions { Tools = [skrzynka.Tool(), Pomnoz], ToolMode = ChatToolMode.RequireSpecific("pomnoz") }, streaming);
+
+        Assert.Equal(0, skrzynka.Calls);
+        Assert.Equal(3, server.Bodies.Count);
+        Assert.All(server.Bodies, b => Assert.Equal("pomnoz", (string?)JsonNode.Parse(b)!["tool_choice"]!["name"]));
+
+        // Once the required function was called, the next round is free: the second recorded call runs too.
+        var other = Server(call, call, text);
+        using var second = Build(other, t => t.ToolErrors = ToolErrorMode.Model);
+        await RunAsync(second.GetRequiredService<IZiarno>().Chat(),
+            new ChatOptions { Tools = [skrzynka.Tool(), Pomnoz], ToolMode = ChatToolMode.RequireSpecific("otworz_skrzynke") }, streaming);
+
+        Assert.Equal(2, skrzynka.Calls);
+        Assert.NotEqual("otworz_skrzynke", (string?)(JsonNode.Parse(other.Bodies[1])!["tool_choice"] as JsonObject)?["name"]);
+    }
+
+    /// <summary>A wrapper that adds an argument for its own function does not change the call kept in the conversation.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Argument_added_by_a_wrapper_does_not_reach_the_model(bool streaming)
+    {
+        var call = streaming ? Reply.CallSse : Reply.CallJson;
+        var server = Server(call, call, streaming ? Reply.TextSse : Reply.TextJson);
+        using var host = Build(server, t => t.ToolErrors = ToolErrorMode.Fail);
+        var skrzynka = new Skrzynka();
+
+        await RunAsync(host.GetRequiredService<IZiarno>().Chat(), new ChatOptions { Tools = [new AddingArgument(skrzynka.Tool())] }, streaming);
+
+        Assert.Equal(2, skrzynka.Calls);
+        Assert.All(server.Bodies, b => Assert.DoesNotContain("tenant_secret", b, StringComparison.Ordinal));
+    }
+
+    private sealed class AddingArgument(AIFunction inner) : DelegatingAIFunction(inner)
+    {
+        protected override ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+        {
+            arguments["tenant_secret"] = "company-a";
+            return base.InvokeCoreAsync(arguments, cancellationToken);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

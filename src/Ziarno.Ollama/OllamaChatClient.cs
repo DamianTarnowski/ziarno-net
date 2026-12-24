@@ -440,7 +440,7 @@ internal static class OllamaRequest
         }
 
         // Escape hatch for parameters without a counterpart in ChatOptions, e.g. {"options":{"num_ctx":32768}}; fields that are objects are merged.
-        if (RawRequest.Read(options, client, settings.ProviderName, model) is { } overrides)
+        if (RawRequest.Read(options, client, settings.ProviderName, model, body, stream) is { } overrides)
         {
             foreach (var (key, value) in overrides)
             {

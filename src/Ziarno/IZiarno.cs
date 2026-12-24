@@ -319,7 +319,7 @@ internal sealed partial class ZiarnoClient : IZiarno, IDisposable
         _logger = loggerFactory.CreateLogger("Ziarno");
         _health = new ModelHealth(options.Value.Failover, time);
         _budget = services.GetService(typeof(Budgets.ILlmBudget)) as Budgets.ILlmBudget;
-        var budgetOptions = services.GetService(typeof(Budgets.BudgetOptions)) as Budgets.BudgetOptions;
+        var budgetOptions = Budgets.BudgetOptionsSource.Get(services);
         _defaultPayer = budgetOptions?.DefaultSubject;
         _requirePayer = budgetOptions?.RequireSubject ?? false;
         _requirePricing = budgetOptions?.RequirePricing ?? false;

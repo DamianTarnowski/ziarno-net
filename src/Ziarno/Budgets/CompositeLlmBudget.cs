@@ -347,6 +347,11 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
                     mapped = mapped with { AlreadyIncurred = true };   // a fact about the cost, also when the mapper builds a new request
                 }
 
+                if (request.CostUnknown && !mapped.CostUnknown)
+                {
+                    mapped = mapped with { CostUnknown = true };
+                }
+
                 try
                 {
                     var innerReservation = await tier.Budget.ReserveAsync(mapped, cancellationToken).ConfigureAwait(false)

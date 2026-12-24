@@ -90,7 +90,7 @@ public sealed class PricingDriftTests
         Assert.Contains("'old' (gemini-3.8-flash)", Assert.Single(logs.Messages, m => m.Contains("Pricing in the configuration has the old rate", StringComparison.Ordinal)), StringComparison.Ordinal);
     }
 
-    private sealed class WarningLog : ILoggerProvider, ILogger
+    internal sealed class WarningLog : ILoggerProvider, ILogger
     {
         public ConcurrentQueue<string> Messages { get; } = new();
 

@@ -261,13 +261,14 @@ internal static class ChatCompletionsParser
             }
             : null;
 
-    /// <summary>Function call; unreadable arguments, also missing ones (null), give <c>Exception</c> and the raw text; blank text stays marked. A missing id is assigned locally.</summary>
+    /// <summary>
+    /// Function call; unreadable arguments give <c>Exception</c> and the raw text. Missing arguments (null) are marked like blank text, because
+    /// some servers leave the field out for a function without parameters. A missing id is assigned locally.
+    /// </summary>
     internal static FunctionCallContent FunctionCall(string? id, string? name, string? arguments)
     {
         id = id is { Length: > 0 } ? id : "call_" + Guid.NewGuid().ToString("N")[..24];
-        return arguments is not null
-            ? ZiarnoJson.CreateFunctionCall(id, name ?? "", arguments)
-            : ZiarnoJson.CreateUnreadableFunctionCall(id, name ?? "", "", new JsonException("The function call has no arguments field."));
+        return ZiarnoJson.CreateFunctionCall(id, name ?? "", arguments ?? "");
     }
 
     /// <summary>

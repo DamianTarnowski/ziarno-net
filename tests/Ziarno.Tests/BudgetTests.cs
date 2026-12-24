@@ -258,6 +258,9 @@ public sealed class BudgetTests
         Assert.Equal(1m, budget.Spent("firma-a").Today);
         await budget.ReserveAsync(Request(2m) with { Currency = "usd" }, Ct);
         await budget.ReserveAsync(Request(0m) with { Currency = "PLN" }, Ct);                       // a call without a cost has nothing to add
+        var unknown = await Assert.ThrowsAsync<LlmException>(() =>
+            budget.ReserveAsync(Request(0m) with { Currency = "PLN", CostUnknown = true }, Ct).AsTask());   // zero that is not free
+        Assert.Equal(LlmErrorKind.InvalidRequest, unknown.Kind);
         await budget.ReserveAsync(Request(2m, tenant: "firma-b") with { Currency = "PLN" }, Ct);    // another tenant, its own currency
 
         var unlimited = new InMemoryLlmBudget(new BudgetLimits());

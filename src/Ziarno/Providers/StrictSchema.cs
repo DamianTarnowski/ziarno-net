@@ -21,6 +21,9 @@ public static class StrictSchema
 
     private static readonly AIJsonSchemaTransformOptions DisallowExtraRequireAll = DisallowExtra with { RequireAllProperties = true };
 
+    // Without closing: a definition that accepts other fields still has no strict version.
+    private static readonly AIJsonSchemaTransformOptions RequireAllInDefinitions = DisallowExtraRequireAll with { DisallowAdditionalProperties = false };
+
     private const int MaxExpandedNodes = 2048;
 
     // Keywords that describe a value without constraining it.
@@ -74,12 +77,18 @@ public static class StrictSchema
                     return null;
                 }
 
+                if (requireAll)
+                {
+                    RequireAllFieldsInDefinitions(transformed);
+                }
+
                 if (removeKeywords is { Count: > 0 })
                 {
                     RemoveKeywords(transformed, removeKeywords);
                 }
 
-                if (requireAll && !TryUseAnyOfOnly(transformed, transformed as JsonObject, isRoot: true))
+                if (requireAll && (!TryUseAnyOfOnly(transformed, JsonNode.Parse(source.GetRawText()), roots: null, isRoot: true)
+                    || !HasFiniteValues(transformed as JsonObject)))
                 {
                     return null;
                 }
@@ -102,6 +111,101 @@ public static class StrictSchema
         }
     }
 
+    /// <summary>
+    /// The MEAI transform skips <c>$defs</c>, where recursive types stay. An optional field outside <c>required</c> and <c>default</c> end with a 400
+    /// error in OpenAI's strict mode.
+    /// </summary>
+    private static void RequireAllFieldsInDefinitions(JsonNode transformed)
+    {
+        foreach (var key in new[] { "$defs", "definitions" })
+        {
+            if ((transformed as JsonObject)?[key] is not JsonObject definitions)
+            {
+                continue;
+            }
+
+            foreach (var (name, definition) in definitions.ToList())
+            {
+                if (definition is JsonObject)
+                {
+                    using var document = JsonDocument.Parse(definition.ToJsonString());
+                    definitions[name] = JsonNode.Parse(AIJsonUtilities.TransformSchema(document.RootElement, RequireAllInDefinitions).GetRawText());
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether every type that a reference leads to can be written in finite JSON. With all fields required, an optional field of the same type
+    /// without <c>null</c> ("child" in a tree) would have to nest without end, and a server that enforces the schema would lead the model up to the
+    /// output limit. Such a schema goes without strict.
+    /// </summary>
+    private static bool HasFiniteValues(JsonObject? root)
+    {
+        if (root is null)
+        {
+            return true;
+        }
+
+        var unproven = new HashSet<JsonNode>(ReferenceEqualityComparer.Instance) { root };
+        AddReferenced(root, root, unproven);
+
+        // Every pass proves more types from the ones already proven; with no progress the rest has no finite value.
+        while (unproven.RemoveWhere(type => IsFinite(type, root, unproven)) > 0)
+        {
+        }
+
+        return unproven.Count == 0;
+    }
+
+    private static void AddReferenced(JsonNode? node, JsonObject root, HashSet<JsonNode> targets)
+    {
+        if (node is JsonObject schema && Reference(schema) is { } pointer && (pointer == "#" ? root : ResolvePointer(root, pointer)) is { } target
+            && targets.Add(target))
+        {
+            AddReferenced(target, root, targets);
+        }
+
+        // Definitions come in only through a reference: an unused one forces nothing.
+        var isRoot = ReferenceEquals(node, root);
+        foreach (var child in node is JsonObject map
+            ? map.Where(field => !isRoot || field.Key is not ("$defs" or "definitions")).Select(static field => field.Value)
+            : node as JsonArray ?? [])
+        {
+            AddReferenced(child, root, targets);
+        }
+    }
+
+    private static bool IsFinite(JsonNode? node, JsonObject root, HashSet<JsonNode> unproven)
+    {
+        if (node is not JsonObject schema || schema.ContainsKey("enum") || schema.ContainsKey("const"))
+        {
+            return true;
+        }
+
+        if (Reference(schema) is { } pointer)
+        {
+            return (pointer == "#" ? root : ResolvePointer(root, pointer)) is not { } target || !unproven.Contains(target);
+        }
+
+        if (Union(schema) is { } alternatives)
+        {
+            return alternatives.Any(alternative => IsFinite(alternative, root, unproven));
+        }
+
+        // One type that can end is enough: an empty array, text, a number or null.
+        var kinds = Kinds(schema, values: null);
+        if (kinds.Remove("array") && (!HasRequiredItems(schema) || IsFinite(schema["items"], root, unproven)))
+        {
+            return true;
+        }
+
+        return !kinds.SetEquals(["object"]) && kinds.Count > 0
+            || (kinds.Contains("object") && Required(schema).All(name => IsFinite((schema["properties"] as JsonObject)?[name], root, unproven)));
+    }
+
+    private static bool HasRequiredItems(JsonObject schema) => schema["minItems"] is JsonValue count && count.TryGetValue<int>(out var min) && min > 0;
+
     // OpenAI's Structured Outputs guide: these keywords are not supported, and a schema that has them is rejected with a 400 error.
     private static readonly string[] UnsupportedComposition = ["allOf", "not", "if", "then", "else", "dependentRequired", "dependentSchemas"];
 
@@ -110,17 +214,20 @@ public static class StrictSchema
     /// alternatives; otherwise <c>anyOf</c> would accept values that the schema forbids. False means a keyword that cannot be written that
     /// way (or <c>oneOf</c> at the root, where <c>anyOf</c> is not allowed either); the provider then sends the original without strict.
     /// </summary>
-    private static bool TryUseAnyOfOnly(JsonNode? node, JsonObject? root, bool isRoot = false)
+    private static bool TryUseAnyOfOnly(JsonNode? node, JsonNode? original, Roots? roots, bool isRoot = false)
     {
         if (node is JsonArray array)
         {
-            return array.All(item => TryUseAnyOfOnly(item, root));
+            return array.Select((item, i) => TryUseAnyOfOnly(item, original is JsonArray items && i < items.Count ? items[i] : null, roots)).All(static done => done);
         }
 
         if (node is not JsonObject schema)
         {
             return true;
         }
+
+        var source = original as JsonObject;
+        roots ??= new Roots(schema, source ?? []);
 
         if (UnsupportedComposition.Any(schema.ContainsKey) || (schema.ContainsKey("oneOf") && (isRoot || schema.ContainsKey("anyOf"))))
         {
@@ -129,7 +236,7 @@ public static class StrictSchema
 
         if (schema["oneOf"] is { } alternatives)
         {
-            if (alternatives is not JsonArray list || !ExcludeEachOther(list, root!))
+            if (alternatives is not JsonArray list || source?["oneOf"] is not JsonArray originals || !ExcludeEachOther(list, originals, roots))
             {
                 return false;
             }
@@ -141,21 +248,32 @@ public static class StrictSchema
         return schema.All(p => p.Key switch
         {
             "enum" or "const" or "default" or "examples" or "required" => true,
-            "properties" or "$defs" or "definitions" or "patternProperties" when p.Value is JsonObject named => named.All(n => TryUseAnyOfOnly(n.Value, root)),
-            _ => TryUseAnyOfOnly(p.Value, root),
+            "properties" or "$defs" or "definitions" or "patternProperties" when p.Value is JsonObject named =>
+                named.All(n => TryUseAnyOfOnly(n.Value, (source?[p.Key] as JsonObject)?[n.Key], roots)),
+            "anyOf" => TryUseAnyOfOnly(p.Value, source?["anyOf"] ?? source?["oneOf"], roots),   // oneOf was just replaced above
+            _ => TryUseAnyOfOnly(p.Value, source?[p.Key], roots),
         });
     }
 
     private const int MaxExclusionSteps = 512;
 
-    private static bool ExcludeEachOther(JsonArray alternatives, JsonObject root)
+    /// <summary>
+    /// Whether every value that the strict version of one alternative allows is forbidden in the original of every other. Comparing the strict
+    /// versions alone is not enough: closed objects exclude each other also when in the original one accepts the additional fields of the other.
+    /// </summary>
+    private static bool ExcludeEachOther(JsonArray alternatives, JsonArray originals, Roots roots)
     {
+        if (alternatives.Count != originals.Count)
+        {
+            return false;
+        }
+
         for (var i = 0; i < alternatives.Count; i++)
         {
-            for (var j = i + 1; j < alternatives.Count; j++)
+            for (var j = 0; j < alternatives.Count; j++)
             {
                 var steps = MaxExclusionSteps;
-                if (!AreExclusive(alternatives[i], alternatives[j], root, ref steps))
+                if (i != j && !NeverFits(alternatives[i], originals[j], roots, ref steps))
                 {
                     return false;
                 }
@@ -165,31 +283,58 @@ public static class StrictSchema
         return true;
     }
 
+    /// <summary>The roots in which references are looked up: the transformed schema and the original.</summary>
+    private sealed record Roots(JsonObject Strict, JsonObject Original);
+
     /// <summary>
-    /// Whether it is certain that no value matches both schemas: different types, different <c>enum</c> or <c>const</c> values, or objects with
-    /// a field required in both whose schemas exclude each other (a discriminator). Everything else counts as a possible overlap, also a
-    /// comparison that exceeds <paramref name="steps"/> (recursive unions have no end).
+    /// Whether it is certain that no value of <paramref name="strict"/> (an object has exactly the declared fields) matches
+    /// <paramref name="original"/>: another type, other <c>enum</c> or <c>const</c> values, a missing field that the original requires, a field that
+    /// the original does not allow, or a field whose schemas exclude each other (a discriminator). Everything else counts as a possible match,
+    /// also a comparison that exceeds <paramref name="steps"/> (recursive unions have no end).
     /// </summary>
-    private static bool AreExclusive(JsonNode? first, JsonNode? second, JsonObject root, ref int steps)
+    private static bool NeverFits(JsonNode? strict, JsonNode? original, Roots roots, ref int steps)
     {
-        if (--steps < 0 || first is not JsonObject a || second is not JsonObject b)
+        if (--steps < 0 || strict is not JsonObject a || original is not JsonObject b)
         {
             return false;
         }
 
         if (Reference(a) is { } pointerA)
         {
-            return AreExclusive(pointerA == "#" ? root : ResolvePointer(root, pointerA), b, root, ref steps);
+            return NeverFits(pointerA == "#" ? roots.Strict : ResolvePointer(roots.Strict, pointerA), b, roots, ref steps);
         }
 
         if (Reference(b) is { } pointerB)
         {
-            return AreExclusive(a, pointerB == "#" ? root : ResolvePointer(root, pointerB), root, ref steps);
+            return NeverFits(a, pointerB == "#" ? roots.Original : ResolvePointer(roots.Original, pointerB), roots, ref steps);
         }
 
-        if (AllExclusive(a, b, root, ref steps) || AllExclusive(b, a, root, ref steps))
+        if (Union(a) is { } fromStrict)
         {
-            return true;
+            var all = true;
+            foreach (var alternative in fromStrict)
+            {
+                all = all && NeverFits(alternative, b, roots, ref steps);
+            }
+
+            if (all)
+            {
+                return true;
+            }
+        }
+
+        if (Union(b) is { } fromOriginal)
+        {
+            var all = true;
+            foreach (var alternative in fromOriginal)
+            {
+                all = all && NeverFits(a, alternative, roots, ref steps);
+            }
+
+            if (all)
+            {
+                return true;
+            }
         }
 
         var valuesA = Values(a);
@@ -206,14 +351,22 @@ public static class StrictSchema
             return true;
         }
 
-        if (shared.Count > 1 || !shared.Contains("object") || a["properties"] is not JsonObject fieldsA || b["properties"] is not JsonObject fieldsB)
+        if (shared.Count > 1 || !shared.Contains("object"))
         {
             return false;
         }
 
-        foreach (var (name, field) in fieldsA)
+        var fieldsA = a["properties"] as JsonObject;
+        var fieldsB = b["properties"] as JsonObject;
+        if ((IsClosed(a) && Required(b).Any(name => fieldsA?.ContainsKey(name) != true))
+            || (IsClosed(b) && Required(a).Any(name => fieldsB?.ContainsKey(name) != true)))
         {
-            if (Requires(a, name) && Requires(b, name) && AreExclusive(field, fieldsB[name], root, ref steps))
+            return true;
+        }
+
+        foreach (var name in Required(a))
+        {
+            if (fieldsB?[name] is { } field && NeverFits(fieldsA?[name], field, roots, ref steps))
             {
                 return true;
             }
@@ -222,29 +375,18 @@ public static class StrictSchema
         return false;
     }
 
-    /// <summary>Whether every alternative of a union excludes the other schema; false for a schema without a union.</summary>
-    private static bool AllExclusive(JsonObject union, JsonObject other, JsonObject root, ref int steps)
-    {
-        if ((union["anyOf"] ?? union["oneOf"]) is not JsonArray { Count: > 0 } alternatives)
-        {
-            return false;
-        }
+    private static JsonArray? Union(JsonObject schema) => (schema["anyOf"] ?? schema["oneOf"]) is JsonArray { Count: > 0 } alternatives ? alternatives : null;
 
-        foreach (var alternative in alternatives)
-        {
-            if (!AreExclusive(alternative, other, root, ref steps))
-            {
-                return false;
-            }
-        }
+    /// <summary>Whether the object accepts no fields outside <c>properties</c>.</summary>
+    private static bool IsClosed(JsonObject schema) =>
+        schema["additionalProperties"] is JsonValue extra && extra.TryGetValue<bool>(out var allowed) && !allowed && schema["patternProperties"] is null;
 
-        return true;
-    }
+    private static IEnumerable<string> Required(JsonObject schema) =>
+        schema["required"] is JsonArray required
+            ? required.Select(r => r is JsonValue value && value.TryGetValue<string>(out var name) ? name : null).OfType<string>()
+            : [];
 
     private static string? Reference(JsonObject schema) => schema["$ref"] is JsonValue value && value.TryGetValue<string>(out var pointer) ? pointer : null;
-
-    private static bool Requires(JsonObject schema, string name) =>
-        schema["required"] is JsonArray required && required.Any(r => r is JsonValue value && value.TryGetValue<string>(out var field) && field == name);
 
     /// <summary>The only values the schema allows, or null when it does not list them. A null item is the JSON null.</summary>
     private static List<JsonNode?>? Values(JsonObject schema) =>

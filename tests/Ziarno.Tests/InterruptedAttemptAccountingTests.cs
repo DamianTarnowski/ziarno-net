@@ -1,6 +1,8 @@
+using System.Net.Sockets;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Ziarno.Budgets;
+using Ziarno.Providers;
 using Ziarno.Testing;
 
 namespace Ziarno.Tests;
@@ -29,7 +31,8 @@ public sealed class InterruptedAttemptAccountingTests
 
     private static FaultyReply Event(string json, StreamEnd then) => FaultyReply.Stream("data: " + json + "\n\n", breakAfter: 1, then: then);
 
-    private static ServiceProvider Host(FaultyProvider server, ILlmBudget budget, string type, Action<ZiarnoOptions>? configure = null)
+    private static ServiceProvider Host(FaultyProvider server, ILlmBudget budget, string type, Action<ZiarnoOptions>? configure = null,
+        Action<IServiceCollection>? register = null)
     {
         var services = new ServiceCollection();
         services.AddZiarno(options =>
@@ -46,6 +49,7 @@ public sealed class InterruptedAttemptAccountingTests
             configure?.Invoke(options);
         }).AddOpenAI().AddGoogle().AddAnthropic();
         services.AddSingleton(budget);
+        register?.Invoke(services);
         return services.BuildServiceProvider();
     }
 
@@ -274,8 +278,87 @@ public sealed class InterruptedAttemptAccountingTests
         Assert.Equal((100L, 500L), (progress.Unread?.InputTokenCount, progress.Unread?.OutputTokenCount));
     }
 
+    /// <summary>The gateway ended the answer and counted it; Ziarno refuses the answer, but the cost is known.</summary>
+    [Theory]
+    [InlineData("length", LlmErrorKind.OutputTruncated)]
+    [InlineData("content_filter", LlmErrorKind.ContentFiltered)]
+    public async Task A_refused_end_of_a_buffered_gateway_stream_keeps_its_usage(string finish, LlmErrorKind kind)
+    {
+        var final = new UsageDetails { InputTokenCount = 100, OutputTokenCount = 500, TotalTokenCount = 600 };
+        using var gateway = new Pipeline.LiteLlmReliabilityChatClient(
+            new FinishedStream(final, new ChatFinishReason(finish)), defaultSeconds: 30, roundLimit: null, nativeStream: true);
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => gateway.GetStreamingResponseAsync("question", cancellationToken: Ct).ToChatResponseAsync(Ct));
+
+        Assert.Equal(kind, error.Kind);
+        var usage = Assert.IsType<UsageDetails>(error.Data["ziarno.chat.billed_usage"]);   // the key of BilledUsage
+        Assert.Equal((100L, 500L), (usage.InputTokenCount, usage.OutputTokenCount));
+    }
+
+    /// <summary>The Anthropic client reports its requests itself, so the refusal of the gateway layer must not add the same usage again.</summary>
+    [Theory]
+    [InlineData("max_tokens", LlmErrorKind.OutputTruncated)]
+    [InlineData("refusal", LlmErrorKind.ContentFiltered)]
+    public async Task A_refused_end_of_a_Claude_stream_behind_a_gateway_is_charged_once(string stopReason, LlmErrorKind kind)
+    {
+        var stream = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "anthropic-text.sse"))
+            .Replace("\"stop_reason\":\"end_turn\"", $"\"stop_reason\":\"{stopReason}\"", StringComparison.Ordinal);
+        await using var server = new FaultyProvider(FaultyReply.Stream(stream));
+        var budget = new ChatUsageBudget();
+        await using var host = Host(server, budget, "Anthropic", options =>
+        {
+            options.Providers["p"].Endpoint = server.Url;
+            options.Transport.LiteLlmReliability = new() { Providers = ["p"], AllowLoopbackHttp = true };
+        });
+        using var payer = LlmBudget.For(new("company-a"));
+        using var scope = UsageScope.Begin();
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => ReadAsync(host, cancellationToken: Ct));
+
+        Assert.Equal(kind, error.Kind);
+        var record = Assert.Single(scope.Records, r => r.Cost > 0m);   // the failed call itself has a record without tokens
+        Assert.Equal((2 + 314 + 1263, 342), (record.InputTokens, record.OutputTokens));   // the last counters of the recording
+        Assert.Equal(record.Cost, Assert.Single(budget.Settled));
+    }
+
+    /// <summary>A refused connection reached no model, so the retry that succeeds is the only cost.</summary>
+    [Fact]
+    public async Task A_refused_connection_before_a_Claude_answer_costs_nothing()
+    {
+        await using var server = new FaultyProvider(FaultyReply.Body(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "anthropic-thinking-dropped.json"))));
+        var budget = new ChatUsageBudget();
+        var connections = 0;
+        await using var host = Host(server, budget, "Anthropic", options =>
+        {
+            options.Retry.MaxRetries = 1;
+            options.Providers["p"].Endpoint = server.Url;
+        }, services => services.AddHttpClient(ProviderContext.HttpClientNameFor("p")).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            ConnectCallback = async (context, ct) =>
+            {
+                if (Interlocked.Increment(ref connections) == 1)
+                {
+                    throw new SocketException((int)SocketError.ConnectionRefused);
+                }
+
+                var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                await socket.ConnectAsync(context.DnsEndPoint, ct);
+                return new NetworkStream(socket, ownsSocket: true);
+            },
+        }));
+        using var payer = LlmBudget.For(new("company-a"));
+        using var scope = UsageScope.Begin();
+
+        var response = await host.GetRequiredService<IZiarno>().Chat().GetResponseAsync(ChatUsageFixture.Prompt, cancellationToken: Ct);
+
+        Assert.Equal(2, connections);
+        var record = Assert.Single(scope.Records);
+        Assert.Equal(response.Usage!.InputTokenCount, record.InputTokens);
+        Assert.Equal(record.Cost, Assert.Single(budget.Settled));
+    }
+
     /// <summary>Plumbing only: one text and a complete end with <paramref name="usage"/>.</summary>
-    private sealed class FinishedStream(UsageDetails usage) : IChatClient
+    private sealed class FinishedStream(UsageDetails usage, ChatFinishReason? finish = null) : IChatClient
     {
         public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
@@ -285,7 +368,7 @@ public sealed class InterruptedAttemptAccountingTests
         {
             await Task.Yield();
             yield return new ChatResponseUpdate(ChatRole.Assistant, "x");
-            yield return new ChatResponseUpdate(ChatRole.Assistant, [new UsageContent(usage)]) { FinishReason = ChatFinishReason.Stop };
+            yield return new ChatResponseUpdate(ChatRole.Assistant, [new UsageContent(usage)]) { FinishReason = finish ?? ChatFinishReason.Stop };
         }
 
         public object? GetService(Type serviceType, object? serviceKey = null) => null;

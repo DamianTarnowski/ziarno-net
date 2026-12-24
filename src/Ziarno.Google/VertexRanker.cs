@@ -276,13 +276,13 @@ public sealed class VertexRanker(
             var problem = $"Google credentials file not found ({path}) — set the ADC path or GOOGLE_APPLICATION_CREDENTIALS.";
             logger?.LogWarning("Vertex reranker without credentials: {Problem}", problem);
             return new VertexRanker(httpClientFactory, new GoogleAccessTokens(httpClientFactory), path, projectId ?? "", model ?? DefaultModel,
-                usage: services.GetService<ILlmUsageReporter>(), budget: services.GetService<ILlmBudget>(), budgetOptions: services.GetService<BudgetOptions>(),
+                usage: services.GetService<ILlmUsageReporter>(), budget: services.GetService<ILlmBudget>(), budgetOptions: BudgetOptionsSource.Get(services),
                 logger: logger).MarkNotConfigured(problem);
         }
 
         return Create(
             httpClientFactory, credentialsPath, projectId, model, services.GetService<ILlmUsageReporter>(),
-            services.GetService<ILlmBudget>(), services.GetService<BudgetOptions>(), logger);
+            services.GetService<ILlmBudget>(), BudgetOptionsSource.Get(services), logger);
     }
 
     private const string DefaultModel = "semantic-ranker-default-005";

@@ -277,7 +277,7 @@ internal static class GeminiLiveProtocol
                     {
                         ["name"] = function.Name,
                         ["parametersJsonSchema"] = function.JsonSchema.ValueKind == JsonValueKind.Object
-                            ? JsonNode.Parse(function.JsonSchema.GetRawText())
+                            ? GeminiRequest.Schema(function.JsonSchema)
                             : new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() },
                     };
                     if (!string.IsNullOrWhiteSpace(function.Description))

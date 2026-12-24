@@ -8,7 +8,7 @@ namespace Ziarno.Tests;
 
 /// <summary>
 /// The configuration chooses the model and the way of reading the answer: compliance, prices and the parser follow it, so the raw request
-/// fields of the application may not replace them.
+/// fields of the application may repeat them but not replace them.
 /// </summary>
 public sealed class RawRequestFieldsTests
 {
@@ -39,6 +39,10 @@ public sealed class RawRequestFieldsTests
         }
 
         data.Add("Ollama", """{"Model":"another-model"}""", false);   // its server reads field names without regard to case
+        data.Add("Ollama", """{"Model":"configured-model"}""", false);   // the same name written twice in one request
+        data.Add("OpenAI", """{"stream":false}""", true);
+        data.Add("GeminiApi", """{"model":"configured-model"}""", false);   // the address has them, the body does not
+        data.Add("GeminiApi", """{"stream":false}""", false);
         return data;
     }
 
@@ -58,6 +62,40 @@ public sealed class RawRequestFieldsTests
         Assert.Contains($"'{JsonNode.Parse(raw)!.AsObject().Single().Key}'", error.Message, StringComparison.Ordinal);
         Assert.Contains("configuration", error.Message, StringComparison.Ordinal);
         Assert.Empty(server.Requests);
+    }
+
+    public static TheoryData<string, bool> BodiesWithTheModel()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (var type in new[] { "Ollama", "OpenAI", "OpenAICompatible", "Anthropic" })
+        {
+            data.Add(type, false);
+            data.Add(type, true);
+        }
+
+        return data;
+    }
+
+    /// <summary>An application that builds the whole request itself always writes both fields.</summary>
+    [Theory, MemberData(nameof(BodiesWithTheModel))]
+    public async Task Raw_model_and_stream_equal_to_those_of_the_call_are_accepted(string type, bool streaming)
+    {
+        await using var server = new FaultyProvider(FaultyReply.Status(400));
+        await using var host = Host(type, server);
+        var chat = host.GetRequiredService<IZiarno>().Chat();
+        var options = new ChatOptions
+        {
+            RawRepresentationFactory = _ => new JsonObject { ["model"] = "configured-model", ["stream"] = streaming, ["new_field"] = 7 },
+        };
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => streaming
+            ? chat.GetStreamingResponseAsync("Question", options, Ct).ToChatResponseAsync(Ct)
+            : chat.GetResponseAsync("Question", options, Ct));
+
+        Assert.Equal(400, error.StatusCode);   // the answer of the server, not a refusal of Ziarno
+        var body = JsonNode.Parse(Assert.Single(server.Bodies))!;
+        Assert.Equal(("configured-model", 7), ((string?)body["model"], (int?)body["new_field"]));
+        Assert.Equal(streaming, (bool?)body["stream"] ?? false);
     }
 
     [Theory]

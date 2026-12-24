@@ -24,6 +24,9 @@ public sealed partial class DerivedTypeSchemaTests
         new() { ModelId = "gemini-3.8-flash", Tools = [AIFunctionFactory.CreateDeclaration("run", "Runs.", schema)] },
         "vertex")["tools"]![0]!["functionDeclarations"]![0]!["parametersJsonSchema"]!;
 
+    private static JsonNode GeminiVoiceTool(JsonElement schema) =>
+        GeminiLiveProtocol.Tools([AIFunctionFactory.CreateDeclaration("run", "Runs.", schema)])[0]!["functionDeclarations"]![0]!["parametersJsonSchema"]!;
+
     private static JsonNode Ollama(JsonElement schema) => OllamaRequest.Build(Question,
         new() { ResponseFormat = ChatResponseFormat.ForJsonSchema(schema) }, "gemma4:26b",
         new("local", new Uri("http://localhost:11434/"), null, null, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(5)), stream: false)["format"]!;
@@ -34,7 +37,7 @@ public sealed partial class DerivedTypeSchemaTests
         var schema = ((ChatResponseFormatJson)ChatResponseFormat.ForJsonSchema<Plan>(PlanJson.Default.Options)).Schema!.Value;
         Assert.Equal("""["$type"]""", schema.GetProperty("properties").GetProperty("first").GetProperty("required").GetRawText());   // the form to change
 
-        foreach (var node in new[] { Gemini(schema), GeminiTool(schema) })
+        foreach (var node in new[] { Gemini(schema), GeminiTool(schema), GeminiVoiceTool(schema) })
         {
             foreach (var place in new[] { node["properties"]!["first"]!, node["properties"]!["second"]!, node["properties"]!["rest"]!["items"]! })
             {

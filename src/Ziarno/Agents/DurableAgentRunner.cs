@@ -985,6 +985,43 @@ namespace Ziarno.Agents
             return uncertain is null ? StepResult.Lost() : StepResult.Ok(uncertain);
         }
 
+        /// <summary>
+        /// Removes the start mark of a call that this worker did not start. The call and its approval stay, so a resumed run starts it again.
+        /// If the journal wrote an entry despite the error, the journal decides then.
+        /// </summary>
+        private async Task UnmarkToolCallAsync(AgentRunRecord run, Guid fence, AgentRunToolCallSnapshot call, CancellationToken callerCt)
+        {
+            try
+            {
+                await AppendCheckpointAsync(run, new AgentRunCheckpoint
+                {
+                    ExpectedVersion = run.Version,
+                    LeaseFence = fence,
+                    NewStatus = AgentRunStatus.Running,
+                    Step = new AgentRunStepRecord(
+                        0,
+                        AgentRunStepKind.ToolCall,
+                        _time.GetUtcNow().ToUniversalTime(),
+                        Summary: "The tool did not start, because the execution journal did not accept the call. The call waits until the run is resumed.",
+                        ToolName: call.ToolName,
+                        CallId: call.CallId),
+                    PendingApproval = run.PendingApproval,
+                    PendingToolCalls = run.PendingToolCalls,
+                    HasUntrustedToolData = run.HasUntrustedToolData,
+                    GuardState = run.GuardState,
+                    TotalCost = run.TotalCost,
+                    Currency = run.Currency,
+                    TotalInputTokens = run.TotalInputTokens,
+                    TotalOutputTokens = run.TotalOutputTokens,
+                    StepsCompleted = run.StepsCompleted,
+                }, callerCt).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogJournalFinalizeFailed(_logger, run.RunId, run.Tenant, call.ToolName, LoggedException.From(ex));
+            }
+        }
+
         /// <summary>The deadline by the configured clock: its timer can be late, and a caller's callback can ignore the cancellation.</summary>
         private bool DeadlineReached(AgentRunRecord run) => _time.GetUtcNow() >= run.DeadlineUtc;
 
@@ -1110,6 +1147,13 @@ namespace Ziarno.Agents
                     // A call started by this worker has not run yet, so only a call of an earlier worker has an unknown result.
                     var interrupted = wasAlreadyActive ? run : run with { ActiveToolCall = null };
                     return GuardedToolExecution.Stop(run, await StopInterruptedAsync(interrupted, fence, activity, "the start of a tool").ConfigureAwait(false));
+                }
+                catch (Exception ex) when (!wasAlreadyActive && ex is not OutOfMemoryException)
+                {
+                    // An error of the journal or a cancellation by the caller: the tool did not start, and with the start mark the next worker would
+                    // take its result for unknown and close the run.
+                    await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);
+                    throw;
                 }
 
                 if (claim is null)

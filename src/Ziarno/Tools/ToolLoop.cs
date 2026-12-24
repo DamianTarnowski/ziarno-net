@@ -115,6 +115,7 @@ internal sealed class ToolTurnState(
 {
     internal const string Key = "ziarno.tool_turn";
     private static readonly object InvocationKey = new();
+    private static readonly AsyncLocal<CoveredWrite?> OuterWrite = new();
 
     // By call object: some servers repeat an identifier in the next round, or leave it empty for every call.
     private readonly HashSet<FunctionCallContent> _overLimit = new(ReferenceEqualityComparer.Instance);
@@ -165,6 +166,9 @@ internal sealed class ToolTurnState(
 
     /// <summary>The application forbade calls in this turn (<see cref="ChatToolMode.None"/>).</summary>
     public bool CallsForbidden { get; set; }
+
+    /// <summary>The function required by the application that the model has not called in this turn yet.</summary>
+    public string? PendingRequiredFunction { get; set; }
 
     /// <summary>How many rounds were sent with <c>tool_choice: none</c> (more than one: the model ignored <c>none</c>).</summary>
     public int FinalRounds => Volatile.Read(ref _finalRounds);
@@ -354,6 +358,40 @@ internal sealed class ToolTurnState(
         var hadPrevious = context.TryGetValue(InvocationKey, out var previous);
         context[InvocationKey] = this;
         return new InvocationScope(context, hadPrevious, previous);
+    }
+
+    /// <summary>
+    /// The slot in the limit for a write from a Toolbox. A write that runs inside another write (a Toolbox in a Toolbox) uses the slot of the outer
+    /// one, but only the first: a tool that writes several times inside takes a slot for every next one.
+    /// </summary>
+    public bool TryStartWrite() => OuterWrite.Value?.TryTake(this) == true || TryCountWrite();
+
+    /// <summary>
+    /// While a write runs, passes its slot to the write inside. It follows the flow of the call and not the arguments, because a wrapper of the
+    /// application can call the write with its own.
+    /// </summary>
+    public IDisposable? CoverInnerWrite() => settings.MaxWriteCalls is null ? null : new CoveredWrite(this);
+
+    private sealed class CoveredWrite : IDisposable
+    {
+        private readonly ToolTurnState _turn;
+        private readonly CoveredWrite? _previous = OuterWrite.Value;
+        private int _taken;
+
+        public CoveredWrite(ToolTurnState turn)
+        {
+            _turn = turn;
+            OuterWrite.Value = this;
+        }
+
+        /// <summary>An agent loop started in a tool has its own turn and its own limit, so it does not take a slot of another one.</summary>
+        public bool TryTake(ToolTurnState turn) => ReferenceEquals(turn, _turn) && Interlocked.Exchange(ref _taken, 1) == 0;
+
+        public void Dispose()
+        {
+            Volatile.Write(ref _taken, 1);   // a write started in the background that comes late takes its own slot
+            OuterWrite.Value = _previous;
+        }
     }
 
     private sealed class InvocationScope(IDictionary<object, object?> context, bool hadPrevious, object? previous) : IDisposable
@@ -655,6 +693,14 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
 
         // MEAI goes on with the other calls of a round after a cancellation.
         cancellationToken.ThrowIfCancellationRequested();
+
+        // The loop gives the function the same dictionary that is in the call of the history: an argument added by a wrapper of the application
+        // would go into the next request as an argument of the model.
+        context.Arguments = new AIFunctionArguments(new Dictionary<string, object?>(context.Arguments))
+        {
+            Context = context.Arguments.Context,
+            Services = context.Arguments.Services,
+        };
         if (state is null)
         {
             return ToolArguments.Refusal(context.Function, context.CallContent, IncludeDetailedErrors)
@@ -736,20 +782,18 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
         try
         {
             using var invocation = state.AttachInvocation(context.Arguments);
-            if (state.Settings.MaxWriteCalls is not null)
+
+            // The explicit classification of a generated tool applies outside a Toolbox too; the Toolbox wrapper counts only after its own guard.
+            var writes = state.Settings.MaxWriteCalls is not null
+                && context.Function.GetService(typeof(IToolWriteLimitBoundary)) is null
+                && context.Function.GetService(typeof(GeneratedAIFunction)) is GeneratedAIFunction { Writes: true };
+            if (writes && !state.TryCountWrite())
             {
-                // The explicit classification of a generated tool applies outside a Toolbox too; the Toolbox wrapper counts only after its own guard.
-                if (context.Function.GetService(typeof(IToolWriteLimitBoundary)) is null
-                    && context.Function.GetService(typeof(GeneratedAIFunction)) is GeneratedAIFunction { Writes: true })
-                {
-                    if (!state.TryCountWrite())
-                    {
-                        LogWriteLimitNotice(_logger, state.Settings.Task, name, state.WriteAttempts);
-                        return WriteLimitNotice;
-                    }
-                }
+                LogWriteLimitNotice(_logger, state.Settings.Task, name, state.WriteAttempts);
+                return WriteLimitNotice;
             }
 
+            using var covered = writes ? state.CoverInnerWrite() : null;
             return await InvokeWithSwitchAsync(context, state, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (state.Settings.Strict && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
@@ -1159,6 +1203,16 @@ internal sealed partial class ToolRoundChatClient(IChatClient innerClient, ILogg
             prepared.AdditionalProperties = null;
         }
 
+        // The MEAI loop drops the required function after the first round. When the model called another one then, nothing ran and the requirement stays.
+        if (round == 0)
+        {
+            state.PendingRequiredFunction = (options.ToolMode as RequiredChatToolMode)?.RequiredFunctionName;
+        }
+        else if (state.PendingRequiredFunction is { } pending && prepared.ToolMode is null)
+        {
+            prepared.ToolMode = ChatToolMode.RequireSpecific(pending);
+        }
+
         if (state.OnDemand is { } onDemand)
         {
             var offered = onDemand.OfferedToolsCore(messages, prepared.ToolMode, state.ExtraNonFunctionTools);
@@ -1205,6 +1259,11 @@ internal sealed partial class ToolRoundChatClient(IChatClient innerClient, ILogg
 
         var required = (prepared.ToolMode as RequiredChatToolMode)?.RequiredFunctionName;
         var notRequired = required is not null && call.Name != required;
+        if (call.Name == state.PendingRequiredFunction)
+        {
+            state.PendingRequiredFunction = null;
+        }
+
         if (settings.Strict)
         {
             AIFunctionDeclaration? function = null;

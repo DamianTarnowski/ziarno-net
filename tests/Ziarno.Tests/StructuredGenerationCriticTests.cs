@@ -128,6 +128,35 @@ public sealed class StructuredGenerationCriticTests
         Assert.Equal(CriticStatus.Unavailable, (await Generate(second, Options(ValidStep))).CriticStatus);
     }
 
+    /// <summary>A rejection without the list is still a rejection, and the reason is in the summary.</summary>
+    [Theory]
+    [InlineData("""{"approved":false,"summary":"The hint gives the answer away."}""")]
+    [InlineData("""{"approved":false,"summary":"The hint gives the answer away.","issues":null}""")]
+    [InlineData("""{"approved":false,"summary":"The hint gives the answer away.","issues":[]}""")]
+    public async Task Rejection_without_a_list_of_issues_leads_to_a_repair_with_the_summary(string verdict)
+    {
+        var recording = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("generation/vertex-critic-approved.json"), Ct))!;
+        recording["candidates"]![0]!["content"]!["parts"]![0]!["text"] = verdict;
+        await using var upstream = new FaultyProvider(
+            FaultyReply.Body(recording.ToJsonString()), FaultyReply.FromFile(Fixture("generation/vertex-repair-after-rejection.json")), ApprovedVerdict());
+        await using var sp = BuildHost(upstream);
+
+        var result = await Generate(sp, Options(ValidStep));
+
+        Assert.Equal(CriticStatus.Rejected, result.Rounds[0].CriticStatus);
+        Assert.Contains("The hint gives the answer away.", upstream.Bodies[1], StringComparison.Ordinal);
+        Assert.Equal((1, CriticStatus.Approved, 3), (result.RepairRoundsUsed, result.CriticStatus, upstream.Connections));
+    }
+
+    /// <summary>The critic is still asked for the list: only a missing one is not an error.</summary>
+    [Fact]
+    public void Verdict_schema_requires_the_decision_and_the_issues()
+    {
+        var schema = ((ChatResponseFormatJson)ChatResponseFormat.ForJsonSchema<CriticVerdict>()).Schema!.Value;
+
+        Assert.Superset(new HashSet<string?> { "approved", "issues" }, schema.GetProperty("required").EnumerateArray().Select(r => r.GetString()).ToHashSet());
+    }
+
     public static TheoryData<string> CriticFailures => ["500", "429", "zerwanie"];
 
     [Theory]
