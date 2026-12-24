@@ -63,7 +63,7 @@ public sealed class AnthropicToolChangesTests
         var paused = AnthropicChatClient.BuildResponse([segment], "anthropic", Model).Messages[0];
         List<ChatMessage> history =
         [
-            Question("First."), new(ChatRole.Assistant, "A."), addedBefore ? Question("Second.", "n1") : Question("Second."), paused,
+            Question("First.", "n2"), new(ChatRole.Assistant, "A."), addedBefore ? Question("Second.", "n1") : Question("Second."), paused,
             addedBefore ? Question("Third.") : Question("Third.", "n1"), new(ChatRole.Assistant, "C."), Question("Fourth."),
         ];
 

@@ -108,7 +108,9 @@ public sealed class ApprovalRulesTests
         history.Add(new(ChatRole.User, "It is for the electrician."));
         if (answered)
         {
-            var answer = await RunAsync(new ScriptedRounds(Text).Loop(), Approvable("pay"), streaming: false, history);
+            // An application reads the conversation from its database for every request, so the objects are not the same ones.
+            var loaded = JsonSerializer.Deserialize<List<ChatMessage>>(JsonSerializer.Serialize(history, AIJsonUtilities.DefaultOptions), AIJsonUtilities.DefaultOptions)!;
+            var answer = await RunAsync(new ScriptedRounds(Text).Loop(), Approvable("pay"), streaming: false, loaded);
             history.AddRange(onlyTextSaved ? [new(ChatRole.Assistant, answer.Text)] : answer.Messages);
         }
 

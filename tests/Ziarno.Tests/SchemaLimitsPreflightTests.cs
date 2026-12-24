@@ -137,6 +137,7 @@ public sealed class SchemaLimitsPreflightTests
             definition["required"]!.AsArray().Add((JsonNode?)JsonValue.Create("next"));
             var root = Props(rootProperties);
             root["properties"]!["node"] = new JsonObject { ["$ref"] = "#/$defs/Node" };
+            root["required"]!.AsArray().Add((JsonNode?)JsonValue.Create("node"));   // an optional field without null goes without strict
             root["$defs"] = new JsonObject { ["Node"] = definition };
             return root;
         }
