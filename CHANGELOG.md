@@ -2,6 +2,12 @@
 
 Changes in behavior are listed even when no signature changed. Before 1.0 a minor version may contain breaking changes.
 
+## Not released yet
+
+- A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.
+- Two streamed calls of one function without arguments, from a compatible server that sends ids but no index, are both kept. The second one used to be lost.
+- An amount with a sign before a date or another amount, such as `+1500.00 24.12.2026`, is no longer masked as a phone number.
+
 ## 0.2.0 (2026-12-24)
 
 First public version. The 0.1.x versions were private.

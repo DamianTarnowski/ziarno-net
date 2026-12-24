@@ -339,7 +339,7 @@ public static partial class PiiMasker
             while (InternationalGroupedPhonePattern().MatchWithRetry(source, position) is { Success: true } match)
             {
                 var phone = TrimToInternationalPhone(match.Value);
-                var plausible = IsPlausibleInternationalPhone(phone);
+                var plausible = IsPlausibleInternationalPhone(phone) && !StartsWithSignedAmount(source, match.Index);
                 masked.Append(source, position, match.Index - position);
                 if (plausible)
                 {
@@ -1190,6 +1190,9 @@ public static partial class PiiMasker
     [GeneratedRegex(@"^(?:\(\+48\)|\+48|0048)(?:[ \u00A0\u202F.\-]*\(?\d\)?){9}(?!\d)", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
     private static partial Regex PolishInternationalPhonePrefix();
 
+    private static bool StartsWithSignedAmount(string text, int start) =>
+        text[start] == '+' && SignedAmountPattern().MatchWithRetry(text.Substring(start, Math.Min(64, text.Length - start))).Success;
+
     private static bool IsPlausibleInternationalPhone(string raw)
     {
         var digits = 0;
@@ -1288,6 +1291,14 @@ public static partial class PiiMasker
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex InternationalGroupedPhonePattern();
+
+    // An amount with a sign from a bank statement: up to 8 digits, then a date, or decimals and then a date or another amount
+    // ("+1500 2026-12-24", "+1 500.00 24.12.2026", "+1500.00 2300.00"). A phone has more digits, or other groups, before a date.
+    [GeneratedRegex(
+        @"^\+(?:\d{4,8}|\d{1,2}(?:[ \u00A0\u202F]\d{3}){1,2}|\d{3}[ \u00A0\u202F]\d{3})(?:(?:\.\d{2})?[ \u00A0\u202F]+(?:(?:19|20)\d{2}([.\-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])([.\-])(?:0[1-9]|1[0-2])\2(?:19|20)\d{2})(?![\d\-]|\.\d)|\.\d{2}[ \u00A0\u202F]+[+\-]?\d{1,3}(?:[ \u00A0\u202F]?\d{3})*[.,]\d{2}(?![\d\-]|\.\d))",
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 1000)]
+    private static partial Regex SignedAmountPattern();
 
     // Payment cards: 4-4-4-4-1..3 (19 digits), 4-4-4-1..7, Amex 4-6-5, Diners 4-6-4 or 13–19 contiguous digits;
     // the lookahead rejects further 4-digit groups (protects fragments of invalid 26-digit NRB/IBAN numbers).

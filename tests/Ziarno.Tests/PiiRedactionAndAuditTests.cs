@@ -112,6 +112,33 @@ public sealed class PiiRedactionAndAuditTests
         Assert.DoesNotContain(validPesel, rawDescription, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("+1500 2026-12-24 przelew")]
+    [InlineData("+1500.00 24.12.2026")]
+    [InlineData("+12500 24.12.2026")]
+    [InlineData("+1 500.00 24.12.2026")]
+    [InlineData("+1 500 2026-12-24")]
+    [InlineData("+1500.00 2300.00")]
+    [InlineData("+1500.00 -200.00 24.12.2026")]
+    public void Amount_with_a_sign_before_a_date_or_another_amount_is_not_a_phone(string text) =>
+        Assert.Equal(text, PiiMasker.Mask(text, PiiMaskOptions.StrictPrivacy).RedactedText);
+
+    [Theory]
+    [InlineData("+48 601 234 567 24.12.2026", "[phone] 24.12.2026")]
+    [InlineData("+48601 234 567 2026-12-24", "[phone] 2026-12-24")]
+    [InlineData("+48 22 621 00 00 2026-12-24", "[phone] 2026-12-24")]
+    [InlineData("+33612.34.56.78", "[phone]")]
+    [InlineData("+4989 1234 5678", "[phone]")]
+    [InlineData("+298 123 456 1500.00", null)]
+    [InlineData("+1500 2026-12-24, tel. +48 601 234 567", "+1500 2026-12-24, tel. [phone]")]
+    public void Phone_before_a_date_or_an_amount_is_still_masked(string text, string? expected)
+    {
+        var masked = PiiMasker.Mask(text, PiiMaskOptions.StrictPrivacy).RedactedText;
+
+        if (expected is null) Assert.StartsWith("[phone]", masked, StringComparison.Ordinal);
+        else Assert.Equal(expected, masked);
+    }
+
     [Fact]
     public void IBAN_scanner_E164_order_cards_and_protection_of_URLs_and_amounts_give_no_false_alarms_or_leaks()
     {

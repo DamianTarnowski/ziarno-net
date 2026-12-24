@@ -181,10 +181,13 @@ public sealed class DurableAgentRunSafetyTests
         Assert.Equal((AgentRunStatus.Completed, 1), (resumed.Run.Status, writes));
     }
 
-    /// <summary>The application stopped during the check of the write policy that comes right before a write.</summary>
-    [Fact]
-    public async Task Write_runs_after_a_stop_during_the_check_of_the_write_policy()
+    /// <summary>The application stopped during the check of the write policy that comes right before a write. The journal of the runner frees its entry.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Write_runs_after_a_stop_during_the_check_of_the_write_policy(bool runnerJournal)
     {
+        var journal = runnerJournal ? new InMemoryToolExecutionJournal() : null;
         var store = new InMemoryAgentRunStore();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var writes = 0;
@@ -200,7 +203,7 @@ public sealed class DurableAgentRunSafetyTests
                 return ValueTask.FromResult<ToolWritePolicySnapshot?>(new(ToolWriteMode.AutoExecute, "v1"));
             },
         };
-        DurableAgentRunner Worker() => new(Client(host), store, new Toolbox().Write(WriteFunction(() => writes++), trusted: true));
+        DurableAgentRunner Worker() => new(Client(host), store, new Toolbox().Write(WriteFunction(() => writes++), trusted: true), toolJournal: journal);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Worker().StartOrResumeAsync(request, stop.Token));
         Assert.Equal(0, writes);

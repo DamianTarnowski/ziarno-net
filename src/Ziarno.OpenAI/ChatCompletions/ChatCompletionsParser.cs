@@ -702,7 +702,7 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
         {
             if (known is not null || id is not null)
             {
-                return known ?? (name is null ? Single(c => c.Id is null) : Open(repeated: _calls.TryGetValue(_lastCall, out var before) && before.Name == name));
+                return known ?? (name is null ? Single(c => c.Id is null) : Open(repeated: _calls.TryGetValue(_lastCall, out var before) && !before.IsOpen && before.Name == name));
             }
 
             // Without index and id (some servers) a name after complete arguments opens a new call, unless an open call has the same name, and
@@ -843,7 +843,7 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
 
     private sealed class ToolCallBuilder
     {
-        /// <summary>Opened after the previous call (under its index, or without one) with the same name.</summary>
+        /// <summary>Opened after the complete arguments of the previous call (under its index, or without one) with the same name.</summary>
         public bool Repeated { get; init; }
 
         public string? Id { get; set; }
