@@ -14,6 +14,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
 using Ziarno.Extraction;
 using Ziarno.Providers;
+using Ziarno.Tools;
 
 namespace Ziarno.Ui;
 
@@ -1011,7 +1012,7 @@ public sealed class UiCatalog
     {
         try
         {
-            return Regex.IsMatch(name, pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+            return RegexRetry.Run((name, pattern), static s => Regex.IsMatch(s.name, s.pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200)));
         }
         catch (Exception ex) when (ex is ArgumentException or RegexMatchTimeoutException)
         {

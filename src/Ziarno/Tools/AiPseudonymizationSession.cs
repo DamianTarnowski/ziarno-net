@@ -388,7 +388,7 @@ public sealed partial class AiPseudonymizationSession : IDisposable
         _ = ReplaceMarkers(text, null, validateOnly: true);
         var plain = Marker().Replace(text, "");
         if (_values.Keys.Any(entry => plain.Contains(entry.Value, StringComparison.OrdinalIgnoreCase))
-            || PiiMasker.Audit(plain, PiiMaskOptions.StrictPrivacy).HasMatches || DocumentNumber().IsMatch(plain))
+            || PiiMasker.Audit(plain, PiiMaskOptions.StrictPrivacy).HasMatches || DocumentNumber().MatchWithRetry(plain).Success)
             throw Refused("The content prepared for sending contains an unprotected value.");
     }
 
