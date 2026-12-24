@@ -136,7 +136,7 @@ public static partial class AnswerVerifier
     {
         ArgumentNullException.ThrowIfNull(answer);
         ArgumentNullException.ThrowIfNull(sources);
-        return VerifyCore(answer, [.. sources.Select(s => SourceText.Create(WithDecodedStrings(s ?? "")))], options ?? new AnswerVerifierOptions());
+        return VerifyCore(answer, [.. sources.Select(s => SourceText.CreateWithDecodedStrings(s ?? ""))], options ?? new AnswerVerifierOptions());
     }
 
     /// <summary>
@@ -463,6 +463,7 @@ public static partial class AnswerVerifier
                     : [.. inSentence.Where(q => q.Source is not null && q.Fragment is not null).SelectMany(q => q.Fragment!.Select(f => (q.Source!.Value, f)))];
             }
 
+            var dates = new List<DateToken>();
             foreach (var date in DatesIn(masked))
             {
                 var scope = Scope(date.Start, date.Start + date.Length);
@@ -479,6 +480,12 @@ public static partial class AnswerVerifier
                     }
                 }
 
+                if (found is null && date.Uncertain)
+                {
+                    continue;   // „Etap 1 – 31.12.2026”, "In March 12 invoices": not a date of the source, so it is checked below as an ordinary number
+                }
+
+                dates.Add(date);
                 claims.Add(new Claim(ClaimKind.Number, masked.Substring(date.Start, date.Length).Trim(), found is not null, false, found, date.Start)
                 {
                     Date = date.Full,
@@ -510,7 +517,8 @@ public static partial class AnswerVerifier
 
             var listDashes = ListDashes(masked);
             List<Span>? negativeLines = null;
-            foreach (var number in Numbers(masked))
+            HashSet<int>? listNumbers = null;
+            foreach (var number in Numbers(masked, dates: dates))
             {
                 if (options.IgnoreSmallIntegers && number.Value is >= 0 and <= 10 && decimal.Truncate(number.Value) == number.Value && !number.Percent
                     && number.Alternative is not > 10)
@@ -518,7 +526,7 @@ public static partial class AnswerVerifier
                     continue;
                 }
 
-                if (options.IgnoreSmallIntegers && IsOrdinalOfListItem(masked, number))
+                if (options.IgnoreSmallIntegers && (listNumbers ??= ListNumbers(masked)).Contains(number.Start))
                 {
                     continue;
                 }
@@ -617,27 +625,28 @@ public static partial class AnswerVerifier
     }
 
     /// <summary>
-    /// A JSON source with the texts of its escaped strings added at the end: the model quotes „line one line two” or „O'Brien”, while the
-    /// document has <c>\n</c> and <c>\u0027</c> inside.
+    /// The decoded texts of the escaped strings of a JSON source: the model quotes „line one line two” or „O'Brien”, while the document has
+    /// <c>\n</c> and <c>\u0027</c> inside.
     /// </summary>
-    private static string WithDecodedStrings(string source)
+    private static List<string> DecodedStrings(string source)
     {
         if (!source.Contains('\\') || JsonPart(source) is not { } json)
         {
-            return source;
+            return [];
         }
 
-        var decoded = new StringBuilder(source);
-        var reader = new System.Text.Json.Utf8JsonReader(Encoding.UTF8.GetBytes(source[json]));
+        // Half of a surrogate pair (a tool cut the text inside an emoji) is valid JSON, but reading such a string throws.
+        var decoded = new List<string>();
+        var reader = new System.Text.Json.Utf8JsonReader(Encoding.UTF8.GetBytes(Providers.ZiarnoJson.ReplaceUnpairedSurrogates(source[json])));
         while (reader.Read())
         {
             if (reader.TokenType is System.Text.Json.JsonTokenType.String && reader.ValueIsEscaped)
             {
-                decoded.Append('\n').Append(reader.GetString());
+                decoded.Add(reader.GetString()!);
             }
         }
 
-        return decoded.ToString();
+        return decoded;
     }
 
     /// <summary>The JSON object or array that a text consists of, also inside a frame such as <c>&lt;tool_data&gt;</c>; null when there is none.</summary>
@@ -652,7 +661,7 @@ public static partial class AnswerVerifier
 
         try
         {
-            using var _ = System.Text.Json.JsonDocument.Parse(text.AsMemory(start, end + 1 - start));
+            using var _ = System.Text.Json.JsonDocument.Parse(Providers.ZiarnoJson.ReplaceUnpairedSurrogates(text[start..(end + 1)]));
             return start..(end + 1);
         }
         catch (System.Text.Json.JsonException)
@@ -696,26 +705,77 @@ public static partial class AnswerVerifier
         }
 
         // At least two rows with the same number of commas, none followed by a space, and a text field directly before a comma.
+        // The commas inside quoted fields („"1,200.50"”) do not count and stay.
         char[]? rows = null;
-        var (previous, previousStart, previousEnd) = (0, 0, 0);
+        var (previous, previousStart) = (0, 0);
+        ReadOnlySpan<char> previousRow = default;
         for (var line = 0; line < text.Length;)
         {
             var newLine = text.IndexOf('\n', line);
             var end = newLine < 0 ? text.Length : newLine;
-            var row = text.AsSpan(line, end - line);
+            var row = HideQuotedFields(text.AsSpan(line, end - line));
             var commas = CsvRow().IsMatch(row) ? row.Count(',') : 0;
             if (commas > 0 && commas == previous)
             {
                 rows ??= text.ToCharArray();
-                rows.AsSpan(previousStart, previousEnd - previousStart).Replace(',', ';');
-                rows.AsSpan(line, end - line).Replace(',', ';');
+                Separate(rows.AsSpan(previousStart), previousRow);
+                Separate(rows.AsSpan(line), row);
             }
 
-            (previous, previousStart, previousEnd) = (commas, line, end);
+            (previous, previousStart) = (commas, line);
+            previousRow = row;
             line = end + 1;
         }
 
         return rows is null ? text : new string(rows);
+
+        static void Separate(Span<char> target, ReadOnlySpan<char> row)
+        {
+            for (var i = 0; i < row.Length; i++)
+            {
+                if (row[i] == ',')
+                {
+                    target[i] = ';';
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// A CSV row with every character of its quoted fields replaced by a quotation mark, with the same positions. A quotation mark that does not
+    /// start a field or has no pair in the row („Rura 5"”) is an ordinary character.
+    /// </summary>
+    private static ReadOnlySpan<char> HideQuotedFields(ReadOnlySpan<char> row)
+    {
+        if (!row.Contains('"'))
+        {
+            return row;
+        }
+
+        var copy = row.ToArray();
+        for (var start = 0; start < copy.Length; start++)
+        {
+            if (copy[start] != '"' || (start > 0 && copy[start - 1] != ','))
+            {
+                continue;
+            }
+
+            var end = start + 1;
+            while (end < copy.Length && (copy[end] != '"' || (end + 1 < copy.Length && copy[end + 1] == '"')))
+            {
+                end += copy[end] == '"' ? 2 : 1;   // "" inside a field is one quotation mark
+            }
+
+            if (end >= copy.Length)
+            {
+                break;
+            }
+
+            copy.AsSpan(start, end - start).Fill('"');
+            start = end;
+        }
+
+        return copy;
     }
 
     [GeneratedRegex(@"\A(?=[^\n]*[\p{L}"",],)(?:[^,\n]*,(?![ \t\u00A0])){2,}[^,\n]*\z")]
@@ -743,7 +803,16 @@ public static partial class AnswerVerifier
     private readonly record struct Span(int Start, int Length);
 
     /// <summary>Date from text: full (day, month, year) or in words without a year („13 listopada”).</summary>
-    private readonly record struct DateToken(int Day, int Month, int? Year, Span Span, bool Valid = true, bool English = false)
+    /// <param name="Day">Day of the month.</param>
+    /// <param name="Month">Month 1–12.</param>
+    /// <param name="Year">Year, or null when the text gives none.</param>
+    /// <param name="Span">Position in the text.</param>
+    /// <param name="Valid">The month has this day.</param>
+    /// <param name="English">English notation; without a year its number also counts as an ordinary number of a source.</param>
+    /// <param name="Uncertain">The day may be an ordinary number: „Etap 1 – 31.12.2026”, "In March 12 invoices were issued".</param>
+    /// <param name="YearOfRange">The year is written only at the end of the range („od 5 do 10 marca 2026”).</param>
+    private readonly record struct DateToken(
+        int Day, int Month, int? Year, Span Span, bool Valid = true, bool English = false, bool Uncertain = false, bool YearOfRange = false)
     {
         public int Length => Span.Length;
 
@@ -756,7 +825,7 @@ public static partial class AnswerVerifier
         /// An impossible date („29 lutego 2026”, „31.04.2026”) matches nothing, but its parts are not ordinary numbers either.
         /// </summary>
         public bool Matches(DateToken answer) =>
-            Valid && answer.Valid && Day == answer.Day && Month == answer.Month && (answer.Year is null || Year == answer.Year);
+            Valid && answer.Valid && Day == answer.Day && Month == answer.Month && (answer.Year is null || Year == answer.Year || (Year is null && answer.YearOfRange));
     }
 
     private readonly record struct TimeToken(int Minutes, int? Seconds, Span Span)
@@ -782,7 +851,7 @@ public static partial class AnswerVerifier
         private List<Span>? _negativeTables;
         private List<(string Stem, Span Span)>? _stems;
 
-        private SourceText(string text, int[]? pageStarts, int[]? pageNumbers, bool parseValues = true)
+        private SourceText(string text, int[]? pageStarts, int[]? pageNumbers, bool parseValues = true, string? values = null)
         {
             Text = text;
             (Normalized, Map) = Normalize(text);
@@ -798,7 +867,7 @@ public static partial class AnswerVerifier
                 return;
             }
 
-            _values = SeparateValues(text);
+            _values = values ?? SeparateValues(text);
             Dates = DatesIn(_values);
             Times = TimesIn(_values);
             Tokens = Numbers(_values, source: true);
@@ -916,6 +985,16 @@ public static partial class AnswerVerifier
         }
 
         public static SourceText Create(string text) => new(text, null, null, parseValues: true);
+
+        /// <summary>
+        /// A source with the decoded texts of its escaped JSON strings at the end. The values are separated in each text on its own, because
+        /// the joined text is no longer JSON; a decoded string may be JSON too.
+        /// </summary>
+        public static SourceText CreateWithDecodedStrings(string text)
+        {
+            string[] parts = [text, .. DecodedStrings(text)];
+            return new(string.Join('\n', parts), null, null, values: string.Join('\n', parts.Select(SeparateValues)));
+        }
 
         public static SourceText CreateForQuotes(string text) => new(text, null, null, parseValues: false);
 
@@ -1217,24 +1296,19 @@ public static partial class AnswerVerifier
         return ApproximationWord().IsMatch(text.AsSpan(from, start - from));
     }
 
-    /// <summary>The marker of a list item or a numbered heading: „11. Podpisz”, „### 12) Summary”.</summary>
-    private static bool IsOrdinalOfListItem(string text, NumberToken number)
+    /// <summary>
+    /// Positions of the numbers of list items and numbered headings: „11. Podpisz”, „### 12) Summary”. A number followed by nothing in its line
+    /// („Limit:\n250.”) or without a neighbor in the list („kara wynosi\n500. Termin…”) is a value.
+    /// </summary>
+    private static HashSet<int> ListNumbers(string text)
     {
-        var end = number.Start + number.Span.Length;
-        if (number.Span.Length > 3 || !number.Text.All(char.IsDigit) || end >= text.Length || text[end] is not ('.' or ')')
-            || (end + 1 < text.Length && !char.IsWhiteSpace(text[end + 1]) && text[end + 1] != '*'))
-        {
-            return false;
-        }
-
-        var line = number.Start - 1;
-        while (line >= 0 && text[line] is ' ' or '\t' or '>' or '#' or '*')
-        {
-            line--;
-        }
-
-        return line < 0 || text[line] == '\n';
+        var markers = ListNumber().Matches(text).Select(m => m.Groups["n"]).Select(n => (n.Index, Value: CitationReferences.ReadDecimalDigits(n.ValueSpan))).ToList();
+        var values = markers.Select(m => m.Value).ToHashSet();
+        return [.. markers.Where(m => values.Contains(m.Value - 1) || values.Contains(m.Value + 1)).Select(m => m.Index)];
     }
+
+    [GeneratedRegex(@"^[ \t>#*]*(?<n>\d{1,3})[.)](?=(?:[^\S\n]|\*)+[^\s*])", RegexOptions.Multiline)]
+    private static partial Regex ListNumber();
 
     /// <summary>
     /// A number from the answer that looks like a year (four digits in 1900–2100 without a decimal part, percent sign, unit or currency). The year of
@@ -1252,47 +1326,68 @@ public static partial class AnswerVerifier
         var found = new List<DateToken>();
         foreach (Match m in NumericDate().Matches(text))
         {
-            Add(m.Groups["d"].Value, m.Groups["m"].Value, m.Groups["y"].Value, m);
+            Add(m.Groups["d"].Value, m.Groups["m"].Value, m.Groups["y"].Value, new Span(m.Index, m.Length));
         }
 
         foreach (Match m in IsoDate().Matches(text))
         {
-            Add(m.Groups["d"].Value, m.Groups["m"].Value, m.Groups["y"].Value, m);
+            Add(m.Groups["d"].Value, m.Groups["m"].Value, m.Groups["y"].Value, new Span(m.Index, m.Length));
         }
 
         foreach (Match m in WordDate().Matches(text))
         {
             var month = Array.IndexOf(MonthGenitive, m.Groups["m"].Value.ToLowerInvariant()) + 1;
-            Add(m.Groups["d"].Value, month.ToString(CultureInfo.InvariantCulture), m.Groups["y"].Success ? m.Groups["y"].Value : null, m);
+            Add(m.Groups["d"].Value, month.ToString(CultureInfo.InvariantCulture), m.Groups["y"].Success ? m.Groups["y"].Value : null, new Span(m.Index, m.Length));
         }
 
         foreach (Match m in EnglishDate().Matches(text))
         {
             var month = (Array.IndexOf(EnglishMonths, m.Groups["m"].Value[..3].ToLowerInvariant()) + 1).ToString(CultureInfo.InvariantCulture);
             var year = m.Groups["y"].Success ? m.Groups["y"].Value : null;
-            Add(m.Groups["d"].Value, month, year, m, english: true);
+            var day = m.Groups["d"];
+
+            // "In March 12 invoices", "January 25, February 30": the number may be a count. "24 November", "on March 12" and "March 12th" are dates.
+            var uncertain = year is null && day.Index > m.Index && !m.Groups["sure"].Success;
+            Add(day.Value, month, year, new Span(m.Index, uncertain ? day.Index + day.Length - m.Index : m.Length), english: true, uncertain: uncertain);
             if (m.Groups["d2"] is { Success: true } last)
             {
-                Add(last.Value, month, year, last, english: true, partOfRange: true);
+                Add(last.Value, month, year, new Span(last.Index, last.Length), english: true, partOfRange: true, uncertain: uncertain);
             }
         }
 
-        // „12–21.08.2026”, „od 12 do 21 sierpnia 2026”: the first day takes the month and the year from the end of the range.
+        // „12–21.08.2026”, „od 12 do 21 sierpnia 2026”, „28.02–10.03.2026”: the first day takes the year, and the month when it has none, from the end
+        // of the range. Without a word such as „od” it is uncertain, because „Etap 1 – 31.12.2026” looks the same. „Phase 2 - 2026-12-31” is
+        // never a range: a date that starts with the year has no day that the first number could belong to.
         for (var i = found.Count - 1; i >= 0; i--)
         {
             var date = found[i];
-            var from = Math.Max(0, date.Start - 12);
-            if (char.IsDigit(text[date.Start]) && FirstDayOfRange().Match(text[from..date.Start]) is { Success: true } first
-                && int.Parse(first.Groups["d"].ValueSpan, CultureInfo.InvariantCulture) is >= 1 and var day && day < date.Day)
+            var from = Math.Max(0, date.Start - 24);
+            var yearFirst = date.Length > 2 && char.IsDigit(text[date.Start + 1]) && char.IsDigit(text[date.Start + 2]);
+            if (yearFirst || !char.IsDigit(text[date.Start]) || FirstDayOfRange().Match(text[from..date.Start]) is not { Success: true } first)
             {
-                found.Add(date with { Day = day, Span = new Span(from + first.Groups["d"].Index, first.Groups["d"].Length) });
+                continue;
+            }
+
+            var (d, m) = (first.Groups["d"], first.Groups["m"]);
+            var day = int.Parse(d.ValueSpan, CultureInfo.InvariantCulture);
+            var month = m.Success ? int.Parse(m.ValueSpan, CultureInfo.InvariantCulture) : date.Month;
+            var span = new Span(from + d.Index, (m.Success ? m.Index + m.Length : d.Index + d.Length) - d.Index);
+            if (day is >= 1 and <= 31 && month >= 1 && (month < date.Month || (month == date.Month && day < date.Day)) && !Taken(span))
+            {
+                found.Add(date with
+                {
+                    Day = day, Month = month, Span = span, Valid = day <= DateTime.DaysInMonth(date.Year ?? 2024, month),
+                    Uncertain = !first.Groups["sure"].Success, YearOfRange = true,
+                });
             }
         }
 
         found.Sort((a, b) => a.Start.CompareTo(b.Start));
         return found;
 
-        void Add(string d, string m, string? y, Capture match, bool english = false, bool partOfRange = false)
+        bool Taken(Span span) => found.Any(f => f.Start < span.Start + span.Length && span.Start < f.Start + f.Length);
+
+        void Add(string d, string m, string? y, Span span, bool english = false, bool partOfRange = false, bool uncertain = false)
         {
             // Month 1–12 and day 1–31 make it a date notation. A day that the month does not have („29 lutego 2026”) is an impossible date: it matches
             // nothing, but it does not fall apart into the ordinary numbers 29 and 2026 either.
@@ -1315,13 +1410,13 @@ public static partial class AnswerVerifier
                 year = parsed;
             }
 
-            if (!partOfRange && found.Any(f => f.Start < match.Index + match.Length && match.Index < f.Start + f.Length))
+            if (!partOfRange && Taken(span))
             {
                 return;
             }
 
             var valid = day <= DateTime.DaysInMonth(year ?? 2024, month);
-            found.Add(new DateToken(day, month, year, new Span(match.Index, match.Length), valid, english));
+            found.Add(new DateToken(day, month, year, span, valid, english, uncertain));
         }
     }
 
@@ -1366,10 +1461,15 @@ public static partial class AnswerVerifier
     /// Numbers in Polish and English text: thousands groups with a space or a comma, decimal comma or dot, multipliers (tys., mln, mld,
     /// thousand, million, billion) and percentages. Parts of dates and times are not numbers; dates and times are checked separately.
     /// </summary>
-    private static List<NumberToken> Numbers(string text, Regex? pattern = null, bool source = false)
+    /// <param name="text">The text.</param>
+    /// <param name="pattern">Another pattern of a number.</param>
+    /// <param name="source">The text is a source.</param>
+    /// <param name="dates">What was read as a date; by default all dates except the uncertain ones, whose number stays available.</param>
+    private static List<NumberToken> Numbers(string text, Regex? pattern = null, bool source = false, List<DateToken>? dates = null)
     {
-        // „March 12” may also be the end of one column and the start of the next, so in a source the number stays available.
-        var excluded = DatesIn(text).Where(d => !source || !d.English || d.Year is not null).Select(d => d.Span).Concat(TimesIn(text).Select(t => t.Span)).ToList();
+        // „12 | March” may also be the end of one column and the start of the next, so in a source the number stays available.
+        dates ??= [.. DatesIn(text).Where(d => !d.Uncertain && !(source && d.English && d.Year is null))];
+        var excluded = dates.Select(d => d.Span).Concat(TimesIn(text).Select(t => t.Span)).ToList();
         var found = new List<NumberToken>();
         foreach (Match match in (pattern ?? NumberPattern()).Matches(text))
         {
@@ -1478,10 +1578,11 @@ public static partial class AnswerVerifier
         }
 
         // „15–20 tys. zł”, „od 1,5 do 2 mln”, „$15 to $20 million”: the unit is written once, at the end of the range.
+        // In „od 500 do 2 tys. zł” the first number is larger than the 2, so it has no unit.
         for (var i = found.Count - 2; i >= 0; i--)
         {
             var (first, last) = (found[i], found[i + 1]);
-            if (first.Multiplier == 1m && last.Multiplier > 1m && first.Alternative is null && !first.Percent && first.Value <= last.Value
+            if (first.Multiplier == 1m && last.Multiplier > 1m && first.Alternative is null && !first.Percent && first.Value <= last.Value / last.Multiplier
                 && Math.Abs(first.Value) <= decimal.MaxValue / last.Multiplier
                 && RangeLink().IsMatch(text.AsSpan(first.Start + first.Span.Length, last.Start - first.Start - first.Span.Length)))
             {
@@ -2706,12 +2807,13 @@ public static partial class AnswerVerifier
     // „November 24, 2026”, „Nov. 24”, „24 November 2026”, „November 12–21, 2026”. With a capital letter, because „may” is also a verb.
     private const string EnglishMonth = "(?<m>Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
 
-    [GeneratedRegex(@"(?<!\p{L})" + EnglishMonth + @"\.?[ \u00A0](?<d>\d{1,2})(?:st|nd|rd|th)?(?:[ \u00A0]?(?:[-\u2010-\u2014]|to)[ \u00A0]?(?<d2>\d{1,2})(?:st|nd|rd|th)?(?![\d.:]))?"
+    [GeneratedRegex(@"(?<!\p{L})(?:(?<sure>(?<=(?<!\p{L})[Oo]n[ \u00A0]))|)" + EnglishMonth + @"\.?[ \u00A0](?<d>\d{1,2})(?<sure>st|nd|rd|th)?(?:[ \u00A0]?(?:[-\u2010-\u2014]|to)[ \u00A0]?(?<d2>\d{1,2})(?:st|nd|rd|th)?(?!\d|[.:]\d))?"
         + @"(?:,?[ \u00A0](?<y>\d{4})(?!\d)|(?![\p{L}\d]|[.,:]\d|[ \u00A0]?%))"
         + @"|(?<![\d.,])(?<d>\d{1,2})(?:st|nd|rd|th)?[ \u00A0](?:of[ \u00A0])?" + EnglishMonth + @"(?!\p{L})\.?(?:,?[ \u00A0](?<y>\d{4})(?!\d))?")]
     private static partial Regex EnglishDate();
 
-    [GeneratedRegex(@"(?<![\d.,])(?<d>[0-9]{1,2})(?:st|nd|rd|th)?[ \u00A0]?(?:[-\u2010-\u2014]|do|to)[ \u00A0]?\z")]
+    [GeneratedRegex(@"(?:(?<sure>(?<!\p{L})(?i:od(?:[ \u00A0]dnia)?|from|dniach)[ \u00A0])|(?<![\d.,]))(?<d>[0-9]{1,2})(?:\.(?<m>[0-9]{1,2})\.?)?(?:st|nd|rd|th)?"
+        + @"[ \u00A0]?(?:[-\u2010-\u2014]|do|to)[ \u00A0]?\z")]
     private static partial Regex FirstDayOfRange();
 
     // Without the zone offset after the seconds (in „10:30:00+01:00” the „01:00” is not a time).

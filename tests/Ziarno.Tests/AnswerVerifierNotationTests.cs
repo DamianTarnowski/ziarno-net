@@ -32,6 +32,25 @@ public sealed class AnswerVerifierNotationTests
     [InlineData("March sales were $14,120.50.", "{\"sales\":[12000.5,13450.25,14120.5]}")]
     [InlineData("The score was 87.", "{\"scores\":[91,87,78]}")]
     [InlineData("Marzec: 412 szt. za 8 240 zł.", "miesiąc,sztuki,wartość\nluty,380,7600.00\nmarzec,412,8240.00")]
+    [InlineData("Etap 1 – 31.12.2026.", "Etap 1: termin 31.12.2026, etap 2: termin 15.03.2027")]   // the number in front of a date is not the start of a range
+    [InlineData("Faktura 11 – 24.11.2026.", "Faktura nr 11 z dnia 24.11.2026")]
+    [InlineData("Order 12 - 2026-08-21.", "Order 12, dated 2026-08-21")]
+    [InlineData("Order 12 - 2026-08-21.", "[{\"order\":12,\"date\":\"2026-08-21\"}]")]
+    [InlineData("In March 12 invoices were issued.", "{\"month\":\"March\",\"invoices\":12}")]
+    [InlineData("January 25, February 30.", "{\"january\":25,\"february\":30}")]
+    [InlineData("Urlop trwa od 5 do 10 marca 2026 r.", "od 5 marca do 10 marca 2026 r.")]
+    [InlineData("Urlop trwa od 5 do 10.03.2026.", "Urlop: 5.03–10.03.2026")]
+    [InlineData("Urlop trwa od 28.02 do 10.03.2026.", "Urlop: 2026-02-28 – 2026-03-10")]
+    [InlineData("The fair is on November 12-21.", "2026-11-12 – 2026-11-21")]
+    [InlineData("W marcu 1345,75 zł.", "month,amount,currency\nfebruary,\"1,200.50\",PLN\nmarch,\"1,345.75\",PLN")]
+    [InlineData("Alpha: 1,250 and 500.", "name,amount,count\nAlpha,\"1,250\",500\nBeta,\"2,300\",600")]
+    [InlineData("Długopis kosztuje 12,50 zł.", "nazwa,cena,sztuki\nDługopis,\"12,50\",10\nKsiążka,\"24,99\",5")]
+    [InlineData("Rura kosztuje 345 zł.", "nazwa,sztuki,cena\n\"Rura 5\"\", stal\",112,345\n\"Kolano, stal\",118,220")]
+    [InlineData("Druga kwota to 345 zł.", "{\"kwoty\":[200,345,412],\"uwagi\":\"patrz \\\"A\\\" [1]\"}")]
+    [InlineData("The second score was 200.", "{\"scores\":[100,200,300],\"note\":\"Line 1\\nSee [1]\"}")]
+    [InlineData("The second score was 200.", "{\"result\":\"{\\\"scores\\\":[100,200,300]}\"}")]   // JSON inside a string of JSON
+    [InlineData("Kara wynosi od 500 do 2 tys. zł.", "od 500 zł do 2000 zł")]
+    [InlineData("It costs $500 to $2k.", "from 500 to 2,000 USD")]
     public void Correct_answer_gives_no_warning(string answer, string source) => Assert.Empty(Unsupported(answer, source));
 
     [Theory]
@@ -46,7 +65,27 @@ public sealed class AnswerVerifierNotationTests
     [InlineData("There are 45,000 users.", "{\"users\": 45210}", "45,000")]
     [InlineData("There are about 46,000 users.", "{\"users\": 45210}", "46,000")]
     [InlineData("Section 11. applies", "Section 12. applies", "11")]
+    [InlineData("Urlop trwa od 5 do 10.03.2026.", "Urlop: 3–10.03.2026", "5")]
+    [InlineData("The fair is on March 12.", "The fair is on March 14.", "March 12")]
+    [InlineData("In March 15 invoices were issued.", "{\"month\":\"March\",\"invoices\":12}", "15")]
+    [InlineData("250.", "Limit wynosi 350 osób.", "250")]
+    [InlineData("Limit osób:\n250.", "Limit wynosi 350 osób.", "250")]
+    [InlineData("Według umowy kara wynosi\n500. Termin jest krótki.", "Kara wynosi 700 zł.", "500")]
+    [InlineData("Alpha: 1,260.", "name,amount,count\nAlpha,\"1,250\",500\nBeta,\"2,300\",600", "1,260")]
+    [InlineData("Kara wynosi 500 tys. zł.", "Kara wynosi od 500 do 2 tys. zł.", "500 tys.")]
+    [InlineData("It costs $500 million.", "It costs $500 to $2 million.", "500 million")]
     public void Wrong_value_is_still_reported(string answer, string source, string claim) => Assert.Equal([claim], Unsupported(answer, source));
+
+    /// <summary>A tool that cuts a text by length may leave half of an emoji, written as an escape or as a raw character.</summary>
+    [Theory]
+    [InlineData("{\"count\":1345,\"text\":\"abc\\ud83d\"}")]
+    [InlineData("{\"count\":1345,\"text\":\"first\\nabc\ud83d\"}")]
+    [InlineData("[1345, \"abc\ud83d\"]")]
+    public void Source_with_half_of_a_surrogate_pair_is_read(string source)
+    {
+        Assert.Empty(Unsupported("There are 1345 users.", source));
+        Assert.Equal(["1346"], Unsupported("There are 1346 users.", source));
+    }
 
     [Fact]
     public void Tool_result_is_checked_as_the_text_that_the_model_got()
