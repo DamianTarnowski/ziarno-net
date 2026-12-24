@@ -92,6 +92,9 @@ public sealed class StrictSchemaLimitsTests
     [InlineData("""{"type":"integer","default":10}""", true)]
     [InlineData("""{"$ref":"#/$defs/moment"}""", false)]
     [InlineData("""{"$ref":"#/$defs/maybe"}""", true)]
+    [InlineData("""{"type":["string","null"],"enum":["open","closed"]}""", false)]   // limits next to each other hold together
+    [InlineData("""{"type":["string","null"],"enum":["open",null]}""", true)]
+    [InlineData("""{"type":["string","null"],"const":"open"}""", false)]
     public void Tool_with_a_parameter_that_can_only_be_left_out_goes_without_strict(string since, bool strict)
     {
         var tool = AIFunctionFactory.CreateDeclaration("list_issues", "Lists issues", Json($$$$"""{"type":"object","required":["repo"],"properties":{"repo":{"type":"string"},"since":{{{{since}}}}},"$defs":{"moment":{"type":"string"},"maybe":{"anyOf":[{"$ref":"#/$defs/moment"},{"type":"null"}]}}}"""), null);
@@ -101,6 +104,27 @@ public sealed class StrictSchemaLimitsTests
         var sent = body["tools"]![0]!;
         Assert.Equal(strict, (bool)sent["strict"]!);
         Assert.Equal(strict ? 2 : 1, sent["parameters"]!["required"]!.AsArray().Count);
+    }
+
+    /// <summary>The same rule holds inside every object the model can fill in: strict makes a nested filter mandatory just like a parameter.</summary>
+    [Theory]
+    [InlineData("""{"type":"object","properties":{"since":SINCE}}""")]
+    [InlineData("""{"type":"array","items":{"type":"object","properties":{"since":SINCE}}}""")]
+    [InlineData("""{"anyOf":[{"type":"object","properties":{"since":SINCE}},{"type":"null"}]}""")]
+    [InlineData("""{"$ref":"#/$defs/filter"}""")]
+    [InlineData("""{"type":"array","items":{"$ref":"#/$defs/node"}}""")]
+    public void Nested_field_that_can_only_be_left_out_also_means_no_strict(string filter)
+    {
+        foreach (var (since, strict) in new[] { ("""{"type":"string"}""", false), ("""{"type":["string","null"]}""", true) })
+        {
+            var schema = """{"type":"object","required":["filter"],"properties":{"filter":FILTER},"$defs":{"filter":{"type":"object","additionalProperties":false,"properties":{"since":SINCE}},"node":{"type":"object","additionalProperties":false,"required":["next"],"properties":{"next":{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]},"since":SINCE}},"unused":{"type":"object","additionalProperties":false,"properties":{"x":{"type":"string"}}}}}"""
+                .Replace("FILTER", filter, StringComparison.Ordinal).Replace("SINCE", since, StringComparison.Ordinal);
+            var tool = AIFunctionFactory.CreateDeclaration("list_issues", "Lists issues", Json(schema), null);
+
+            var body = ResponsesRequest.Build([new ChatMessage(ChatRole.User, "x")], new ChatOptions { ModelId = "gpt-6-luna", Tools = [tool] }, ResponsesRequestTests.Settings with { StrictTools = true }, stream: false);
+
+            Assert.Equal(strict, (bool)body["tools"]![0]!["strict"]!);
+        }
     }
 
     [Fact]

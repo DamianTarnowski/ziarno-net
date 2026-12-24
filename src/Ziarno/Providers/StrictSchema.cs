@@ -114,47 +114,75 @@ public static class StrictSchema
     }
 
     /// <summary>
-    /// Whether a tool schema has a parameter that can only be left out: not required, without a default and without <c>null</c> among its values.
-    /// In OpenAI's strict mode every parameter is required, so the model would have to invent a date or a filter that nobody gave.
+    /// Whether a tool schema has a field that can only be left out: not required, without a default and without <c>null</c> among its values. The
+    /// parameters count and the fields of all objects inside them, also in arrays, variants and references. In OpenAI's strict mode every field is
+    /// required, so the model would have to invent a date or a filter that nobody gave.
     /// </summary>
     public static bool HasParameterThatCanOnlyBeOmitted(JsonElement schema)
     {
-        if (schema.ValueKind != JsonValueKind.Object || !schema.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Object)
-        {
-            return false;
-        }
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        return Has(schema);
 
-        var required = schema.TryGetProperty("required", out var names) && names.ValueKind == JsonValueKind.Array
-            ? names.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToHashSet(StringComparer.Ordinal)
-            : [];
-        return properties.EnumerateObject().Any(p => !required.Contains(p.Name) && p.Value.ValueKind == JsonValueKind.Object
-            && !p.Value.TryGetProperty("default", out _) && !MayBeNull(p.Value, references: 0));
-
-        bool MayBeNull(JsonElement value, int references)
+        bool Has(JsonElement node)
         {
-            if (value.TryGetProperty("$ref", out var reference))
+            if (node.ValueKind != JsonValueKind.Object)
             {
-                // A reference that leads nowhere, or in circles, is not decided here.
-                return reference.ValueKind != JsonValueKind.String || references > 16
-                    || ResolvePointer(schema, reference.GetString()!) is not { ValueKind: JsonValueKind.Object } target || MayBeNull(target, references + 1);
+                return false;
             }
 
-            if (value.TryGetProperty("type", out var type))
+            if (node.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object)
             {
-                return type.ValueKind == JsonValueKind.Array ? type.EnumerateArray().Any(IsNull) : IsNull(type);
+                var required = node.TryGetProperty("required", out var names) && names.ValueKind == JsonValueKind.Array
+                    ? names.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToHashSet(StringComparer.Ordinal)
+                    : [];
+                foreach (var property in properties.EnumerateObject())
+                {
+                    if ((!required.Contains(property.Name) && property.Value.ValueKind == JsonValueKind.Object
+                            && !property.Value.TryGetProperty("default", out _) && !MayBeNull(property.Value, references: 0))
+                        || Has(property.Value))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            // Definitions count only through a reference, and every reference has to be looked at only once (tree types).
+            return (node.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String && visited.Add(reference.GetString()!)
+                    && ResolvePointer(schema, reference.GetString()!) is { } target && Has(target))
+                || (node.TryGetProperty("items", out var items) && Has(items))
+                || HasAny(node, "prefixItems") || HasAny(node, "anyOf") || HasAny(node, "oneOf") || HasAny(node, "allOf");
+        }
+
+        bool HasAny(JsonElement node, string keyword) =>
+            node.TryGetProperty(keyword, out var list) && list.ValueKind == JsonValueKind.Array && list.EnumerateArray().Any(Has);
+
+        // Constraints next to each other hold together: "string or null" with a list of values without null does not take null.
+        bool MayBeNull(JsonElement value, int references)
+        {
+            if (value.TryGetProperty("type", out var type)
+                && !(type.ValueKind == JsonValueKind.Array ? type.EnumerateArray().Any(IsNull) : IsNull(type)))
+            {
+                return false;
+            }
+
+            if ((value.TryGetProperty("enum", out var values) && values.ValueKind == JsonValueKind.Array && !values.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.Null))
+                || (value.TryGetProperty("const", out var constant) && constant.ValueKind != JsonValueKind.Null))
+            {
+                return false;
             }
 
             foreach (var keyword in (ReadOnlySpan<string>)["anyOf", "oneOf"])
             {
-                if (value.TryGetProperty(keyword, out var alternatives) && alternatives.ValueKind == JsonValueKind.Array)
+                if (value.TryGetProperty(keyword, out var alternatives) && alternatives.ValueKind == JsonValueKind.Array
+                    && !alternatives.EnumerateArray().Any(a => a.ValueKind == JsonValueKind.Object && MayBeNull(a, references)))
                 {
-                    return alternatives.EnumerateArray().Any(a => a.ValueKind == JsonValueKind.Object && MayBeNull(a, references));
+                    return false;
                 }
             }
 
-            return value.TryGetProperty("enum", out var values) && values.ValueKind == JsonValueKind.Array
-                ? values.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.Null)
-                : !value.TryGetProperty("const", out _);
+            // A reference that leads nowhere, or in circles, is not decided here.
+            return !value.TryGetProperty("$ref", out var reference) || reference.ValueKind != JsonValueKind.String || references > 16
+                || ResolvePointer(schema, reference.GetString()!) is not { ValueKind: JsonValueKind.Object } target || MayBeNull(target, references + 1);
         }
 
         static bool IsNull(JsonElement type) => type.ValueKind == JsonValueKind.String && type.ValueEquals("null");
