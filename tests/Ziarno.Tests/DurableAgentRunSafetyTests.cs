@@ -236,6 +236,21 @@ public sealed class DurableAgentRunSafetyTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.StartOrResumeAsync(request, stop.Token)).WaitAsync(TimeSpan.FromSeconds(60), Ct);
     }
 
+    /// <summary>The write has run and its result is in the checkpoint, so the run goes on without the journal.</summary>
+    [Fact]
+    public async Task Journal_that_does_not_answer_does_not_hold_a_run_after_a_write()
+    {
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var journal = new PlainJournal(new InMemoryToolExecutionJournal()) { HangOnComplete = true };
+        var runner = new DurableAgentRunner(Client(host), new InMemoryAgentRunStore(), new Toolbox().Write(WriteFunction(() => writes++), trusted: true), toolJournal: journal);
+
+        var result = await runner.StartOrResumeAsync(Request(ToolWriteMode.AutoExecute), Ct).WaitAsync(TimeSpan.FromSeconds(60), Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 1), (result.Run.Status, writes));
+    }
+
     private sealed class StopAfterMarkStore(IAgentRunStore inner, CancellationTokenSource stop) : DelegatingAgentRunStore(inner)
     {
         public override async Task<AgentRunRecord?> MarkToolCallStartedAsync(string tenant, string runId, int expectedVersion, Guid leaseFence,
@@ -714,6 +729,9 @@ public sealed class DurableAgentRunSafetyTests
         /// <summary>The database does not answer when an entry is withdrawn.</summary>
         public bool HangOnRelease { get; init; }
 
+        /// <summary>The database does not answer when a result is saved.</summary>
+        public bool HangOnComplete { get; init; }
+
         /// <summary>What happens when a claim has been stored and the answer has not come back yet.</summary>
         public Action? OnClaimed { get; init; }
 
@@ -738,7 +756,12 @@ public sealed class DurableAgentRunSafetyTests
         }
 
         public Task<ToolExecutionClaim> ClaimUndoAsync(string tenant, string id, string? actor, TimeSpan lease, CancellationToken ct = default) => inner.ClaimUndoAsync(tenant, id, actor, lease, ct);
-        public Task CompleteAsync(string tenant, string id, Guid fence, ToolStoredResult result, CancellationToken ct = default) => inner.CompleteAsync(tenant, id, fence, result, ct);
+        public async Task CompleteAsync(string tenant, string id, Guid fence, ToolStoredResult result, CancellationToken ct = default)
+        {
+            if (HangOnComplete) await Task.Delay(Timeout.Infinite, ct);
+            await inner.CompleteAsync(tenant, id, fence, result, ct);
+        }
+
         public Task MarkUncertainAsync(string tenant, string id, Guid fence, ToolExecutionFailure failure, CancellationToken ct = default) => inner.MarkUncertainAsync(tenant, id, fence, failure, ct);
         public Task<ToolExecutionSnapshot?> GetAsync(string tenant, string id, CancellationToken ct = default) => inner.GetAsync(tenant, id, ct);
         public Task<IReadOnlyList<ToolExecutionEvent>> GetEventsAsync(string tenant, string id, CancellationToken ct = default) => inner.GetEventsAsync(tenant, id, ct);

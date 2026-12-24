@@ -1196,18 +1196,18 @@ namespace Ziarno.Agents
                 if (!wasAlreadyActive && callerCt.IsCancellationRequested)
                 {
                     // The journal answered after the caller had cancelled.
-                    await FinishJournalAsync(run, call, () => ReleaseJournalAsync(_toolJournal, run.Tenant, activeCall.ExecutionId, journalFence)).ConfigureAwait(false);
+                    await FinishJournalAsync(run, call, limit => _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, limit)).ConfigureAwait(false);
                     await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);
                     callerCt.ThrowIfCancellationRequested();
                 }
 
                 var journalOutcome = await InvokeToolSafelyAsync(run, fence, tool, call, wasAlreadyActive, activity, leaseLostCts, stepCt, callerCt,
-                    () => ReleaseJournalAsync(_toolJournal, run.Tenant, activeCall.ExecutionId, journalFence)).ConfigureAwait(false);
+                    limit => _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, limit)).ConfigureAwait(false);
                 if (journalOutcome.TerminalResult is not null)
                 {
-                    await FinishJournalAsync(run, call, () => journalOutcome.NotStarted
-                        ? ReleaseJournalAsync(_toolJournal, run.Tenant, activeCall.ExecutionId, journalFence)
-                        : _toolJournal.MarkUncertainAsync(run.Tenant, activeCall.ExecutionId, journalFence, ToolExecutionFailure.Canceled, CancellationToken.None)).ConfigureAwait(false);
+                    await FinishJournalAsync(run, call, limit => journalOutcome.NotStarted
+                        ? _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, limit)
+                        : _toolJournal.MarkUncertainAsync(run.Tenant, activeCall.ExecutionId, journalFence, ToolExecutionFailure.Canceled, limit)).ConfigureAwait(false);
                     return GuardedToolExecution.Stop(run, journalOutcome.TerminalResult.Value);
                 }
 
@@ -1215,8 +1215,8 @@ namespace Ziarno.Agents
                 var mergedGuard = ExtractGuardState(run.GuardState, state);
 
                 // An error of the journal does not take away the result that is in memory: the checkpoint saves it, and it waits longer for the database.
-                await FinishJournalAsync(run, call, () => _toolJournal.CompleteAsync(
-                    run.Tenant, activeCall.ExecutionId, journalFence, JournalPayload(journalOutcome, touched, mergedGuard), CancellationToken.None)).ConfigureAwait(false);
+                await FinishJournalAsync(run, call, limit => _toolJournal.CompleteAsync(
+                    run.Tenant, activeCall.ExecutionId, journalFence, JournalPayload(journalOutcome, touched, mergedGuard), limit)).ConfigureAwait(false);
 
                 return new GuardedToolExecution(
                     run,
@@ -1250,18 +1250,13 @@ namespace Ziarno.Agents
                 null);
         }
 
-        /// <summary>Withdraws the entry of a call that did not start. The wait has a limit, because the run keeps its lease until this ends.</summary>
-        private static async Task ReleaseJournalAsync(IToolExecutionJournal journal, string tenant, string executionId, Guid fence)
-        {
-            using var limit = new CancellationTokenSource(JournaledAIFunction.FinalizeTimeout);
-            await journal.ReleaseAsync(tenant, executionId, fence, limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
-        }
-
-        private async Task FinishJournalAsync(AgentRunRecord run, AgentRunToolCallSnapshot call, Func<Task> finish)
+        /// <summary>Closes the entry of a call. The wait has a limit, because the run keeps its lease until this ends; the checkpoint has the result.</summary>
+        private async Task FinishJournalAsync(AgentRunRecord run, AgentRunToolCallSnapshot call, Func<CancellationToken, Task> finish)
         {
             try
             {
-                await finish().ConfigureAwait(false);
+                using var limit = new CancellationTokenSource(JournaledAIFunction.FinalizeTimeout);
+                await finish(limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -1802,7 +1797,7 @@ namespace Ziarno.Agents
             CancellationTokenSource leaseLostCts,
             CancellationToken stepCt,
             CancellationToken callerCt,
-            Func<Task>? releaseJournal = null)
+            Func<CancellationToken, Task>? releaseJournal = null)
         {
             var isTrusted = IsTrusted(call.ToolName);
             var invoked = startedEarlier;

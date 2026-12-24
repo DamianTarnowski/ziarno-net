@@ -5,6 +5,7 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 ## 0.2.1 (2026-12-24)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.
+- An execution journal that does not answer holds a durable run for at most 10 seconds. The run used to keep its lease without a limit.
 - When Claude calls the web search and one of your tools in the same step, the search now runs. Ziarno used to leave it out of the next request, so the model had to ask for it again.
 - A turn that Claude paused inside code that had already searched the web no longer breaks the conversation. A part of that search stayed in the history, and every later request ended with a 400.
 - Two streamed calls of one function without arguments, from a compatible server that sends ids but no index, are both kept. The second one used to be lost.
