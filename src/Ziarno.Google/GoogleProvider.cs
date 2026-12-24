@@ -303,7 +303,7 @@ public sealed class GoogleProvider : IZiarnoProvider
                         return Task.CompletedTask;
                     },
                     settings,
-                    privatePolicy),
+                    privatePolicy) { KeepsFirstSetup = true },
                 logger);
         }
 

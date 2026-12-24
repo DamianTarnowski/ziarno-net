@@ -34,6 +34,7 @@ A few things work differently than you may expect, so they are listed here:
 - The payer given with `WithBudget` also pays for the calls made by the tools of that turn. A stream keeps the payer from the moment of the call, not from the moment it is read.
 - All requests of a batch need the same payer; different ones in the options are refused.
 - An OpenAI provider with a regional address has no built-in prices, because regional processing costs more. Add your own `Pricing`.
+- A Gemini voice conversation with a `GeminiApi` key refuses new settings after the first question, because the provider would ignore them without an error. Vertex accepts them.
 - An image answer from Gemini that did not end normally is an `LlmException`, also when it contains an image.
 - `Failover:OnContentFilter` also covers an answer that the provider stopped before any text, not only a refused request.
 - A round timeout counts only the time spent waiting for the model, not the work of your code that reads the stream.

@@ -898,16 +898,31 @@ public sealed class GeminiRealtimeTests
 
     // ------------------------------------------------------------ Ziarno session over a local socket that replays a recording
 
-    private static ServiceProvider Host(int port, Action<RealtimeTaskOptions>? task = null, bool resumption = true, Action<IServiceCollection>? services = null)
+    private static ServiceProvider Host(
+        int port, Action<RealtimeTaskOptions>? task = null, bool resumption = true, Action<IServiceCollection>? services = null, bool vertex = false)
     {
         var collection = new ServiceCollection();
         services?.Invoke(collection);
+        if (vertex)
+        {
+            collection.AddSingleton<IGoogleAccessTokenSource>(new StaticToken());
+        }
+
         collection.AddZiarno(o =>
         {
             o.Providers["gemini"] = new()
             {
                 Type = GoogleProvider.GeminiApiType, ApiKey = "klucz-testowy", Settings = { ["LiveEndpoint"] = $"ws://127.0.0.1:{port}/live" },
             };
+            if (vertex)
+            {
+                o.Providers["gemini"] = new()
+                {
+                    Type = GoogleProvider.VertexType,
+                    Settings = { ["LiveEndpoint"] = $"ws://127.0.0.1:{port}/live", ["TokenSource"] = "Application", ["ProjectId"] = "projekt-testowy" },
+                };
+            }
+
             o.Providers["gemini"].Settings["LiveResumption"] = resumption.ToString();
             o.Models["gemini-live"] = new() { Provider = "gemini", Model = "gemini-3.8-live", Pricing = Live };
             var settings = new RealtimeTaskOptions { Model = "gemini-live", Voice = "Aoede", Language = "pl-PL", MaxSessionCost = 1m };
@@ -915,6 +930,12 @@ public sealed class GeminiRealtimeTests
             o.Realtime.Tasks["glos"] = settings;
         }).AddGoogle();
         return collection.BuildServiceProvider();
+    }
+
+    /// <summary>Vertex without an ADC file: the token goes only to the local socket that replays the recording.</summary>
+    private sealed class StaticToken : IGoogleAccessTokenSource
+    {
+        public ValueTask<string> GetAccessTokenAsync(string providerName, CancellationToken cancellationToken) => new("token-testowy");
     }
 
     [Fact]
@@ -1110,36 +1131,28 @@ public sealed class GeminiRealtimeTests
     }
 
     /// <summary>
-    /// The Gemini API refuses a resumption while the previous connection of the conversation is open (refusal from a live run of 2026-12-24, code 1008).
-    /// Settings refused after that do not end the conversation: it comes back with the old ones.
+    /// The Gemini API refuses a resumption while the previous connection of the conversation is open (refusal from a live run of 2026-12-24, code 1008):
+    /// after the announced end Ziarno closes the old one and resumes the conversation at the second attempt.
     /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Session_held_by_the_old_connection_is_released_and_resumed(bool refused)
+    [Fact]
+    public async Task Session_held_by_the_old_connection_is_released_and_resumed()
     {
         var lines = FixtureLines("gemini-live-resumption.jsonl").ToList();
         var second = lines.FindIndex(1, l => l.Contains("\"setupComplete\""));
         var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var server = new ReplayServer(async (connection, ct) =>
         {
-            var setup = (await connection.WaitForAsync(1, ct))[0].ToJsonString();
+            await connection.WaitForAsync(1, ct);
             if (connection.Index > 0 && !first.Task.IsCompleted)
             {
                 await connection.CloseAsync(ct, WebSocketCloseStatus.PolicyViolation, "BidiGenerateContent session is already connected to an existing client");
                 return;
             }
 
-            if (setup.Contains("Refused", StringComparison.Ordinal))
-            {
-                await connection.CloseAsync(ct, WebSocketCloseStatus.InvalidPayloadData, "Request contains an invalid argument");
-                return;
-            }
-
             await connection.ReplyToSetupAsync(ct);
             if (connection.Index == 0)
             {
-                await connection.SendAsync(lines.Skip(1).Take(second - 1), ct);
+                await connection.SendAsync([.. lines.Skip(1).Take(second - 1), "{\"goAway\":{\"timeLeft\":\"30s\"}}"], ct);
                 await connection.Ended;
                 first.SetResult();
             }
@@ -1151,25 +1164,68 @@ public sealed class GeminiRealtimeTests
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var seen = new ConcurrentQueue<RealtimeServerMessage>();
         var reading = ReadInBackground(session, seen, stop.Token);
-        await WaitUntilAsync(() => seen.Any(m => m.Type == RealtimeServerMessageType.ResponseDone));
-        await Task.Delay(100, Ct);   // the resumption handle comes right after the turn
-
-        var change = session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Instructions = refused ? "Refused" : "New" }), Ct);
-        if (refused)
-        {
-            await Assert.ThrowsAsync<LlmException>(() => change);
-        }
-        else
-        {
-            await change;
-        }
 
         await WaitUntilAsync(() => seen.Any(m => m.Type == ZiarnoRealtimeMessageTypes.SessionResumed));
-        var last = server.Connections[^1].Received[0].ToJsonString();
-        Assert.Contains("REDACTED", last, StringComparison.Ordinal);
-        Assert.Equal(!refused, last.Contains("New", StringComparison.Ordinal));
-        Assert.Contains("Aoede", last, StringComparison.Ordinal);
         Assert.Equal(1, session.GetService<RealtimeSessionInfo>()!.Resumptions);
+        Assert.Equal(3, server.Connections.Count);
+        Assert.Equal("REDACTED", (string?)server.Connections[2].Received[0]["setup"]!["sessionResumption"]!["handle"]);
+        await stop.CancelAsync();
+        await reading;
+    }
+
+    /// <summary>
+    /// The Gemini API ignores the new <c>setup</c> of a resumed conversation (live run of 2026-12-24). Before the first turn a change starts a new conversation,
+    /// and later the application gets a refusal and the conversation goes on over the old connection.
+    /// </summary>
+    [Fact]
+    public async Task Gemini_API_takes_new_settings_only_before_the_first_turn()
+    {
+        var lines = FixtureLines("gemini-live-resumption.jsonl").ToList();
+        var second = lines.FindIndex(1, l => l.Contains("\"setupComplete\""));
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            if (connection.Index == 0)
+            {
+                await connection.SendAsync([lines.First(l => l.Contains("sessionResumptionUpdate"))], ct);
+            }
+            else
+            {
+                await connection.ReceiveUntilAsync(m => m["realtimeInput"]?["text"] is not null, ct);
+                await answer.Task.WaitAsync(ct);
+                await connection.SendAsync(lines.Skip(1).Take(second - 1), ct);
+            }
+
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var seen = new ConcurrentQueue<RealtimeServerMessage>();
+        var reading = ReadInBackground(session, seen, stop.Token);
+        await Task.Delay(100, Ct);   // a handle from before the first turn
+
+        await session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Instructions = "New" }), Ct);
+        var setup = server.Connections[1].Received[0]["setup"]!;
+        Assert.Contains("New", setup["systemInstruction"]!.ToJsonString(), StringComparison.Ordinal);
+        Assert.Null(setup["sessionResumption"]!["handle"]);
+
+        await session.SendAsync(RealtimeLiveText("Zapamiętaj: Kraków."), Ct);
+        await session.SendAsync(new CreateResponseRealtimeClientMessage(), Ct);
+        await Assert.ThrowsAsync<NotSupportedException>(   // the question that waits for its answer would be lost
+            () => session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Instructions = "Later" }), Ct));
+        answer.SetResult();
+        await WaitUntilAsync(() => seen.Any(m => m.Type == RealtimeServerMessageType.ResponseDone));
+        var error = await Assert.ThrowsAsync<NotSupportedException>(
+            () => session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Instructions = "Later" }), Ct));
+        Assert.Contains("Gemini API", error.Message, StringComparison.Ordinal);
+
+        await session.SendAsync(RealtimeLiveText("Jakie jest moje ulubione miasto?"), Ct);
+        await session.SendAsync(new CreateResponseRealtimeClientMessage(), Ct);
+        await WaitUntilAsync(() => server.Connections[1].Received.Count(m => m["realtimeInput"]?["text"] is not null) == 2);
+        Assert.Equal(2, server.Connections.Count);
+        Assert.DoesNotContain("Later", session.Options!.Instructions ?? "", StringComparison.Ordinal);
         await stop.CancelAsync();
         await reading;
     }
@@ -1199,7 +1255,7 @@ public sealed class GeminiRealtimeTests
 
             await connection.HoldAsync(ct);
         });
-        using var provider = Host(server.Port);
+        using var provider = Host(server.Port, vertex: true);
         await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var seen = new ConcurrentQueue<RealtimeServerMessage>();
@@ -2081,7 +2137,7 @@ public sealed class GeminiRealtimeTests
             await connection.SendAsync(lines.Skip(second + 1), ct);
             await connection.HoldAsync(ct);
         });
-        using var provider = Host(server.Port);
+        using var provider = Host(server.Port, vertex: true);
         await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var seen = new ConcurrentQueue<RealtimeServerMessage>();

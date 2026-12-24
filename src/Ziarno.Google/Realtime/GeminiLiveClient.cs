@@ -25,7 +25,14 @@ internal sealed record GeminiLiveEndpoint(
     Func<string, string> ModelPath,
     Func<ClientWebSocketOptions, CancellationToken, Task> AuthorizeAsync,
     GeminiLiveSettings Settings,
-    PrivateNetworkPolicyOptions? PrivateNetworkPolicy = null);
+    PrivateNetworkPolicyOptions? PrivateNetworkPolicy = null)
+{
+    /// <summary>
+    /// Gemini API: a conversation has one connection at a time, and a resumed one keeps the instructions and tools it started with, whatever
+    /// the new <c>setup</c> says (live runs of 2026-12-24).
+    /// </summary>
+    public bool KeepsFirstSetup { get; init; }
+}
 
 /// <summary>
 /// Gemini Live voice sessions on a raw <see cref="ClientWebSocket"/>. Session setup ends after <c>setupComplete</c>;
@@ -501,12 +508,26 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
 
     /// <summary>
     /// Reconfiguration: Gemini Live accepts <c>setup</c> only at the start of a connection, so Ziarno opens a new connection
-    /// with the new configuration and a resumption handle (the conversation is kept). Before the first turn no handle is used (nothing to lose).
+    /// with the new configuration and a resumption handle (the conversation is kept). Before the first question no handle is needed (nothing to lose).
+    /// The Gemini API would ignore the new configuration without a word, so from the first question on Ziarno refuses before it opens a connection.
     /// A configuration that the provider refuses does not stay in the session: the conversation goes on over the old connection with the old settings.
     /// </summary>
     private async Task ReconfigureAsync(RealtimeSessionOptions options, CancellationToken cancellationToken)
     {
-        if (!Resumable && _translator.HadTurn)
+        bool started;
+        lock (_translatorLock)
+        {
+            started = _translator.HadTurn || _translator.UserTurnOpen;   // a question that waits for its answer would be lost as well
+        }
+
+        if (_endpoint.KeepsFirstSetup && started)
+        {
+            throw new NotSupportedException(
+                "Ziarno.Google realtime: the Gemini API does not take new settings during a conversation. Change them before the first question, "
+                + "start a new session with the conversation so far in its instructions, or use Vertex. The conversation goes on with the current settings.");
+        }
+
+        if (!Resumable && started)
         {
             throw new NotSupportedException(
                 "Ziarno.Google realtime: reconfiguring during a conversation requires a resumption handle, which Gemini has not sent yet — try again after the turn ends.");
@@ -907,7 +928,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
             string? handle;
             lock (_state)
             {
-                handle = _handle;
+                handle = options is not null && _endpoint.KeepsFirstSetup ? null : _handle;
             }
 
             LlmException? last = null;
@@ -962,6 +983,11 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                             lock (_state)
                             {
                                 _goAway = false;
+                                if (handle is null)
+                                {
+                                    _handle = null;   // the new connection is a new conversation; the old handle would go back to the previous one
+                                }
+
                                 if (options is not null)
                                 {
                                     Options = options;
@@ -1007,7 +1033,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 catch (LlmException ex) when (!released && ex.ProviderCode == AlreadyConnectedCode && !cancellationToken.IsCancellationRequested)
                 {
                     // The Gemini API allows one connection to a conversation at a time (Vertex two): this one is released and the next attempt comes
-                    // at once. When the new settings are refused after that, the receive loop or the next send resumes the conversation with the old ones.
+                    // at once.
                     last = ex;
                     released = true;
                     attempt--;

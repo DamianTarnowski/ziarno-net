@@ -58,6 +58,8 @@ When a newer Claude model refuses a request for safety reasons, Anthropic can le
 
 `GeminiApi` uses a key from Google AI Studio. If you set your own `Endpoint`, for example of a proxy, voice needs the address of the live API in `Settings:LiveEndpoint` as well, and tokens for the browser need `Settings:AuthTokensEndpoint`.
 
+With a `GeminiApi` key, the instructions and tools of a voice conversation can be changed only before the first question. Later the provider accepts new settings but keeps using the old ones, so Ziarno throws `NotSupportedException` and the conversation goes on unchanged. Vertex takes new settings at any time.
+
 Two limits of speech: in a dialog read by a Gemini voice the language comes from the text, and `SpeechTurn.Language` has no effect. Video through the Gemini API is written from its documentation and has not been tested with a real call; Vertex has.
 
 ## Ollama, whisper.cpp and Piper
