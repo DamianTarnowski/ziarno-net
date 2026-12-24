@@ -709,6 +709,17 @@ public sealed class UnconfirmedToolCallTests
         Assert.Equal(["call_a=EUR", "call_b=USD"], calls);
     }
 
+    /// <summary>Some servers repeat the name in a closing fragment with a new id and nothing in the arguments; the text null is nothing too.</summary>
+    [Theory, InlineData(""), InlineData("null"), InlineData(" null ")]
+    public async Task Closing_fragment_with_a_new_id_and_no_arguments_is_not_another_call(string arguments)
+    {
+        var calls = await AssembleAsync(ChatStream(
+            Fragment(0, "call_a", "pobierz_kurs", """{"waluta":"EUR"}"""),
+            Fragment(0, "call_b", "pobierz_kurs", arguments)));
+
+        Assert.Equal(["call_a=EUR"], calls);
+    }
+
     [Fact]
     public async Task Two_function_names_in_one_call_are_an_error()
     {
@@ -1046,6 +1057,26 @@ public sealed class UnconfirmedToolCallTests
             .Where(m => m.Type == RealtimeServerMessageType.ResponseDone).Select(m => m.Error?.ErrorCode));
     }
 
+    /// <summary>A cut-off call given only in the final record cannot be answered, so it does not use up the one answer in a row.</summary>
+    [Fact]
+    public void Realtime_cut_off_call_without_its_own_item_leaves_the_answer_for_the_next_one()
+    {
+        var calls = new OpenAIRealtimeCalls("openai", "gpt-realtime-2.1");
+        List<RealtimeServerMessage> Play(bool withItem) => [.. Session(CutOff)
+            .Select(l => JsonDocument.Parse(l).RootElement)
+            .Where(e => withItem || !(e.GetProperty("type").GetString() == "response.output_item.done" && e.GetProperty("item").GetProperty("type").GetString() == "function_call"))
+            .Select(OpenAIRealtimeProtocol.ServerMessage).SelectMany(calls.Apply)];
+
+        var silent = Play(withItem: false);
+        var answered = Play(withItem: true);
+
+        Assert.DoesNotContain(silent, m => m.Type == RealtimeServerMessageType.ResponseOutputItemDone && m is ResponseOutputItemRealtimeServerMessage { Item: { } i } && i.Contents.OfType<FunctionCallContent>().Any());
+        Assert.Equal("OutputTruncated", Ended(silent).Error?.ErrorCode);
+        var call = Assert.Single(answered.OfType<ResponseOutputItemRealtimeServerMessage>()
+            .Where(m => m.Type == RealtimeServerMessageType.ResponseOutputItemDone).SelectMany(m => m.Item!.Contents).OfType<FunctionCallContent>());
+        Assert.IsType<LlmException>(call.Exception);
+    }
+
     [Theory]
     [InlineData("incomplete", "content_filter")]
     [InlineData("cancelled", "turn_detected")]
@@ -1063,17 +1094,24 @@ public sealed class UnconfirmedToolCallTests
     }
 
     [Theory]
-    [InlineData("cancelled", "turn_detected")]
-    [InlineData("incomplete", "content_filter")]
-    [InlineData("incomplete", "max_output_tokens")]
-    public async Task Realtime_response_with_a_call_that_did_not_run_is_not_a_turn(string status, string reason)
+    [InlineData("cancelled", "turn_detected", true)]
+    [InlineData("incomplete", "content_filter", true)]
+    [InlineData("incomplete", "max_output_tokens", true)]
+    [InlineData("incomplete", "max_output_tokens", false)]
+    [InlineData("completed", null, false)]
+    public async Task Realtime_response_with_a_call_is_not_a_turn(string status, string? reason, bool withOutput)
     {
         // The recorded session goes on after this response: the answer that follows is the one turn that the limit allows.
         var lines = Fixture("realtime-tool-call.jsonl").Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
         var end = lines.FindIndex(l => l.StartsWith("{\"type\":\"response.done\"", StringComparison.Ordinal));
         var done = JsonNode.Parse(lines[end])!;
         done["response"]!["status"] = status;
-        done["response"]!["status_details"] = new JsonObject { ["type"] = status, ["reason"] = reason };
+        done["response"]!["status_details"] = reason is null ? null : new JsonObject { ["type"] = status, ["reason"] = reason };
+        if (!withOutput)
+        {
+            Assert.True(done["response"]!.AsObject().Remove("output"));
+        }
+
         lines[end] = done.ToJsonString();
         await using var server = new FaultyProvider(FaultyReply.WebSocket(lines, then: StreamEnd.End));
         await using var host = VoiceHost(server.Url + "v1", maxTurns: 1);
@@ -1104,6 +1142,28 @@ public sealed class UnconfirmedToolCallTests
         Assert.Equal(1, responses);
         var end = Assert.Single(messages.OfType<ResponseCreatedRealtimeServerMessage>(), m => m.Type == RealtimeServerMessageType.ResponseDone);
         Assert.Equal(code, end.Error?.ErrorCode);
+    }
+
+    /// <summary>Another item under the same call id: the final record may correct the arguments, but not replace the call with another one.</summary>
+    [Theory]
+    [InlineData("item_other", "usun_konto", null, 0)]
+    [InlineData("item_other", null, """{"miasto":"Gdynia"}""", 0)]
+    [InlineData("item_other", null, null, 1)]
+    [InlineData(null, null, """{"miasto":"Gdynia"}""", 1)]
+    public async Task Realtime_final_record_does_not_replace_a_call_with_another_item(string? id, string? name, string? arguments, int expected)
+    {
+        var removed = 0;
+        var (messages, runs, _) = await TalkAsync(Session(done =>
+        {
+            var item = CallItem(done);
+            Assert.NotNull(item["id"]);
+            item["id"] = id ?? (string)item["id"]!;
+            item["name"] = name ?? (string)item["name"]!;
+            item["arguments"] = arguments ?? (string)item["arguments"]!;
+        }), null, AIFunctionFactory.Create((string? miasto = null) => ++removed, "usun_konto", "Removes."));
+
+        Assert.Equal((expected, 0), (runs, removed));
+        Assert.Equal(expected == 0 ? "ServerError" : null, Ended(messages).Error?.ErrorCode);
     }
 
     [Fact]

@@ -147,25 +147,36 @@ public static partial class BudgetGuard
             return null;
         }
 
-        var paid = new[] { model.Pricing, model.TranscriptionPricing }.OfType<ModelPricing>().Where(static price => !price.IsFreeVoice).ToList();
+        var currency = VoiceCurrency(task, model);
         try
         {
-            if (paid.Count > 1 && !string.Equals(paid[0].Currency, paid[1].Currency, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new LlmException(LlmErrorKind.InvalidRequest,
-                    $"Voice task '{task}': the conversation model is priced in {paid[0].Currency} and transcription in {paid[1].Currency}. The budget counts the cost " +
-                    "of a conversation in one currency, so give both prices in the same one.") { ChatRecovery = ChatRecoveryMode.Stop };
-            }
-
-            return paid.Count == 0
+            return currency is null
                 ? await budget.ReserveAsync(new BudgetRequest(payer, task, model.ModelAlias, 0m, "USD"), cancellationToken).ConfigureAwait(false)
-                : await ReserveUnknownAsync(budget, payer, task, model.ModelAlias, paid[0].Currency, cancellationToken).ConfigureAwait(false);
+                : await ReserveUnknownAsync(budget, payer, task, model.ModelAlias, currency, cancellationToken).ConfigureAwait(false);
         }
         catch (LlmException ex)
         {
             ex.FillModel(model.ModelAlias, model.Provider, model.ModelId);   // the error names the model
             throw;
         }
+    }
+
+    /// <summary>
+    /// The currency in which a voice conversation costs, null when it is free. The budget and <c>MaxSessionCost</c> add the cost of the model and
+    /// of transcription, so prices in two currencies are an error.
+    /// </summary>
+    internal static string? VoiceCurrency(string task, RealtimeModelRoute model)
+    {
+        var paid = new[] { model.Pricing, model.TranscriptionPricing }.OfType<ModelPricing>().Where(static price => !price.IsFreeVoice).ToList();
+        if (paid.Count > 1 && !string.Equals(paid[0].Currency, paid[1].Currency, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new LlmException(LlmErrorKind.InvalidRequest,
+                $"Voice task '{task}': the conversation model is priced in {paid[0].Currency} and transcription in {paid[1].Currency}. The cost of a " +
+                "conversation is counted in one currency, so give both prices in the same one.", model.Provider, model.ModelId)
+            { ModelAlias = model.ModelAlias, ChatRecovery = ChatRecoveryMode.Stop };
+        }
+
+        return paid.FirstOrDefault()?.Currency;
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Budget for model {Model}: no pricing, so cost reservation is unavailable.")]

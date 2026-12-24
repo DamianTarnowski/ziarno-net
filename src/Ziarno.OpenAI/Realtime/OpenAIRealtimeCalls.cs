@@ -107,7 +107,7 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
         // An event without a response id, before any response has started, belongs to the response that names its item.
         var named = held.Concat(listed).Select(i => i.Id).OfType<string>().ToHashSet(StringComparer.Ordinal);
         bool OfThisResponse((string? ResponseId, string ItemId) key) => key.ResponseId == id || (key.ResponseId is null && named.Contains(key.ItemId));
-        var contradictory = _conflicts.RemoveWhere(OfThisResponse) > 0 || ShareAnId(held) || ShareAnId(listed)
+        var contradictory = _conflicts.RemoveWhere(OfThisResponse) > 0 || ShareAnId(held) || ShareAnId(listed) || held.Any(h => listed.Any(l => Replaces(l, h)))
             || held.Concat(listed).Any(i => i.Id is not null && Calls(i).First().CallId is { Length: > 0 } last
                 && _callIds.Any(first => first.Key.ItemId == i.Id && OfThisResponse(first.Key) && first.Value != last))
             || held.Concat(listed).Where(i => !string.IsNullOrEmpty(i.Id)).GroupBy(i => i.Id, StringComparer.Ordinal).Any(DifferentCalls)
@@ -118,6 +118,16 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
         foreach (var known in _callIds.Keys.Where(OfThisResponse).ToList())
         {
             _callIds.Remove(known);
+        }
+
+        if (final is null && released.Count > 0)
+        {
+            // The session must see that this response was a step of a turn, not its end.
+            done.Items = [.. held.Select(static i => i.RawRepresentation).OfType<JsonElement>().Select(OpenAIRealtimeProtocol.Item)];
+            foreach (var call in done.Items.SelectMany(Calls))
+            {
+                call.InformationalOnly = true;
+            }
         }
 
         var unlisted = false;
@@ -154,7 +164,8 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
 
         // Without a result the model waits, and the conversation is silent until the user speaks. A second call cut off right after the first
         // one means that the limit is too low for this tool: another answer would only repeat the paid response.
-        var answer = !confirmed && withCalls.Count > 0 && !contradictory && !_answered && done.Status is not ("cancelled" or "failed") && kind == LlmErrorKind.OutputTruncated;
+        // A call only in the final record never reaches the tool loop, so there is nothing to answer.
+        var answer = !confirmed && released.Any(r => Calls(r.Message.Item!).Any()) && !contradictory && !_answered && done.Status is not ("cancelled" or "failed") && kind == LlmErrorKind.OutputTruncated;
         _answered = answer;
         if (answer)
         {
@@ -198,6 +209,17 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
     /// </summary>
     private static bool ShareAnId(IEnumerable<RealtimeConversationItem> items) => items.GroupBy(i => Calls(i).First().CallId, StringComparer.Ordinal)
         .Any(same => ResponsesParser.Differ([.. same.Select(i => i.RawRepresentation).OfType<JsonElement>()]));
+
+    /// <summary>
+    /// Whether the final record gives another call under the call id of a held one: another item with another name or other arguments. The final
+    /// record may correct the arguments only of the same item.
+    /// </summary>
+    private static bool Replaces(RealtimeConversationItem listed, RealtimeConversationItem held) =>
+        !string.IsNullOrEmpty(listed.Id) && !string.IsNullOrEmpty(held.Id) && listed.Id != held.Id
+        && Calls(listed).First().CallId == Calls(held).First().CallId
+        && listed.RawRepresentation is JsonElement last && held.RawRepresentation is JsonElement first
+        && (OpenAIRealtimeProtocol.Str(last, "name") != OpenAIRealtimeProtocol.Str(first, "name")
+            || OpenAIRealtimeProtocol.Str(last, "arguments") != OpenAIRealtimeProtocol.Str(first, "arguments"));
 
     /// <summary>
     /// One item with different call ids: one occurrence of a call must not run twice. The position in the output tells items apart only when one

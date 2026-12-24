@@ -188,13 +188,21 @@ public static class StrictSchema
             return (pointer == "#" ? root : ResolvePointer(root, pointer)) is not { } target || !unproven.Contains(target);
         }
 
+        var kinds = Kinds(schema, values: null);
         if (Union(schema) is { } alternatives)
         {
-            return alternatives.Any(alternative => IsFinite(alternative, root, unproven));
+            // The fields next to the union apply too, so an alternative of a type that they do not allow does not end anything.
+            return alternatives.Any(alternative => IsFinite(alternative, root, unproven)
+                    && (alternative is not JsonObject option || Kinds(option, Values(option)).Overlaps(kinds)))
+                && EndsInOneOf(kinds, schema, root, unproven);
         }
 
-        // One type that can end is enough: an empty array, text, a number or null.
-        var kinds = Kinds(schema, values: null);
+        return EndsInOneOf(kinds, schema, root, unproven);
+    }
+
+    /// <summary>One type that can end is enough: an empty array, text, a number or null.</summary>
+    private static bool EndsInOneOf(HashSet<string> kinds, JsonObject schema, JsonObject root, HashSet<JsonNode> unproven)
+    {
         if (kinds.Remove("array") && (!HasRequiredItems(schema) || IsFinite(schema["items"], root, unproven)))
         {
             return true;
@@ -204,7 +212,9 @@ public static class StrictSchema
             || (kinds.Contains("object") && Required(schema).All(name => IsFinite((schema["properties"] as JsonObject)?[name], root, unproven)));
     }
 
-    private static bool HasRequiredItems(JsonObject schema) => schema["minItems"] is JsonValue count && count.TryGetValue<int>(out var min) && min > 0;
+    // 1, 1.0 and 1e0 are the same number in JSON Schema.
+    private static bool HasRequiredItems(JsonObject schema) =>
+        schema["minItems"] is JsonValue count && (count.TryGetValue<int>(out var whole) ? whole > 0 : count.TryGetValue<double>(out var min) && min > 0);
 
     // OpenAI's Structured Outputs guide: these keywords are not supported, and a schema that has them is rejected with a 400 error.
     private static readonly string[] UnsupportedComposition = ["allOf", "not", "if", "then", "else", "dependentRequired", "dependentSchemas"];

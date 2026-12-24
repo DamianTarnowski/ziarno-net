@@ -114,7 +114,17 @@ public sealed class JournaledAIFunction : DelegatingAIFunction
                 ?? throw new ToolExecutionException(ToolExecutionErrorKind.Uncertain);
         }
         else if (accepted)
-            claim = await _journal.ClaimAsync(request, _options.Lease, cancellationToken).ConfigureAwait(false);
+        {
+            try
+            {
+                claim = await _journal.ClaimAsync(request, _options.Lease, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not (ToolExecutionException or OutOfMemoryException))
+            {
+                ex.Data[UnclaimedKey] = this;
+                throw;
+            }
+        }
         else
         {
             // No step is created, but exact history written by an earlier version can still be replayed or recovered.
@@ -146,6 +156,15 @@ public sealed class JournaledAIFunction : DelegatingAIFunction
             _ => throw new ToolExecutionException(ToolExecutionErrorKind.Undone),
         };
     }
+
+    private const string UnclaimedKey = "ziarno.tool.unclaimed";
+
+    /// <summary>
+    /// Whether the journal of <paramref name="tool"/> threw before it accepted the call, so the tool did not start. If the journal did store the step,
+    /// it decides about it later. A journaled call made inside a running tool says nothing about that tool.
+    /// </summary>
+    internal static bool IsUnclaimed(Exception error, AIFunction tool) =>
+        error.Data[UnclaimedKey] is { } function && ReferenceEquals(function, tool.GetService(typeof(JournaledAIFunction)));
 
     /// <summary>Withdraws a claim whose write did not start. False when the journal still has the step, which is then uncertain.</summary>
     private async Task<bool> TryReleaseAsync(ToolExecutionClaim claim)
@@ -332,8 +351,9 @@ public sealed class JournaledAIFunction : DelegatingAIFunction
                 await _journal.CompleteAsync(request.Tenant, request.ExecutionId, fence, stored, finalize.Token).WaitAsync(finalize.Token).ConfigureAwait(false);
             return stored.Restore();
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && failure != ToolExecutionFailure.PersistenceFailure)
+        catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested && failure != ToolExecutionFailure.PersistenceFailure)
         {
+            ex.Data.Remove(UnclaimedKey);   // from a call of this tool inside itself; this one has started
             await MarkUncertainAsync(request, fence, ToolExecutionFailure.Canceled).ConfigureAwait(false);
             throw;
         }

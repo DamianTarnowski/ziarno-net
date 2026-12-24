@@ -143,6 +143,33 @@ public sealed class RealtimeLimitsTests
         Assert.Equal(1, provider.Opened);
     }
 
+    /// <summary>The cost limit of the session adds the same two prices, also without a budget. Without any limit nothing is added up.</summary>
+    [Theory, InlineData(5, false), InlineData(null, true)]
+    public async Task Cost_limit_without_a_budget_needs_one_currency(int? maxCost, bool opens)
+    {
+        var provider = new ChannelProvider();
+        await using var host = Host(provider, o =>
+        {
+            o.Models["stt"] = new() { Provider = "fake", Model = "stt-model", Pricing = new ModelPricing { Currency = "PLN", AudioInputPerMinute = 0.01m } };
+            o.Realtime.Tasks["voice"].Transcription = new() { Model = "stt" };
+            o.Realtime.Tasks["voice"].MaxSessionCost = maxCost;
+        });
+
+        var opening = host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+
+        if (opens)
+        {
+            await using var session = await opening;
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<LlmException>(() => opening);
+            Assert.Equal((LlmErrorKind.InvalidRequest, "rt"), (error.Kind, error.ModelAlias));
+        }
+
+        Assert.Equal(opens ? 1 : 0, provider.Opened);
+    }
+
     /// <summary>The conversation and its transcription make one sum.</summary>
     [Theory, InlineData("USD", true), InlineData("PLN", false)]
     public async Task Transcription_priced_in_another_currency_does_not_start(string currency, bool opens)
@@ -265,6 +292,31 @@ public sealed class RealtimeLimitsTests
 
         Assert.Equal(RealtimeEndReason.MaxDuration, Assert.IsType<RealtimeSessionEndedMessage>(Assert.Single(messages)).Reason);
         Assert.Equal(1, provider.Closed);
+    }
+
+    /// <summary>The reader comes, or comes back from its handler, while the limit is closing the session.</summary>
+    [Theory, InlineData(true), InlineData(false)]
+    public async Task Reason_of_the_end_waits_for_the_provider_to_close(bool inHandler)
+    {
+        var provider = new ChannelProvider { Closing = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        await using var host = Host(provider, o => o.Realtime.Tasks["voice"].MaxSessionSeconds = 1);
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        await using var reader = session.GetStreamingResponseAsync(Ct).GetAsyncEnumerator(Ct);
+        if (inHandler)
+        {
+            provider.Emit(new RealtimeServerMessage { Type = RealtimeServerMessageType.OutputTextDelta });
+            Assert.True(await reader.MoveNextAsync());
+        }
+
+        await provider.ClosedSignal.Task.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        var next = reader.MoveNextAsync().AsTask();
+        await Task.WhenAny(next, Task.Delay(200, Ct));
+        var early = next.IsCompleted;
+        provider.Closing.SetResult();   // before the assertion: the session waits for it when it is disposed
+
+        Assert.False(early);
+        Assert.True(await next.WaitAsync(TimeSpan.FromSeconds(20), Ct));
+        Assert.IsType<RealtimeSessionEndedMessage>(reader.Current);
     }
 
     [Theory, InlineData(true), InlineData(false)]

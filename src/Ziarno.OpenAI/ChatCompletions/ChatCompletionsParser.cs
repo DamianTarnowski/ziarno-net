@@ -552,7 +552,7 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
         var contents = new List<AIContent>();
         foreach (var (_, call) in _calls)
         {
-            if (call.Repeated && string.IsNullOrWhiteSpace(call.Arguments?.ToString()))
+            if (call.Repeated && !ResponsesParser.GivesArguments(call.Arguments?.ToString()))
             {
                 continue;   // an empty final fragment with a new id after complete arguments (vLLM up to 0.8), not a separate call
             }

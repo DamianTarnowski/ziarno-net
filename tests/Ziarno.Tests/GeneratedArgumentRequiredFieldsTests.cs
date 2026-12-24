@@ -26,10 +26,18 @@ public sealed class PersonForm
 
 public readonly record struct PageSettings(string Key, int Limit = 10, int Page = 0);
 
+public sealed class Payload<T>([System.Diagnostics.CodeAnalysis.AllowNull] T value)
+{
+    [System.Diagnostics.CodeAnalysis.AllowNull, System.Diagnostics.CodeAnalysis.MaybeNull]
+    public T Value { get; } = value;
+}
+
 public sealed record OrderNote(string Item, string? Remark, int? Amount, [property: JsonRequired] string? Reason);
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
 [JsonSerializable(typeof(OrderNote))]
+[JsonSerializable(typeof(Payload<int>))]
+[JsonSerializable(typeof(Payload<string>))]
 [JsonSerializable(typeof(PersonFilter))]
 [JsonSerializable(typeof(PersonForm))]
 [JsonSerializable(typeof(PageSettings))]
@@ -60,6 +68,12 @@ public sealed partial class RequiredFieldsTools
         Calls++;
         return form.Name;
     }
+
+    [ZiarnoTool("save_number", Writes = true), Description("Saves a number.")]
+    public string SaveNumber(Payload<int> payload) => $"{payload.Value}";
+
+    [ZiarnoTool("save_text", Writes = true), Description("Saves a text.")]
+    public string SaveText(Payload<string> payload) => payload.Value ?? "null";
 
     [ZiarnoTool("save_note", Writes = true), Description("Saves a note.")]
     public string SaveNote(OrderNote note)
@@ -217,6 +231,15 @@ public sealed class GeneratedArgumentRequiredFieldsTests
         Assert.False(settings.GetProperty("properties").GetProperty("limit").TryGetProperty("default", out _));
         Assert.Equal("0", settings.GetProperty("properties").GetProperty("page").GetProperty("default").GetRawText());
     }
+
+    /// <summary><c>[AllowNull]</c> on a type parameter says nothing about a value type: a number left out would become zero.</summary>
+    [Theory]
+    [InlineData("save_number", "{}", false)]
+    [InlineData("save_number", """{"value":5}""", true)]
+    [InlineData("save_text", "{}", true)]
+    [InlineData("save_text", """{"value":null}""", true)]
+    public void AllowNull_on_a_type_parameter_accepts_only_a_missing_reference(string tool, string payload, bool accepted) =>
+        Assert.Equal(accepted, Tool(new RequiredFieldsTools(), tool).PreflightArguments(Arguments($$"""{"payload":{{payload}}}""")) != false);
 
     /// <summary>The model is still asked for every field: a value left out is only not an error.</summary>
     [Fact]

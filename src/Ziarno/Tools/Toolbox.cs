@@ -650,7 +650,8 @@ public sealed partial class Toolbox
             // Outside the try: a tool that did not start leaves no record of a failed call.
             cancellationToken.ThrowIfCancellationRequested();
             // A write from another Toolbox is counted by the outer one: the refusal goes to its audit and takes no step of a journal that stands between them.
-            if (writes && activeTurn is not null && !activeTurn.TryStartWrite())
+            var counted = false;
+            if (writes && activeTurn is not null && !activeTurn.TryStartWrite(owner, out counted))
             {
                 toolActivity?.SetTag("ziarno.tool.held", true);
                 ToolLoopChatClient.LogWriteLimitNotice(logger, activeTurn.Settings.Task, Name, activeTurn.WriteAttempts);
@@ -670,7 +671,7 @@ public sealed partial class Toolbox
             try
             {
                 // With an active limit the slot stays used also on a replay, an error or a business refusal of the callback.
-                using (writes ? activeTurn?.CoverInnerWrite() : null)
+                using (counted ? activeTurn!.CoverInnerWrite(owner) : null)
                 {
                     result = await base.InvokeCoreAsync(arguments, cancellationToken).ConfigureAwait(false);
                 }

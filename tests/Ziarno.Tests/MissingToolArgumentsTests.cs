@@ -129,6 +129,23 @@ public sealed class MissingToolArgumentsTests
         Assert.True(ToolArguments.LacksArguments(AIFunctionFactory.Create((string? filter = null) => filter, "run"), call));
     }
 
+    /// <summary>Parameters that the root of the schema takes from another place are parameters too.</summary>
+    [Theory]
+    [InlineData("""{"$ref":"#/$defs/args","$defs":{"args":{"type":"object","properties":{"filter":{"type":"string"}}}}}""", true)]
+    [InlineData("""{"type":"object","allOf":[{"properties":{"filter":{"type":"string"}}}]}""", true)]
+    [InlineData("""{"type":"object","patternProperties":{"^x":{"type":"string"}}}""", true)]
+    [InlineData("""{"type":"object","properties":{},"required":[],"additionalProperties":false}""", false)]
+    [InlineData("""{"type":"object"}""", false)]
+    [InlineData("{}", false)]
+    public void Tool_whose_parameters_come_from_a_reference_does_not_run_without_arguments(string schema, bool lacks)
+    {
+        using var parameters = JsonDocument.Parse(schema);
+        var tool = AIFunctionFactory.CreateDeclaration("run", "Runs.", parameters.RootElement);
+
+        Assert.Equal(lacks, ToolArguments.LacksArguments(tool, Read("chat", null)));
+        Assert.False(ToolArguments.LacksArguments(tool, Read("chat", "\"{}\"")));
+    }
+
     [Theory, MemberData(nameof(Unusable))]
     public void Arguments_that_are_not_an_object_never_become_an_empty_object(string provider, string? arguments)
     {

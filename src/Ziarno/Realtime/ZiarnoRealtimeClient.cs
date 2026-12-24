@@ -87,6 +87,10 @@ internal sealed partial class ZiarnoRealtimeClient(
         foreach (var candidate in order)
         {
             var merged = RealtimeCatalog.Merge(route, candidate, options);
+            if (route.MaxSessionCost is not null)
+            {
+                BudgetGuard.VoiceCurrency(route.Task, candidate);   // the limit adds the costs also without a budget
+            }
 
             // The budget is checked before connecting: a tenant over its limit does not open a paid conversation. The zero reservation lasts until
             // the first response; it is then settled with the cost and replaced with the next one (the limit is enforced between responses). Every
@@ -329,6 +333,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
     {
         if (Volatile.Read(ref _end) is { } earlier)
         {
+            await _closed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);   // the message promises a closed provider session
             yield return earlier;
             yield break;
         }
@@ -373,6 +378,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
 
         if (Volatile.Read(ref _end) is { } ended)
         {
+            await _closed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             yield return ended;
         }
     }

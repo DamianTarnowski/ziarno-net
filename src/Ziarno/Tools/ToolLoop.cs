@@ -362,30 +362,40 @@ internal sealed class ToolTurnState(
 
     /// <summary>
     /// The slot in the limit for a write from a Toolbox. A write that runs inside another write (a Toolbox in a Toolbox) uses the slot of the outer
-    /// one, but only the first: a tool that writes several times inside takes a slot for every next one.
+    /// one, but only the first, and only from another Toolbox: a tool that writes several times inside, or calls the writes of its own Toolbox,
+    /// takes a slot for every next one.
     /// </summary>
-    public bool TryStartWrite() => OuterWrite.Value?.TryTake(this) == true || TryCountWrite();
+    /// <param name="owner">The Toolbox of the write.</param>
+    /// <param name="counted">Whether the write took a slot of its own.</param>
+    public bool TryStartWrite(object owner, out bool counted)
+    {
+        counted = false;
+        return OuterWrite.Value?.TryTake(this, owner) == true || (counted = TryCountWrite());
+    }
 
     /// <summary>
-    /// While a write runs, passes its slot to the write inside. It follows the flow of the call and not the arguments, because a wrapper of the
+    /// While a write that took a slot runs, passes the slot to the write inside. It follows the flow of the call and not the arguments, because a wrapper of the
     /// application can call the write with its own.
     /// </summary>
-    public IDisposable? CoverInnerWrite() => settings.MaxWriteCalls is null ? null : new CoveredWrite(this);
+    public IDisposable? CoverInnerWrite(object owner) => settings.MaxWriteCalls is null ? null : new CoveredWrite(this, owner);
 
     private sealed class CoveredWrite : IDisposable
     {
         private readonly ToolTurnState _turn;
+        private readonly object _owner;
         private readonly CoveredWrite? _previous = OuterWrite.Value;
         private int _taken;
 
-        public CoveredWrite(ToolTurnState turn)
+        public CoveredWrite(ToolTurnState turn, object owner)
         {
             _turn = turn;
+            _owner = owner;
             OuterWrite.Value = this;
         }
 
         /// <summary>An agent loop started in a tool has its own turn and its own limit, so it does not take a slot of another one.</summary>
-        public bool TryTake(ToolTurnState turn) => ReferenceEquals(turn, _turn) && Interlocked.Exchange(ref _taken, 1) == 0;
+        public bool TryTake(ToolTurnState turn, object owner) =>
+            ReferenceEquals(turn, _turn) && !ReferenceEquals(owner, _owner) && Interlocked.Exchange(ref _taken, 1) == 0;
 
         public void Dispose()
         {
@@ -793,7 +803,7 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
                 return WriteLimitNotice;
             }
 
-            using var covered = writes ? state.CoverInnerWrite() : null;
+            using var covered = writes ? state.CoverInnerWrite(context.Function) : null;
             return await InvokeWithSwitchAsync(context, state, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (state.Settings.Strict && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
@@ -1384,9 +1394,15 @@ internal static class ToolArguments
     /// </summary>
     internal static bool LacksArguments(AIFunctionDeclaration? function, FunctionCallContent call) =>
         ZiarnoJson.HasBlankArguments(call)
-        && (function is null
-            || (function.JsonSchema is { ValueKind: JsonValueKind.Object } schema && schema.TryGetProperty("properties", out var properties)
-                && properties.ValueKind == JsonValueKind.Object && properties.EnumerateObject().Any()));
+        && (function is null || (function.JsonSchema is { ValueKind: JsonValueKind.Object } schema && schema.EnumerateObject().Any(DeclaresParameters)));
+
+    // A reference or a composition may bring parameters in from another place of the schema, so it counts as declaring them.
+    private static bool DeclaresParameters(JsonProperty field) => field.Name switch
+    {
+        "properties" or "patternProperties" => field.Value.ValueKind == JsonValueKind.Object && field.Value.EnumerateObject().Any(),
+        "$ref" or "$dynamicRef" or "allOf" or "anyOf" or "oneOf" or "if" => true,
+        _ => false,
+    };
 
     internal static bool IsUnreadable(FunctionCallContent call) => HasWireError(call)
         || call.Arguments is { Count: > 0 } arguments && AiPseudonymizationSession.HasUnrestoredValue(ZiarnoJson.SerializeArguments(arguments));

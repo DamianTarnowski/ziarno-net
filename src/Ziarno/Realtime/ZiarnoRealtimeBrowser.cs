@@ -208,6 +208,11 @@ internal sealed partial class ZiarnoRealtimeBrowser(
                 browser?.SafetyIdentifier is { Length: > 0 } user ? Hash(user) : null)
             { ResumeHandle = resume };
 
+            if (route.MaxSessionCost is not null)
+            {
+                BudgetGuard.VoiceCurrency(route.Task, candidate);   // the limit adds the costs also without a budget
+            }
+
             // The reservation checks the budget before the credentials are issued; the side channel settles the cost, so it is released here.
             var reservation = budget is null ? null : await BudgetGuard.ReserveVoiceAsync(
                 budget, payer, requirePayer, "Browser voice session", route.Task, candidate, cancellationToken).ConfigureAwait(false);

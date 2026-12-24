@@ -76,7 +76,7 @@ app.Use(async (http, next) =>
 
 Limits are in the currency of your prices, which is US dollars for the built-in list. Give all models the same currency: `InMemoryLlmBudget` refuses a call priced in another currency than the spending it already holds. A cost that is already incurred in another currency, for example of a collected batch, is kept in a separate sum that the limit does not cover; read it with `Spent(tenant, user, currency)`. The reranker of Vertex counts in US dollars.
 
-The cost of a voice conversation is not known before the first response, so a budget that already counts in another currency refuses the conversation before it connects. Give the model, its fallbacks and the transcription of a voice task prices in the same currency.
+The cost of a voice conversation is not known before the first response, so a budget that already counts in another currency refuses the conversation before it connects. Give the model, its fallbacks and the transcription of a voice task prices in the same currency. `MaxSessionCost` adds up the same prices, so a task with this limit needs one currency for the model and its transcription also without a budget.
 
 Put the middleware after `UseAuthentication`, and use an identifier that does not change, not a display name. A payer without a user has only the limits of the tenant.
 

@@ -1803,10 +1803,16 @@ namespace Ziarno.Agents
             {
                 return new ToolInvokeOutcome("", true, false, StepResult.Lost());
             }
-            catch (OperationCanceledException) when (stepCt.IsCancellationRequested && !callerCt.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (stepCt.IsCancellationRequested && !callerCt.IsCancellationRequested)
             {
+                invoked = startedEarlier || (invoked && !JournaledAIFunction.IsUnclaimed(ex, tool));
                 return new ToolInvokeOutcome("", true, false, await StopInterruptedAsync(
                     invoked ? run : run with { ActiveToolCall = null }, fence, activity, "tool execution").ConfigureAwait(false)) { NotStarted = !invoked };
+            }
+            catch (Exception ex) when (!startedEarlier && ex is not OutOfMemoryException && JournaledAIFunction.IsUnclaimed(ex, tool))
+            {
+                await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);   // the same as for the journal of the runner
+                throw;
             }
             catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
             {

@@ -67,17 +67,8 @@ public sealed class DurableAgentRunSafetyTests
                 stop.Cancel();
                 stop.Token.ThrowIfCancellationRequested();
             });
-            if (selfJournaled)
-            {
-                write = write.WithJournal(journal, new ToolJournalOptions
-                {
-                    Version = "v1",
-                    ExecutionId = static (context, _) => (string)context.Items![DurableAgentRunner.ExecutionIdContextKey]!,
-                    ResultRetention = TimeSpan.FromHours(1),
-                });
-            }
-
-            return new DurableAgentRunner(Client(host), store, new Toolbox().Write(write, trusted: true), toolJournal: selfJournaled ? null : journal);
+            return new DurableAgentRunner(Client(host), store, new Toolbox().Write(selfJournaled ? Journaled(write, journal) : write, trusted: true),
+                toolJournal: selfJournaled ? null : journal);
         }
 
         if (approved)
@@ -99,9 +90,11 @@ public sealed class DurableAgentRunSafetyTests
 
     /// <summary>The journal failed before it accepted the call: the tool did not start, so the next worker runs it instead of closing the run.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Call_that_the_journal_did_not_accept_runs_after_a_resume(bool approved)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Call_that_the_journal_did_not_accept_runs_after_a_resume(bool selfJournaled, bool approved)
     {
         var store = new InMemoryAgentRunStore();
         var journal = new PlainJournal(new InMemoryToolExecutionJournal()) { FailClaims = 1 };
@@ -109,7 +102,11 @@ public sealed class DurableAgentRunSafetyTests
         await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
         using var host = Host(provider);
         var request = Request(approved ? ToolWriteMode.Suggest : ToolWriteMode.AutoExecute);
-        DurableAgentRunner Worker() => new(Client(host), store, new Toolbox().Write(WriteFunction(() => writes++), trusted: true), toolJournal: journal);
+        DurableAgentRunner Worker()
+        {
+            var write = WriteFunction(() => writes++);
+            return new(Client(host), store, new Toolbox().Write(selfJournaled ? Journaled(write, journal) : write, trusted: true), toolJournal: selfJournaled ? null : journal);
+        }
 
         if (approved)
         {
@@ -130,6 +127,70 @@ public sealed class DurableAgentRunSafetyTests
         Assert.Equal(AgentRunStatus.Completed, resumed.Run.Status);
         Assert.Equal(1, writes);
     }
+
+    /// <summary>The application stopped while the tool's own journal was accepting the call: the tool did not start.</summary>
+    [Fact]
+    public async Task Tool_with_its_own_journal_runs_after_a_stop_during_the_claim()
+    {
+        var store = new InMemoryAgentRunStore();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var journal = new PlainJournal(new InMemoryToolExecutionJournal()) { FailClaims = 1, OnFailedClaim = stop.Cancel };
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var request = Request(ToolWriteMode.AutoExecute);
+        DurableAgentRunner Worker() => new(Client(host), store, new Toolbox().Write(Journaled(WriteFunction(() => writes++), journal), trusted: true));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Worker().StartOrResumeAsync(request, stop.Token));
+        Assert.Equal(0, writes);
+
+        var resumed = await Worker().StartOrResumeAsync(request, Ct);
+
+        Assert.Equal(AgentRunStatus.Completed, resumed.Run.Status);
+        Assert.Equal(1, writes);
+    }
+
+    /// <summary>A running tool called another one, whose journal did not accept the call. The first one has already written, so it does not run again.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Unaccepted_call_inside_a_running_tool_does_not_repeat_that_tool(bool outerJournaled)
+    {
+        var store = new InMemoryAgentRunStore();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var broken = new PlainJournal(new InMemoryToolExecutionJournal()) { FailClaims = 1, OnFailedClaim = stop.Cancel };
+        var inner = new Toolbox().Write(Journaled(WriteFunction(() => { }), broken), trusted: true).For(new ToolContext("firma", "jan", ToolWriteMode.AutoExecute)
+        {
+            Items = new Dictionary<string, object?> { [DurableAgentRunner.ExecutionIdContextKey] = "inner" },
+        }).OfType<AIFunction>().Single();
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var request = Request(ToolWriteMode.AutoExecute);
+        var journal = new InMemoryToolExecutionJournal();
+        DurableAgentRunner Worker()
+        {
+            var write = WriteFunction(() =>
+            {
+                writes++;
+                inner.InvokeAsync(new AIFunctionArguments(new Dictionary<string, object?> { ["pozycja"] = "a", ["ilosc"] = "1", ["uzasadnienie"] = "b" }), stop.Token).AsTask().GetAwaiter().GetResult();
+            });
+            return new(Client(host), store, new Toolbox().Write(outerJournaled ? Journaled(write, journal) : write, trusted: true));
+        }
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Worker().StartOrResumeAsync(request, stop.Token));
+        var resumed = await Worker().StartOrResumeAsync(request, Ct);
+
+        Assert.Equal(1, writes);
+        Assert.Equal((AgentRunStatus.Failed, "ToolExecutionUncertain"), (resumed.Run.Status, resumed.Run.ErrorCode));
+    }
+
+    private static AIFunction Journaled(AIFunction write, IToolExecutionJournal journal) => write.WithJournal(journal, new ToolJournalOptions
+    {
+        Version = "v1",
+        ExecutionId = static (context, _) => (string)context.Items![DurableAgentRunner.ExecutionIdContextKey]!,
+        ResultRetention = TimeSpan.FromHours(1),
+    });
 
     [Theory]
     [InlineData(false)]
@@ -550,8 +611,21 @@ public sealed class DurableAgentRunSafetyTests
         /// <summary>How many claims fail as if the connection to the database broke.</summary>
         public int FailClaims { get; set; }
 
-        public Task<ToolExecutionClaim> ClaimAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default) =>
-            FailClaims-- > 0 ? throw new IOException("The connection to the database broke.") : inner.ClaimAsync(request, lease, ct);
+        /// <summary>What happens at a failed claim, for example the application stops.</summary>
+        public Action? OnFailedClaim { get; init; }
+
+        public Task<ToolExecutionClaim> ClaimAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default)
+        {
+            if (FailClaims-- <= 0)
+            {
+                return inner.ClaimAsync(request, lease, ct);
+            }
+
+            OnFailedClaim?.Invoke();
+            ct.ThrowIfCancellationRequested();
+            throw new IOException("The connection to the database broke.");
+        }
+
         public Task<ToolExecutionClaim> ClaimUndoAsync(string tenant, string id, string? actor, TimeSpan lease, CancellationToken ct = default) => inner.ClaimUndoAsync(tenant, id, actor, lease, ct);
         public Task CompleteAsync(string tenant, string id, Guid fence, ToolStoredResult result, CancellationToken ct = default) => inner.CompleteAsync(tenant, id, fence, result, ct);
         public Task MarkUncertainAsync(string tenant, string id, Guid fence, ToolExecutionFailure failure, CancellationToken ct = default) => inner.MarkUncertainAsync(tenant, id, fence, failure, ct);

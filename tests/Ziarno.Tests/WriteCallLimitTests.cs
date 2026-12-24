@@ -161,6 +161,53 @@ public sealed class WriteCallLimitTests
         Assert.Equal(ToolLoopChatClient.WriteLimitNotice, results[1]);
     }
 
+    /// <summary>A tool that calls itself through its toolbox writes something else each time, so every call takes a place.</summary>
+    [Theory, InlineData(1, 1), InlineData(3, 3)]
+    public async Task Tool_that_calls_itself_takes_a_place_for_every_write(int max, int expected)
+    {
+        var writes = 0;
+        AIFunction? self = null;
+        self = ToolboxWrite(AIFunctionFactory.Create(async (CancellationToken ct) =>
+        {
+            if (++writes < 10)
+            {
+                await self!.InvokeAsync(new AIFunctionArguments(), ct);
+            }
+        }, "save_tree"));
+
+        await TurnAsync(max, self);
+
+        Assert.Equal(expected, writes);
+    }
+
+    /// <summary>A tool behind two toolboxes that writes something more through a third one makes two writes.</summary>
+    [Theory, InlineData(1, 0), InlineData(2, 1)]
+    public async Task Another_write_inside_a_tool_behind_two_toolboxes_takes_its_own_place(int max, int expected)
+    {
+        var domain = new WriteLimitFunctions();
+        var more = ToolboxWrite(domain.WriteTool());
+        var tool = ToolboxWrite(ToolboxWrite(AIFunctionFactory.Create((CancellationToken ct) => more.InvokeAsync(new AIFunctionArguments(), ct).AsTask(), "save")));
+
+        await TurnAsync(max, tool);
+
+        Assert.Equal(expected, domain.Writes);
+    }
+
+    /// <summary>A tool that calls another write of its own toolbox makes two writes.</summary>
+    [Theory, InlineData(1, 0), InlineData(2, 1)]
+    public async Task Tool_that_calls_a_write_of_its_own_toolbox_takes_two_places(int max, int expected)
+    {
+        var domain = new WriteLimitFunctions();
+        AIFunction[] tools = [];
+        tools = [.. new Toolbox().Write(domain.WriteTool(), trusted: true)
+            .Write(AIFunctionFactory.Create((CancellationToken ct) => tools[0].InvokeAsync(new AIFunctionArguments(), ct).AsTask(), "save_more"), trusted: true)
+            .For(new ToolContext("company")).Cast<AIFunction>()];
+
+        await TurnAsync(max, tools[1]);
+
+        Assert.Equal(expected, domain.Writes);
+    }
+
     /// <summary>A generated write outside a toolbox is counted by the loop, and the toolbox write that it calls uses the same place.</summary>
     [Fact]
     public async Task Generated_write_that_calls_a_toolbox_write_is_counted_once()

@@ -312,5 +312,7 @@ internal sealed partial class ToolAnalyzer
     /// <summary>A reference type declared without <c>?</c>. Code without nullable annotations says nothing about null, so null is allowed there.</summary>
     private static bool MustNotBeNull(ITypeSymbol type) => type.IsReferenceType && type.NullableAnnotation == NullableAnnotation.NotAnnotated;
 
-    private static bool AllowsNull(ISymbol symbol) => HasAttribute(symbol, "System.Diagnostics.CodeAnalysis.AllowNullAttribute");
+    // The attribute on a type parameter does not make a value type accept null.
+    private static bool AllowsNull(ISymbol symbol) => HasAttribute(symbol, "System.Diagnostics.CodeAnalysis.AllowNullAttribute")
+        && symbol is not (IParameterSymbol { Type.IsValueType: true } or IPropertySymbol { Type.IsValueType: true } or IFieldSymbol { Type.IsValueType: true });
 }
