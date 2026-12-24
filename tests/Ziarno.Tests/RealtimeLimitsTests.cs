@@ -670,4 +670,28 @@ public sealed class RealtimeLimitsTests
         {
         }
     }
+
+    /// <summary>OpenAI and Azure refuse a whole change of the settings with an error event. The next change must not carry the refused field, or it would be lost too.</summary>
+    [Fact]
+    public async Task Refused_session_update_is_not_repeated_in_the_next_one()
+    {
+        using var provider = new ChannelProvider();
+        await using var host = Host(provider);
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(new RealtimeSessionOptions { Instructions = "Be brief." }, Ct);
+        SessionUpdateRealtimeClientMessage Last() => provider.Sent.OfType<SessionUpdateRealtimeClientMessage>().Last();
+
+        await session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Voice = "marin" }), Ct);
+        await session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Voice = "no-such-voice" }), Ct);
+        provider.Emit(new ErrorRealtimeServerMessage { OriginatingMessageId = Last().MessageId, Error = new ErrorContent("Invalid voice.") });
+        await foreach (var message in session.GetStreamingResponseAsync(Ct))
+        {
+            Assert.IsType<ErrorRealtimeServerMessage>(message);
+            break;
+        }
+
+        await session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Instructions = "Be polite." }), Ct);
+
+        Assert.Equal("marin", Last().Options!.Voice);
+        Assert.Contains("Be polite.", Last().Options!.Instructions, StringComparison.Ordinal);
+    }
 }

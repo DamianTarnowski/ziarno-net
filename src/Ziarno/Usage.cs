@@ -532,8 +532,14 @@ public sealed class UsageScope : IDisposable
 
     public long ReasoningTokens => Records.Sum(r => r.ReasoningTokens);
 
-    /// <summary>Sum of costs (for a configuration with one currency; with several currencies use <see cref="CostByCurrency"/>).</summary>
+    /// <summary>
+    /// Sum of the known costs (for a configuration with one currency; with several currencies use <see cref="CostByCurrency"/>). A call to a model
+    /// without a price adds nothing, so check <see cref="UnpricedCalls"/> before you show 0 as "free".
+    /// </summary>
     public decimal TotalCost => Records.Sum(r => r.Cost ?? 0m);
+
+    /// <summary>Successful calls whose cost is not known, usually because the model has no price; local models without a price count as well.</summary>
+    public int UnpricedCalls => Records.Count(r => r is { Success: true, Cost: null });
 
     public IReadOnlyDictionary<string, decimal> CostByCurrency =>
         Records.Where(r => r.Cost is not null)

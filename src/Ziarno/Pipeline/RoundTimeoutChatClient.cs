@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
@@ -34,7 +35,7 @@ internal sealed class RoundTimeoutChatClient(IChatClient innerClient, TimeSpan t
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         using var round = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        round.CancelAfter(timeout);
+        var left = timeout;   // only the time spent waiting for the model: a slow reader of the stream is not a slow model
         var updates = base.GetStreamingResponseAsync(messages, options, round.Token).GetAsyncEnumerator(round.Token);
         try
         {
@@ -43,7 +44,11 @@ internal sealed class RoundTimeoutChatClient(IChatClient innerClient, TimeSpan t
                 bool hasNext;
                 try
                 {
+                    var waiting = Stopwatch.GetTimestamp();
+                    round.CancelAfter(left > TimeSpan.FromMilliseconds(1) ? left : TimeSpan.FromMilliseconds(1));
                     hasNext = await updates.MoveNextAsync().ConfigureAwait(false);
+                    round.CancelAfter(System.Threading.Timeout.InfiniteTimeSpan);
+                    left -= Stopwatch.GetElapsedTime(waiting);
                 }
                 catch (Exception ex) when (Expired(ex, round, cancellationToken))
                 {

@@ -269,7 +269,7 @@ internal sealed partial class ZiarnoImageGenerator(
                     throw;
                 }
 
-                LogRetry(logger, error.Provider, error.Model, error.Kind, attempt + 1, (long)delay.TotalMilliseconds);
+                LogRetry(logger, error.Provider, error.ProviderModel ?? error.ModelAlias, error.Kind, attempt + 1, (long)delay.TotalMilliseconds);
                 await Task.Delay(delay, time, cancellationToken).ConfigureAwait(false);
             }
         }

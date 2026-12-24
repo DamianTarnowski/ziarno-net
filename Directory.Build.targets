@@ -1,0 +1,13 @@
+<Project>
+  <!-- The provider packages use internal building blocks of Ziarno (ZIARNO006) that may change in any version, so in the package they depend on exactly
+       the version they were built with: "[0.2.0]" instead of "0.2.0 or newer". NuGet then reports mixed versions instead of a MissingMethodException at run time. -->
+  <Target Name="ZiarnoExactPackageVersions" AfterTargets="_GetProjectReferenceVersions" Condition="'$(IsPackable)' == 'true'">
+    <ItemGroup>
+      <_ZiarnoExactReference Include="@(_ProjectReferencesWithVersions)">
+        <ProjectVersion>[%(_ProjectReferencesWithVersions.ProjectVersion)]</ProjectVersion>
+      </_ZiarnoExactReference>
+      <_ProjectReferencesWithVersions Remove="@(_ProjectReferencesWithVersions)" />
+      <_ProjectReferencesWithVersions Include="@(_ZiarnoExactReference)" />
+    </ItemGroup>
+  </Target>
+</Project>

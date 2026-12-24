@@ -109,14 +109,21 @@ public static class ZiarnoExtensions
 
     /// <summary>
     /// Cost of the call according to the configured pricing. Null when it is not known: the model has no pricing, the rounds were settled in different
-    /// currencies, or a cancelled attempt of a hedged call was still closing.
+    /// currencies, or a cancelled attempt of a hedged call was still closing. A response from a cache still has the cost of the call that made it.
     /// </summary>
     public static decimal? GetCost(this ChatResponse response) =>
-        response.AdditionalProperties?.TryGetValue(ZiarnoKeys.Cost, out var value) == true && value is decimal cost ? cost : null;
+        response.AdditionalProperties?.TryGetValue(ZiarnoKeys.Cost, out var value) != true ? null
+        : value is decimal cost ? cost
+        : value is System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.Number } saved && saved.TryGetDecimal(out var read) ? read
+        : null;
+
+    /// <summary>Currency of <see cref="GetCost(ChatResponse)"/>, for example <c>USD</c>; null when the cost is not known.</summary>
+    public static string? GetCurrency(this ChatResponse response) =>
+        response.GetCost() is not null && response.AdditionalProperties!.TryGetValue(ZiarnoKeys.Currency, out var value) ? ZiarnoKeys.AsText(value) : null;
 
     /// <summary>Configured alias of the model that answered (the fallback after a failover).</summary>
     public static string? GetModelAlias(this ChatResponse response) =>
-        response.AdditionalProperties?.TryGetValue(ZiarnoKeys.Model, out var value) == true ? value as string : null;
+        response.AdditionalProperties?.TryGetValue(ZiarnoKeys.Model, out var value) == true ? ZiarnoKeys.AsText(value) : null;
 
     /// <summary>
     /// Reads the phase of an assistant message (<see cref="ZiarnoKeys.MessagePhase"/>, for example <c>commentary</c> or <c>final_answer</c>),
@@ -133,7 +140,7 @@ public static class ZiarnoExtensions
     /// <summary>Whether the provider executed the response in fast mode (<c>usage.speed == "fast"</c>).</summary>
     public static bool IsFastSpeed(this ChatResponse response) =>
         (response.AdditionalProperties?.TryGetValue(ZiarnoKeys.Speed, out var value) == true
-            && string.Equals(value as string, "fast", StringComparison.OrdinalIgnoreCase))
+            && string.Equals(ZiarnoKeys.AsText(value), "fast", StringComparison.OrdinalIgnoreCase))
         || (response.Usage?.AdditionalCounts?.TryGetValue(ZiarnoKeys.FastSpeed, out var count) == true && count > 0);
 
     /// <summary>

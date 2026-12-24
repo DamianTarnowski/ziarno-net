@@ -729,4 +729,4 @@ public static partial class AnswerVerifier
 [JsonSerializable(typeof(List<PdfBoundingBox>))]
 [JsonSerializable(typeof(List<TextSpanBox>))]
 [JsonSerializable(typeof(List<PageHighlightBox>))]
-public sealed partial class VisualLayoutJson : JsonSerializerContext;
+internal sealed partial class VisualLayoutJson : JsonSerializerContext;

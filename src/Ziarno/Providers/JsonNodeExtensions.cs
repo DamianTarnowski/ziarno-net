@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 namespace Ziarno.Providers;
 
 /// <summary>AOT-compatible helpers for <see cref="JsonNode"/>.</summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public static class JsonNodeExtensions
 {
     /// <summary>

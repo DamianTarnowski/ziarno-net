@@ -71,6 +71,12 @@ public sealed class OpenAIProvider : IZiarnoProvider
             yield return "Settings:TokenSource supports ApiKey or Application.";
         }
 
+        if (!IsAzureSpeech(options) && !UsesApplicationTokens(options) && !string.IsNullOrWhiteSpace(options.Endpoint)
+            && !(Uri.TryCreate(options.Endpoint.Trim(), UriKind.Absolute, out var parsed) && parsed.Scheme is "http" or "https"))
+        {
+            yield return $"Endpoint '{options.Endpoint}' is not an HTTP/HTTPS address (it starts with https://).";
+        }
+
         if (UsesApplicationTokens(options))
         {
             if (!string.Equals(options.Type, AzureType, StringComparison.OrdinalIgnoreCase))
@@ -372,7 +378,7 @@ internal sealed record OpenAISettings(
 
         _ = PrivateNetworkHttp.TryParseProviderPolicy(options, out var privatePolicy, out _);
 
-        var endpoint = (options.Endpoint ?? (isAzure ? "" : "https://api.openai.com/v1")).TrimEnd('/');
+        var endpoint = (options.Endpoint?.Trim() is { Length: > 0 } custom ? custom : isAzure ? "" : "https://api.openai.com/v1").TrimEnd('/');
         if (isAzure && !endpoint.EndsWith("/openai/v1", StringComparison.OrdinalIgnoreCase))
         {
             endpoint += "/openai/v1";

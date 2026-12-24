@@ -17,6 +17,14 @@ internal static class ResponsesParser
     {
         ThrowIfFailed(root, provider, model, binding);
         var status = String(root, "status");
+        if (status == "cancelled" || (status is not ("queued" or "in_progress")
+            && !(root.TryGetProperty("output", out var items) && items.ValueKind == JsonValueKind.Array)))
+        {
+            // Not an answer: a stopped response, or a 200 body of a gateway that is no response at all. An empty success would hide it from retries and failover.
+            throw BilledUsage.Attach(new LlmException(LlmErrorKind.ServerError, status == "cancelled"
+                ? $"{provider} ({model}): the response was cancelled." : $"{provider} ({model}): the response has no output.", provider, model), ReportedUsage(root));
+        }
+
         if (binding is not null)
         {
             ResponsesRouteBinding.VerifyOutput(root, model, provider);
@@ -212,8 +220,24 @@ internal static class ResponsesParser
     internal static string? IncompleteReason(JsonElement response) =>
         response.TryGetProperty("incomplete_details", out var details) ? String(details, "reason") : null;
 
-    internal static UsageDetails? ReportedUsage(JsonElement response) =>
-        response.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object ? Usage(usage) : null;
+    internal static UsageDetails? ReportedUsage(JsonElement response)
+    {
+        if (!response.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var details = Usage(usage);
+
+        // The tier that handled the request; the project in OpenAI can set it too, so the request alone does not tell.
+        var tier = response.TryGetProperty("service_tier", out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+        if (tier is "fast" or "priority" or "flex")
+        {
+            (details.AdditionalCounts ??= [])[tier == "flex" ? ZiarnoKeys.FlexTier : ZiarnoKeys.FastSpeed] = 1;
+        }
+
+        return details;
+    }
 
     internal const string Commentary = "commentary";
 
@@ -446,6 +470,7 @@ internal static class ResponsesParser
     {
         "incomplete" when incompleteReason == "content_filter" => ChatFinishReason.ContentFilter,
         "incomplete" => ChatFinishReason.Length,
+        "queued" or "in_progress" => null,   // a background response that is still being generated
         _ when hasCalls => ChatFinishReason.ToolCalls,
         _ => ChatFinishReason.Stop,
     };
@@ -483,6 +508,7 @@ internal static class ResponsesParser
 internal sealed class ResponsesStreamState(string provider, string model, string? binding = null)
 {
     private string? _responseId;
+    private (string? Item, long? Index)? _summaryPart;   // the part of the reasoning summary that the last text belonged to
     private string? _messageId;
     private string? _modelId;
     private DateTimeOffset? _createdAt;
@@ -589,7 +615,11 @@ internal sealed class ResponsesStreamState(string provider, string model, string
                 return [Update(DeltaText(delta, ResponsesParser.String(evt, "item_id")))];
 
             case "response.reasoning_summary_text.delta" when ResponsesParser.String(evt, "delta") is { Length: > 0 } delta:
-                return [Update(new TextReasoningContent(delta))];
+                // The parts of one summary are separate paragraphs, as in Reasoning().
+                var (summaryItem, summaryIndex) = (ResponsesParser.String(evt, "item_id"), ResponsesParser.Long(evt, "summary_index"));
+                var nextPart = summaryIndex is not null && _summaryPart is { Index: not null } last && last.Item == summaryItem && last.Index != summaryIndex;
+                _summaryPart = (summaryItem, summaryIndex);
+                return [Update(new TextReasoningContent(nextPart ? "\n\n" + delta : delta))];
 
             case "response.function_call_arguments.done" when ResponsesParser.GivesArguments(ResponsesParser.String(evt, "arguments")):
                 if (ResponsesParser.String(evt, "item_id") is { Length: > 0 } argued)

@@ -62,8 +62,11 @@ public sealed record ExtractionResult<T>(T? Value, IReadOnlyList<ExtractionIssue
     /// <summary>There is no result, or at least one issue has severity <see cref="IssueLevel.Error"/>.</summary>
     public bool HasErrors => Value is null || Issues.Any(i => i.Level == IssueLevel.Error);
 
-    /// <summary>Total cost of the attempts (excluding attempts whose cost is unknown).</summary>
+    /// <summary>Total cost of the attempts, without those whose cost is not known (<see cref="CostIsComplete"/>). It assumes one currency for all tasks.</summary>
     public decimal Cost => Attempts.Sum(a => a.Cost ?? 0);
+
+    /// <summary>False when the cost of an attempt is not known: a model without a price, or a call that ended with an error.</summary>
+    public bool CostIsComplete => Attempts.All(a => a.Cost is not null);
 
     /// <summary>At least one attempt ended with a response truncated by the output limit (<see cref="ExtractionFailure.OutputTruncated"/>).</summary>
     public bool OutputTruncated => Attempts.Any(a => a.Failure == ExtractionFailure.OutputTruncated);
@@ -138,6 +141,12 @@ public static class StructuredExtraction
         if (options.MaxOutputTokensAfterTruncation is <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(options), options.MaxOutputTokensAfterTruncation, "MaxOutputTokensAfterTruncation must be positive.");
+        }
+
+        // Before a paid call: a misspelled second task would otherwise show up only after a bad first reading, and lose it.
+        foreach (var task in options.Tasks)
+        {
+            _ = ai.Route(task);
         }
 
         // Before a paid call: without type metadata the extraction could not succeed anyway.
@@ -221,7 +230,7 @@ public static class StructuredExtraction
         }
 
         var alias = response.GetModelAlias();
-        if (!response.TryGetResult(out var value) || value is null)
+        if (!StructuredOutputs.TryRead(response, serializerOptions, unions, out var value) || value is null)
         {
             var truncated = StructuredOutputs.IsTruncated(response);   // incomplete JSON and a response truncated by the limit
             var limit = StructuredOutputs.OutputLimit(ai, task, chatOptions, alias);
@@ -234,11 +243,11 @@ public static class StructuredExtraction
             };
         }
 
-        if (StructuredOutputs.MissingRequired<T>(response, serializerOptions, unions) is { } missing)
+        if (StructuredOutputs.Mismatch<T>(response, serializerOptions, unions) is { } mismatch)
         {
-            // The response has none of the required fields of the schema root (when the format is given by instruction because the schema exceeds
-            // strict limits, a model may return the schema itself): this is not JSON matching the schema, although deserialization succeeded.
-            return new ExtractionAttempt<T>(task, alias, default, [], response.GetCost(), $"the model did not return valid JSON matching the schema (all required fields are missing: {missing})")
+            // The provider did not enforce the schema (a format given by instruction, a local server): the object can be read, but a missing amount
+            // would be 0 in it, and the validator could not tell that from an amount of 0.
+            return new ExtractionAttempt<T>(task, alias, default, [], response.GetCost(), $"the model did not return valid JSON matching the schema ({mismatch})")
             {
                 Failure = ExtractionFailure.InvalidJson,
                 Usage = response.Usage,
@@ -379,14 +388,14 @@ public static class ExtractionChecks
     {
         { } d when d > today.AddYears(1) || d < today.AddYears(-100) =>
             [new ExtractionIssue(field, (ZiarnoTexts.Polish
-                ? $"Data {d:yyyy-MM-dd} jest niemożliwa — błąd odczytu."
-                : $"The date {d:yyyy-MM-dd} is impossible; this is a reading error."))],
+                ? FormattableString.Invariant($"Data {d:yyyy-MM-dd} jest niemożliwa — błąd odczytu.")
+                : FormattableString.Invariant($"The date {d:yyyy-MM-dd} is impossible; this is a reading error.")))],
         { } d when d > today => [new ExtractionIssue(field, (ZiarnoTexts.Polish
-            ? $"Data {d:yyyy-MM-dd} jest w przyszłości — sprawdź odczyt."
-            : $"The date {d:yyyy-MM-dd} is in the future; check the extraction."), IssueLevel.Warning)],
+            ? FormattableString.Invariant($"Data {d:yyyy-MM-dd} jest w przyszłości — sprawdź odczyt.")
+            : FormattableString.Invariant($"The date {d:yyyy-MM-dd} is in the future; check the extraction.")), IssueLevel.Warning)],
         { } d when d < today.AddYears(-maxAgeYears) => [new ExtractionIssue(field, (ZiarnoTexts.Polish
-            ? $"Data {d:yyyy-MM-dd} jest sprzed ponad {maxAgeYears} lat — sprawdź odczyt."
-            : $"The date {d:yyyy-MM-dd} is more than {maxAgeYears} years old; check the extraction."), IssueLevel.Warning)],
+            ? FormattableString.Invariant($"Data {d:yyyy-MM-dd} jest sprzed ponad {maxAgeYears} lat — sprawdź odczyt.")
+            : FormattableString.Invariant($"The date {d:yyyy-MM-dd} is more than {maxAgeYears} years old; check the extraction.")), IssueLevel.Warning)],
         _ => [],
     };
 }

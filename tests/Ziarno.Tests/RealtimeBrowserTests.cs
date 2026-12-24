@@ -592,6 +592,30 @@ public sealed class RealtimeBrowserTests
     }
 
     [Fact]
+    public async Task Call_whose_side_channel_was_refused_by_the_budget_is_hung_up()
+    {
+        await using var server = new LocalServer(_ => new("200 OK", ""));
+        using var host = Host(OpenAIOptions(server.Url + "v1"), s => s.AddSingleton<ILlmBudget>(new RefusingBudget()));
+        var browser = host.GetRequiredService<IZiarno>().RealtimeBrowser("glos");
+        using var payer = LlmBudget.For(new("tenant-1", "user-1"));
+
+        var error = await Assert.ThrowsAsync<LlmException>(() =>
+            browser.AttachAsync(new RealtimeCallAnswer("v=0", "rtc_1", "rt", "openai", "gpt-realtime-2.1-mini"), cancellationToken: Ct));
+
+        Assert.Equal(LlmErrorKind.BudgetExceeded, error.Kind);
+        var hangup = await server.WaitForRequestAsync(r => r.Path.EndsWith("/hangup", StringComparison.Ordinal));
+        Assert.Equal("/v1/realtime/calls/rtc_1/hangup", hangup.Path);
+    }
+
+    private sealed class RefusingBudget : ILlmBudget
+    {
+        public ValueTask<BudgetReservation> ReserveAsync(BudgetRequest request, CancellationToken cancellationToken) =>
+            throw new LlmException(LlmErrorKind.BudgetExceeded, "The daily limit is used up.");
+
+        public ValueTask SettleAsync(BudgetReservation reservation, decimal actualCost, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
+    [Fact]
     public async Task Sideband_channel_only_for_a_model_of_the_task()
     {
         using var host = Host(OpenAIOptions());

@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Xml;
 using Microsoft.Extensions.AI;
 using Ziarno.Providers;
 
@@ -440,7 +441,8 @@ internal sealed partial class AzureSpeechTextToSpeechClient(AzureSpeechSettings 
             : null;
         foreach (var turn in turns)
         {
-            var text = SecurityElement.Escape(turn.Text.Trim());
+            // XML has no form for most control characters (a PDF or a terminal log can bring one), and one of them makes the whole document invalid.
+            var text = SecurityElement.Escape(string.Concat(turn.Text.Select(c => XmlConvert.IsXmlChar(c) || char.IsSurrogate(c) ? c : ' ')).Trim());
             var turnLang = string.IsNullOrWhiteSpace(turn.Language) ? lang : turn.Language.Trim();
             ssml.Append("<voice name=\"").Append(SecurityElement.Escape(turn.Voice)).Append("\">");
             if (rate is not null)

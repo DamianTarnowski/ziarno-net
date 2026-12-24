@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -426,6 +427,73 @@ public sealed class GeminiRealtimeTests
         Assert.Equal("cancelled", done.Status);
         Assert.Equal("client_cancelled", done.AdditionalProperties!["status_reason"]);
         Assert.NotNull(done.Usage);
+    }
+
+    /// <summary>"Stop" while the model thinks: Gemini does not announce a response, so the one still to come is cancelled, and the next one plays.</summary>
+    [Fact]
+    public void Response_stopped_before_its_first_fragment_stays_silent_and_the_next_one_plays()
+    {
+        var translator = new GeminiLiveTranslator();
+        var lines = FixtureLines("gemini-live-resumption.jsonl").ToList();
+        var second = lines.FindIndex(1, l => l.Contains("\"setupComplete\""));
+        List<RealtimeServerMessage> Turn(IEnumerable<string> turn) => [.. turn.SelectMany(line =>
+        {
+            using var document = JsonDocument.Parse(line);
+            return translator.Translate(document.RootElement);
+        })];
+
+        Assert.False(translator.CancelResponse(null));   // nobody has asked anything, so there is nothing to cancel
+        translator.OpenUserTurn();
+        Assert.True(translator.CancelResponse(null));
+        var stopped = Turn(lines.Skip(1).Take(second - 1));
+        translator.OpenUserTurn();
+        var next = Turn(lines.Skip(second + 1));
+
+        Assert.DoesNotContain(stopped, m => m.Type == RealtimeServerMessageType.OutputAudioDelta);
+        var done = stopped.OfType<ResponseCreatedRealtimeServerMessage>().Single(m => m.Type == RealtimeServerMessageType.ResponseDone);
+        Assert.Equal("cancelled", done.Status);
+        Assert.Equal("client_cancelled", done.AdditionalProperties!["status_reason"]);
+        Assert.NotNull(done.Usage);
+        Assert.Contains(next, m => m.Type == RealtimeServerMessageType.OutputAudioDelta);
+    }
+
+    /// <summary>A new question after "stop" lifts it, and with speech detection alone a "stop" without a response does not silence what the user is just asking about.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Stop_does_not_silence_the_answer_to_what_the_user_says_after_it(bool asked)
+    {
+        var translator = new GeminiLiveTranslator();
+        if (asked)
+        {
+            translator.OpenUserTurn();
+            Assert.True(translator.CancelResponse(null));
+        }
+
+        var messages = new List<RealtimeServerMessage>();
+        foreach (var line in FixtureLines("gemini-live-vad.jsonl"))
+        {
+            using var document = JsonDocument.Parse(line);
+            messages.AddRange(translator.Translate(document.RootElement));
+            if (!asked && line.Contains("ACTIVITY_START", StringComparison.Ordinal))
+            {
+                Assert.False(translator.CancelResponse(null));
+            }
+        }
+
+        Assert.Contains(messages, m => m.Type == RealtimeServerMessageType.OutputAudioDelta);
+        Assert.Equal("completed", messages.OfType<ResponseCreatedRealtimeServerMessage>().Last(m => m.Type == RealtimeServerMessageType.ResponseDone).Status);
+    }
+
+    /// <summary>An application that passes raw frames to a browser stops playback on <c>interrupted</c>, also when the start of speech has been reported already.</summary>
+    [Fact]
+    public void Interruption_after_the_reported_start_of_speech_still_reaches_the_application()
+    {
+        var messages = Translate("gemini-live-barge-in.jsonl");
+
+        var interruption = Assert.Single(messages, m => m.RawRepresentation is JsonElement raw
+            && raw.TryGetProperty("serverContent", out var content) && content.TryGetProperty("interrupted", out _));
+        Assert.Equal(RealtimeServerMessageType.RawContentOnly, interruption.Type);
     }
 
     [Theory, InlineData(true), InlineData(false)]
@@ -1041,6 +1109,224 @@ public sealed class GeminiRealtimeTests
         Assert.Equal(0, session.GetService<RealtimeSessionInfo>()!.Resumptions);
     }
 
+    /// <summary>
+    /// The Gemini API refuses a resumption while the previous connection of the conversation is open (refusal from a live run of 2026-12-24, code 1008).
+    /// Settings refused after that do not end the conversation: it comes back with the old ones.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Session_held_by_the_old_connection_is_released_and_resumed(bool refused)
+    {
+        var lines = FixtureLines("gemini-live-resumption.jsonl").ToList();
+        var second = lines.FindIndex(1, l => l.Contains("\"setupComplete\""));
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            var setup = (await connection.WaitForAsync(1, ct))[0].ToJsonString();
+            if (connection.Index > 0 && !first.Task.IsCompleted)
+            {
+                await connection.CloseAsync(ct, WebSocketCloseStatus.PolicyViolation, "BidiGenerateContent session is already connected to an existing client");
+                return;
+            }
+
+            if (setup.Contains("Refused", StringComparison.Ordinal))
+            {
+                await connection.CloseAsync(ct, WebSocketCloseStatus.InvalidPayloadData, "Request contains an invalid argument");
+                return;
+            }
+
+            await connection.ReplyToSetupAsync(ct);
+            if (connection.Index == 0)
+            {
+                await connection.SendAsync(lines.Skip(1).Take(second - 1), ct);
+                await connection.Ended;
+                first.SetResult();
+            }
+
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var seen = new ConcurrentQueue<RealtimeServerMessage>();
+        var reading = ReadInBackground(session, seen, stop.Token);
+        await WaitUntilAsync(() => seen.Any(m => m.Type == RealtimeServerMessageType.ResponseDone));
+        await Task.Delay(100, Ct);   // the resumption handle comes right after the turn
+
+        var change = session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Instructions = refused ? "Refused" : "New" }), Ct);
+        if (refused)
+        {
+            await Assert.ThrowsAsync<LlmException>(() => change);
+        }
+        else
+        {
+            await change;
+        }
+
+        await WaitUntilAsync(() => seen.Any(m => m.Type == ZiarnoRealtimeMessageTypes.SessionResumed));
+        var last = server.Connections[^1].Received[0].ToJsonString();
+        Assert.Contains("REDACTED", last, StringComparison.Ordinal);
+        Assert.Equal(!refused, last.Contains("New", StringComparison.Ordinal));
+        Assert.Contains("Aoede", last, StringComparison.Ordinal);
+        Assert.Equal(1, session.GetService<RealtimeSessionInfo>()!.Resumptions);
+        await stop.CancelAsync();
+        await reading;
+    }
+
+    /// <summary>Settings refused by the provider do not come back in the next change or in the resumption after a drop; otherwise the conversation would never recover.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Refused_settings_do_not_come_back_in_the_next_connection(bool dropped)
+    {
+        var lines = FixtureLines("gemini-live-resumption.jsonl").ToList();
+        var second = lines.FindIndex(1, l => l.Contains("\"setupComplete\""));
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            var setup = (await connection.WaitForAsync(1, ct))[0].ToJsonString();
+            if (setup.Contains("Refused", StringComparison.Ordinal))
+            {
+                await connection.CloseAsync(ct, WebSocketCloseStatus.InvalidPayloadData, "Request contains an invalid argument");
+                return;
+            }
+
+            await connection.ReplyToSetupAsync(ct);
+            if (connection.Index == 0)
+            {
+                await connection.SendAsync(lines.Skip(1).Take(second - 1), ct);
+            }
+
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var seen = new ConcurrentQueue<RealtimeServerMessage>();
+        var reading = ReadInBackground(session, seen, stop.Token);
+        await WaitUntilAsync(() => seen.Any(m => m.Type == RealtimeServerMessageType.ResponseDone));
+        await Task.Delay(100, Ct);   // the resumption handle comes right after the turn
+
+        await Assert.ThrowsAsync<LlmException>(() => session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Instructions = "Refused" }), Ct));
+        if (dropped)
+        {
+            server.Connections[0].Abort();
+        }
+        else
+        {
+            await session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { MaxOutputTokens = 77 }), Ct);
+        }
+
+        await WaitUntilAsync(() => seen.Any(m => m.Type == ZiarnoRealtimeMessageTypes.SessionResumed));
+        var last = server.Connections[^1].Received[0].ToJsonString();
+        Assert.Contains("Aoede", last, StringComparison.Ordinal);
+        Assert.DoesNotContain("Refused", last, StringComparison.Ordinal);
+        await stop.CancelAsync();
+        await reading;
+    }
+
+    /// <summary>The connection drops while a tool is still working: the receive loop sends its result, so the send has to resume the conversation, because nobody else will.</summary>
+    [Fact]
+    public async Task Connection_lost_during_a_tool_is_resumed_and_the_result_goes_through()
+    {
+        var lines = FixtureLines("gemini-live-tool-call.jsonl").Skip(1).ToList();
+        var call = lines.FindIndex(l => l.Contains("\"toolCall\"", StringComparison.Ordinal));
+        var turnEnd = lines.FindIndex(l => l.Contains("\"turnComplete\"", StringComparison.Ordinal));
+        var (started, broken) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            if (connection.Index == 0)
+            {
+                await connection.SendAsync([lines.First(l => l.Contains("sessionResumptionUpdate", StringComparison.Ordinal)), .. lines.Take(call + 1)], ct);
+                await started.Task.WaitAsync(ct);
+                connection.Abort(reset: true);
+                await Task.Delay(200, ct);
+                broken.SetResult();
+                return;
+            }
+
+            await connection.ReceiveUntilAsync(m => m["toolResponse"] is not null, ct);
+            await connection.SendAsync(lines.Skip(turnEnd + 1), ct);
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port);
+        var pogoda = AIFunctionFactory.Create(async (string miasto) => { started.TrySetResult(); await broken.Task; return "Kraków: 17 stopni."; }, "pogoda", "Pogoda.");
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(new RealtimeSessionOptions { Tools = [pogoda] }, Ct);
+
+        var clock = Stopwatch.StartNew();
+        var messages = await ReadUntilAsync(session, m => m.Type == RealtimeServerMessageType.OutputAudioDelta, count: 1);
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"the conversation was silent for {clock.Elapsed.TotalSeconds:0} s");
+        Assert.Single(messages, m => m.Type == ZiarnoRealtimeMessageTypes.SessionResumed);
+        Assert.Equal(2, server.Connections.Count);
+    }
+
+    /// <summary>The conversation ends during a resumption: reading ends at once and not after three attempts of 15 s.</summary>
+    [Fact]
+    public async Task Closing_the_session_stops_the_resumption()
+    {
+        var lines = FixtureLines("gemini-live-resumption.jsonl").ToList();
+        var second = lines.FindIndex(1, l => l.Contains("\"setupComplete\""));
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            if (connection.Index == 0)
+            {
+                await connection.ReplyToSetupAsync(ct);
+                await connection.SendAsync(lines.Skip(1).Take(second - 1), ct);
+                await Task.Delay(100, ct);
+                connection.Abort();
+                return;
+            }
+
+            await connection.HoldAsync(ct);   // the new connection is accepted but never answered
+        });
+        using var provider = Host(server.Port);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        var reading = ReadInBackground(session, new(), Ct);
+        await WaitUntilAsync(() => server.Connections.Count == 2);
+
+        await session.DisposeAsync();
+
+        await reading.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.Equal(2, server.Connections.Count);
+    }
+
+    /// <summary>Cancelling one send ends the wait for it and not the whole conversation.</summary>
+    [Fact]
+    public async Task Cancelling_one_send_keeps_the_connection()
+    {
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            connection.Hold = read.Task;
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        await WaitUntilAsync(() => server.Connections.Count == 1 && server.Connections[0].Hold == read.Task);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        // Windows accepts even a large send at once while the socket buffer is empty, so only one of the next sends waits.
+        var audio = new DataContent(new byte[8 << 20], "audio/pcm;rate=16000");
+        Task send;
+        do
+        {
+            send = session.SendAsync(new InputAudioBufferAppendRealtimeClientMessage(audio), cancel.Token);
+        }
+        while (await Task.WhenAny(send, Task.Delay(500, Ct)) == send);
+
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send);
+        read.SetResult();
+        await session.SendAsync(RealtimeLiveText("Jesteś tam?"), Ct);
+        await session.SendAsync(new CreateResponseRealtimeClientMessage(), Ct);
+
+        await server.Connections[0].ReceiveUntilAsync(m => (string?)m["realtimeInput"]?["text"] == "Jesteś tam?", Ct);
+        Assert.Single(server.Connections);
+    }
+
     /// <summary>Reads session events in the background into <paramref name="seen"/> until the test stops reading.</summary>
     private static Task ReadInBackground(IRealtimeClientSession session, ConcurrentQueue<RealtimeServerMessage> seen, CancellationToken stop) => Task.Run(async () =>
     {
@@ -1640,6 +1926,9 @@ public sealed class GeminiRealtimeTests
 
         public List<JsonNode> Received { get; } = [];
 
+        /// <summary>Ends when the client closes or drops this connection.</summary>
+        public Task Ended { get; private set; } = Task.CompletedTask;
+
         /// <summary>The server reads nothing more until this ends.</summary>
         public Task Hold { get; set; } = Task.CompletedTask;
 
@@ -1665,7 +1954,7 @@ public sealed class GeminiRealtimeTests
                 $"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"), ct);
             var socket = WebSocket.CreateFromStream(stream, new WebSocketCreationOptions { IsServer = true });
             var connection = new Connection(client, socket, index, headers);
-            _ = connection.PumpAsync(ct);
+            connection.Ended = connection.PumpAsync(ct);
             return connection;
         }
 
@@ -1750,10 +2039,18 @@ public sealed class GeminiRealtimeTests
 
         public Task HoldAsync(CancellationToken ct) => Task.Delay(Timeout.Infinite, ct);
 
-        public Task CloseAsync(CancellationToken ct) => _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, ct);
+        public Task CloseAsync(CancellationToken ct, WebSocketCloseStatus status = WebSocketCloseStatus.NormalClosure, string? reason = null) =>
+            _socket.CloseOutputAsync(status, reason, ct);
 
-        public void Abort()
+        /// <param name="reset">A drop that the client sees already when it sends (RST instead of an ordinary end of the connection).</param>
+        public void Abort(bool reset = false)
         {
+            if (reset)
+            {
+                _client.LingerState = new LingerOption(true, 0);
+                _client.Client.Close();
+            }
+
             _socket.Abort();
             _client.Dispose();
         }

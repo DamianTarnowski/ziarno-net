@@ -354,7 +354,6 @@ public sealed class UsageBreakdownAndRouteDiagnosticsTests
             {
                 Type = "Anthropic",
                 ApiKey = SecretApiKey,
-                Settings = { ["HeadersTimeoutSeconds"] = "not-a-number" }, // invalid int -> the default 120 s
             };
             o.Providers["local-ollama"] = new ProviderOptions
             {
@@ -485,7 +484,7 @@ public sealed class UsageBreakdownAndRouteDiagnosticsTests
         Assert.Equal(180, c0.StreamIdleTimeoutSeconds);
         Assert.False(c0.StrictTools);
 
-        // Candidate #2 (Anthropic): StrictTools=true by default, invalid HeadersTimeout -> 120 s
+        // Candidate #2 (Anthropic): StrictTools=true and HeadersTimeout=120 s by default
         var c1 = main.Candidates[1];
         Assert.True(c1.StrictTools);
         Assert.Equal(120, c1.HeadersTimeoutSeconds);

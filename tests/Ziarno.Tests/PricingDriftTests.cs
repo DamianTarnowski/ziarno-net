@@ -26,6 +26,20 @@ public sealed class PricingDriftTests
 
     private static DateTimeOffset Day(int year, int month, int day) => new(year, month, day, 0, 0, 0, TimeSpan.Zero);
 
+    /// <summary>The global price copied to a model that runs in the EU makes the cost about 9% too low.</summary>
+    [Fact]
+    public void Global_price_at_a_model_in_the_EU_gives_a_warning_with_both_rates()
+    {
+        Assert.True(KnownModelPricing.TryGet("Vertex", "gemini-4-hydrogen", out var global));
+        Assert.True(KnownModelPricing.TryGet("Vertex", "gemini-4-hydrogen", "eu", out var eu));
+
+        var warning = Assert.Single(PricingDrift.Warnings(Options(global.Pricing, "gemini-4-hydrogen", location: "eu"), Day(2026, 12, 24)));
+
+        Assert.Contains("runs in the region eu, and Pricing in the configuration has the global rate: InputPerMillion 1.5 → 1.65", warning, StringComparison.Ordinal);
+        Assert.Empty(PricingDrift.Warnings(Options(eu.Pricing, "gemini-4-hydrogen", location: "eu"), Day(2026, 12, 24)));
+        Assert.Empty(PricingDrift.Warnings(Options(global.Pricing, "gemini-4-hydrogen"), Day(2026, 12, 24)));
+    }
+
     [Fact]
     public void Old_price_without_a_change_entry_gives_the_date_and_the_new_rates()
     {

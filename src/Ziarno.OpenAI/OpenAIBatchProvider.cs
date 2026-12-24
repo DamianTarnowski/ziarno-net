@@ -187,7 +187,20 @@ internal sealed class OpenAIBatchProvider(OpenAISettings settings, IHttpClientFa
             }
 
             using var document = JsonDocument.Parse(line);
-            yield return ParseResultElement(document.RootElement, provider, model);
+            yield return ParseResultLine(document.RootElement, provider, model);
+        }
+    }
+
+    /// <summary>One line of the result file. A line that cannot be read is a failed item, so it does not take the other paid results away.</summary>
+    private static ProviderBatchResult ParseResultLine(JsonElement line, string provider, string model)
+    {
+        try
+        {
+            return ProviderHttp.ParseJson(line.GetRawText(), provider, model, root => ParseResultElement(root, provider, model));
+        }
+        catch (LlmException ex) when (ResponsesParser.String(line, "custom_id") is { Length: > 0 } id)
+        {
+            return new ProviderBatchResult(id, BatchItemOutcome.Failed, null, ex) { Chargeability = BatchChargeability.PotentiallyBillable };
         }
     }
 
@@ -294,7 +307,7 @@ internal sealed class OpenAIBatchProvider(OpenAISettings settings, IHttpClientFa
             topLevelValues: true,
             cancellationToken).ConfigureAwait(false))
         {
-            results.Add(ParseResultElement(element, provider, model));
+            results.Add(ParseResultLine(element, provider, model));
         }
 #else
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16 * 1024, leaveOpen: true);
@@ -306,7 +319,7 @@ internal sealed class OpenAIBatchProvider(OpenAISettings settings, IHttpClientFa
             }
 
             using var document = JsonDocument.Parse(line);
-            results.Add(ParseResultElement(document.RootElement, provider, model));
+            results.Add(ParseResultLine(document.RootElement, provider, model));
         }
 #endif
 

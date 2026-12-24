@@ -702,7 +702,7 @@ internal sealed partial class ToolAnalyzer
             var asStrings = propertyStringEnum || _context?.ReadsAsString(plain) == true || HasStringEnumConverter(plain);
             schema = EnumSchema(plain, asStrings, memberNames: true);
         }
-        else if (Primitive(plain, "e", "n") is { } primitive)
+        else if (!IsConverted(plain) && Primitive(plain, "e", "n") is { } primitive)
         {
             schema = primitive.Schema;
         }
@@ -984,7 +984,7 @@ internal sealed partial class ToolAnalyzer
                 if (type.ToDisplayString() == "System.Text.Json.Serialization.JsonNamingPolicyAttribute")
                 {
                     return SymbolEqualityComparer.Default.Equals(type, attribute.AttributeClass)
-                        && attribute.ConstructorArguments.FirstOrDefault().Value is int known and >= (int)NamingPolicy.None and <= (int)NamingPolicy.KebabCaseUpper
+                        && attribute.ConstructorArguments.FirstOrDefault().Value is int known and >= (int)NamingPolicy.None and <= (int)NamingPolicy.PascalCase
                             ? (NamingPolicy)known
                             : UnknownNaming;
                 }
@@ -1014,7 +1014,7 @@ internal sealed partial class ToolAnalyzer
 
     private bool IsConverted(ISymbol property, ITypeSymbol propertyType) =>
         HasCustomConverter(property)
-        || (!HasStringEnumConverter(property) && (NullableUnderlying(propertyType) ?? propertyType) is var type && Primitive(type, "e", "n") is null && IsConverted(type));
+        || (!HasStringEnumConverter(property) && IsConverted(NullableUnderlying(propertyType) ?? propertyType));
 
     /// <summary>Types that System.Text.Json reads from text, a number or any JSON, although C# shows an object or an array.</summary>
     private static JObj? StjScalar(ITypeSymbol type)

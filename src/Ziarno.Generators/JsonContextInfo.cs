@@ -11,6 +11,7 @@ internal enum NamingPolicy
     SnakeCaseUpper = 3,
     KebabCaseLower = 4,
     KebabCaseUpper = 5,
+    PascalCase = 6,
 }
 
 /// <summary>
@@ -160,7 +161,9 @@ internal sealed class JsonContextInfo
 
         for (var type = converter.BaseType; type is not null; type = type.BaseType)
         {
-            if (type.OriginalDefinition.ToDisplayString() == "System.Text.Json.Serialization.JsonConverter<T>")
+            // A class derived from JsonStringEnumConverter<TEnum> usually passes a naming policy, which the generator cannot read from its code.
+            if (type.OriginalDefinition.ToDisplayString() is "System.Text.Json.Serialization.JsonConverter<T>"
+                or "System.Text.Json.Serialization.JsonStringEnumConverter<TEnum>")
             {
                 _converted.Add(type.TypeArguments[0]);
                 return;
@@ -182,8 +185,46 @@ internal sealed class JsonContextInfo
         NamingPolicy.SnakeCaseUpper => Separated(name, '_', lowercase: false),
         NamingPolicy.KebabCaseLower => Separated(name, '-', lowercase: true),
         NamingPolicy.KebabCaseUpper => Separated(name, '-', lowercase: false),
+        NamingPolicy.PascalCase => PascalCase(name),
         _ => name,
     };
+
+    /// <summary>The words are found as in <see cref="Separated"/>; each starts with a capital letter and nothing is put between them.</summary>
+    internal static string PascalCase(string name)
+    {
+        var result = new System.Text.StringBuilder(name.Length);
+        var state = 0;   // as in Separated
+        for (var i = 0; i < name.Length; i++)
+        {
+            var current = name[i];
+            switch (char.GetUnicodeCategory(current))
+            {
+                case System.Globalization.UnicodeCategory.UppercaseLetter:
+                    var starts = state != 1 || (i + 1 < name.Length && char.IsLower(name[i + 1]));
+                    result.Append(starts ? current : char.ToLowerInvariant(current));
+                    state = 1;
+                    break;
+                case System.Globalization.UnicodeCategory.LowercaseLetter:
+                case System.Globalization.UnicodeCategory.DecimalDigitNumber:
+                    result.Append(state is 0 or 3 ? char.ToUpperInvariant(current) : current);
+                    state = 2;
+                    break;
+                case System.Globalization.UnicodeCategory.SpaceSeparator:
+                    if (state != 0)
+                    {
+                        state = 3;
+                    }
+
+                    break;
+                default:
+                    result.Append(current);
+                    state = 0;
+                    break;
+            }
+        }
+
+        return result.ToString();
+    }
 
     internal static string CamelCase(string name)
     {

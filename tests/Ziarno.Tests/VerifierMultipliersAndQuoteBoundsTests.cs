@@ -323,7 +323,7 @@ public sealed class VerifierMultipliersAndQuoteBoundsTests
     [InlineData("Cena 100-200 zł.", "Cena od 100 do 200 zł.")]
     [InlineData("Cena 100 -200 zł.", "Cena od 100 do 200 zł.")]
     [InlineData("Cena 100 zł –200 zł.", "Cena od 100 do 200 zł.")]
-    [InlineData("Termin 1-30.11.2026, lata 2025 -2026.", "Termin 30.11.2026, 1 rok, lata 2025 i 2026.")]
+    [InlineData("Termin 1-30.11.2026, lata 2025 -2026.", "Termin od 1.11.2026 do 30.11.2026, lata 2025 i 2026.")]
     [InlineData("Termin 2026-11-24.", "Termin 24 listopada 2026 r.")]
     [InlineData("Faktura FV-12 i KL-506.", "Faktura FV-12 i KL-506.")]
     [InlineData("Faktura FV -12.", "Faktura FV-12.")]

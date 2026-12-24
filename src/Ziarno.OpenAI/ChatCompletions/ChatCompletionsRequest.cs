@@ -19,6 +19,12 @@ internal static partial class ChatCompletionsRequest
 {
     /// <summary>Raw <c>reasoning_details</c> array of a model turn (JSON as text).</summary>
     public const string ReasoningDetailsKey = "ziarno.chat_completions.reasoning_details";
+
+    /// <summary>
+    /// The server gave the reasoning in <c>reasoning_content</c>. DeepSeek and other models that think between tool calls refuse the next
+    /// request without it, so it goes back with the calls of that turn; the text itself is the <see cref="TextReasoningContent"/> of the message.
+    /// </summary>
+    public const string ReasoningContentKey = "ziarno.chat.reasoning_content";
     internal const string ThinkingBlocksKey = "ziarno.chat_completions.thinking_blocks";
     internal const string ThinkingScopeKey = "ziarno.chat_completions.thinking_scope";
 
@@ -223,6 +229,9 @@ internal static partial class ChatCompletionsRequest
         }
         else if (RecordedReasoning(message, model, provider, ReasoningDetailsKey) is { } details)
             node["reasoning_details"] = details;
+        else if (calls.Count > 0 && message.AdditionalProperties?.ContainsKey(ReasoningContentKey) == true && SameOrigin(message, model, provider, StringComparison.OrdinalIgnoreCase)
+            && string.Concat(message.Contents.OfType<TextReasoningContent>().Select(r => r.Text)) is { Length: > 0 } reasoning)
+            node["reasoning_content"] = reasoning;
 
         return node;
     }
@@ -234,10 +243,7 @@ internal static partial class ChatCompletionsRequest
         if (message.AdditionalProperties is not { } properties
             || !properties.TryGetValue(key, out var raw)
             || AsString(raw) is not { Length: > 0 } json
-            || !properties.TryGetValue(ReasoningModelKey, out var recordedModel)
-            || !string.Equals(AsString(recordedModel), model, comparison)
-            || !properties.TryGetValue(ReasoningProviderKey, out var recordedProvider)
-            || !string.Equals(AsString(recordedProvider), provider, comparison))
+            || !SameOrigin(message, model, provider, comparison))
         {
             return null;
         }
@@ -251,6 +257,11 @@ internal static partial class ChatCompletionsRequest
             return null;
         }
     }
+
+    private static bool SameOrigin(ChatMessage message, string model, string provider, StringComparison comparison) =>
+        message.AdditionalProperties is { } properties
+        && properties.TryGetValue(ReasoningModelKey, out var recordedModel) && string.Equals(AsString(recordedModel), model, comparison)
+        && properties.TryGetValue(ReasoningProviderKey, out var recordedProvider) && string.Equals(AsString(recordedProvider), provider, comparison);
 
     /// <summary>User content: text alone as a string, with images an array of parts; null when there is nothing to send.</summary>
     private static JsonNode? UserContent(IList<AIContent> contents, string? cacheTtl, bool inlinePdfFiles = false)
@@ -445,7 +456,12 @@ internal static partial class ChatCompletionsRequest
 
     private static JsonObject FunctionTool(AIFunctionDeclaration function, bool strict)
     {
-        var (schema, isStrict) = Schema(function.JsonSchema, strict);
+        var (schema, isStrict) = Schema(function.JsonSchema, strict && !StrictSchema.HasParameterThatCanOnlyBeOmitted(function.JsonSchema));
+        if (isStrict)
+        {
+            DateFormatHints.Apply(schema);   // the enforced format alone lets a small model write a valid date with a wrong year
+        }
+
         var definition = new JsonObject { ["name"] = function.Name };
         if (!string.IsNullOrWhiteSpace(function.Description))
         {

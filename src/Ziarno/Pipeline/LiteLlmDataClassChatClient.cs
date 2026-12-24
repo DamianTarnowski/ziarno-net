@@ -9,13 +9,14 @@ internal sealed class LiteLlmDataClassChatClient(IChatClient innerClient, LiteLl
 {
     public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
-        StreamAsync(messages, options, classes.CurrentRank(), LiteLlmDataClassPolicy.BoundText(), cancellationToken);
+        StreamAsync(messages, options, classes.CurrentRank(), LiteLlmDataClassPolicy.BoundText(), Budgets.LlmBudget.Subject, cancellationToken);
 
     private async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(IEnumerable<ChatMessage> messages,
-        ChatOptions? options, int rank, ClassifiedTextProof? proof, [EnumeratorCancellation] CancellationToken ct)
+        ChatOptions? options, int rank, ClassifiedTextProof? proof, Budgets.BudgetSubject? payerAtCall, [EnumeratorCancellation] CancellationToken ct)
     {
         IAsyncEnumerator<ChatResponseUpdate> stream;
         using (PreserveScope())
+        using (Budgets.LlmBudget.ForOrClear(Budgets.LlmBudget.Subject ?? payerAtCall))
             stream = base.GetStreamingResponseAsync(messages, options, ct).GetAsyncEnumerator(ct);
         try
         {

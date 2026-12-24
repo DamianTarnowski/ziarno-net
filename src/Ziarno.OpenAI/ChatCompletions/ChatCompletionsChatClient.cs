@@ -16,10 +16,11 @@ internal sealed class ChatCompletionsChatClient(ChatCompletionsSettings settings
     public async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
+        messages = messages as IReadOnlyCollection<ChatMessage> ?? [.. messages];
         var body = ChatCompletionsRequest.Build(messages, options, settings, stream: false, this, out var thinkingScope);
         var model = options!.ModelId!;
         using var response = await SendAsync(body.ToJsonString(), model, stream: false, cancellationToken).ConfigureAwait(false);
-        return await ReadAcceptedJsonAsync(response, model, thinkingScope, cancellationToken).ConfigureAwait(false);
+        return await ReadAcceptedJsonAsync(response, model, thinkingScope, CallIds(messages), cancellationToken).ConfigureAwait(false);
     }
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -27,6 +28,7 @@ internal sealed class ChatCompletionsChatClient(ChatCompletionsSettings settings
         ChatOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        messages = messages as IReadOnlyCollection<ChatMessage> ?? [.. messages];
         var body = ChatCompletionsRequest.Build(messages, options, settings, stream: true, this, out var thinkingScope);
         var model = options!.ModelId!;
         using var response = await SendAsync(body.ToJsonString(), model, stream: true, cancellationToken).ConfigureAwait(false);
@@ -34,7 +36,7 @@ internal sealed class ChatCompletionsChatClient(ChatCompletionsSettings settings
         {
             // The gateway or server answered a streaming request with plain JSON (e.g. an error in a 200 response); without this the stream
             // would be empty and end with a misleading "no finish_reason".
-            var whole = await ReadAcceptedJsonAsync(response, model, thinkingScope, cancellationToken).ConfigureAwait(false);
+            var whole = await ReadAcceptedJsonAsync(response, model, thinkingScope, CallIds(messages), cancellationToken).ConfigureAwait(false);
             foreach (var update in whole.ToChatResponseUpdates())
             {
                 yield return update;
@@ -45,7 +47,7 @@ internal sealed class ChatCompletionsChatClient(ChatCompletionsSettings settings
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         var context = settings.InBandErrorContext(response);
-        var state = new ChatCompletionsStreamState(settings.ProviderName, model, context, thinkingScope, settings.ForwardCacheBreakpoints);
+        var state = new ChatCompletionsStreamState(settings.ProviderName, model, context, thinkingScope, settings.ForwardCacheBreakpoints, CallIds(messages));
         await using var events = StreamReaders.ReadServerSentEventsAsync(
             stream, settings.StreamIdleTimeout, settings.ProviderName, model, cancellationToken).GetAsyncEnumerator(cancellationToken);
         var ended = false;
@@ -102,14 +104,18 @@ internal sealed class ChatCompletionsChatClient(ChatCompletionsSettings settings
         }
     }
 
-    private async Task<ChatResponse> ReadAcceptedJsonAsync(HttpResponseMessage response, string model, string? thinkingScope, CancellationToken ct)
+    private static HashSet<string> CallIds(IEnumerable<ChatMessage> messages) =>
+        messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().Select(c => c.CallId).ToHashSet(StringComparer.Ordinal);
+
+    private async Task<ChatResponse> ReadAcceptedJsonAsync(
+        HttpResponseMessage response, string model, string? thinkingScope, HashSet<string> usedCallIds, CancellationToken ct)
     {
         var context = settings.InBandErrorContext(response);
         try
         {
             var payload = await ProviderHttp.ReadStringAsync(response, settings.RequestTimeout, settings.ProviderName, model, ct).ConfigureAwait(false);
             return ProviderHttp.ParseJson(payload, settings.ProviderName, model, root =>
-                ChatCompletionsParser.Parse(root, settings.ProviderName, model, context, thinkingScope, settings.ForwardCacheBreakpoints));
+                ChatCompletionsParser.Parse(root, settings.ProviderName, model, context, thinkingScope, settings.ForwardCacheBreakpoints, usedCallIds));
         }
         catch (LlmException e) when (context.LiteLlm && e.ChatRecovery != ChatRecoveryMode.Stop)
         {

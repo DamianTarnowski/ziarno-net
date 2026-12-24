@@ -240,7 +240,7 @@ public sealed class LiteLlmErrorTests
     }
 
     [Theory]
-    [InlineData(null, false, false)]
+    [InlineData(null, false, true)]
     [InlineData("Off", false, false)]
     [InlineData("Header", false, true)]
     [InlineData("Always", true, true)]

@@ -101,6 +101,10 @@ public sealed class ProviderOptions
 {
     public string Type { get; set; } = "";
 
+    /// <summary>
+    /// The complete base address. For <c>OpenAI</c> and <c>OpenAICompatible</c> it usually ends with <c>/v1</c>, because Ziarno adds only the last part,
+    /// such as <c>/responses</c>; for Azure it is the address of the resource. Not set: the public address of the provider.
+    /// </summary>
     public string? Endpoint { get; set; }
 
     /// <summary>API key. Keep it in user secrets or an environment variable, not in appsettings in the repository.</summary>
@@ -535,8 +539,9 @@ public sealed class ModelPricing
     public const decimal DefaultFastMultiplier = 2.0m;
 
     /// <summary>
-    /// Cost multiplier of a call handled in fast mode (<see cref="ZiarnoKeys.FastSpeed"/> in <c>AdditionalCounts</c>).
-    /// Not set means <see cref="DefaultFastMultiplier"/> (2.0 for Claude Fable 5.2 and Opus 5.5). The value must be ≥ 1.
+    /// Cost multiplier of a call handled in fast mode (<see cref="ZiarnoKeys.FastSpeed"/> in <c>AdditionalCounts</c>): Claude with <c>speed: "fast"</c>
+    /// and OpenAI with <c>service_tier</c> <c>fast</c> or <c>priority</c>.
+    /// Not set means <see cref="DefaultFastMultiplier"/> (2.0 for Claude Fable 5.2 and Opus 5.5 and for GPT-6.1 Sol). The value must be ≥ 1.
     /// </summary>
     public decimal? FastMultiplier { get; set; }
 
@@ -544,8 +549,8 @@ public sealed class ModelPricing
     public decimal FastRate => Current is var p && !ReferenceEquals(p, this) ? p.FastRate : FastMultiplier ?? DefaultFastMultiplier;
 
     /// <summary>
-    /// From when this pricing applies; only in <see cref="Changes"/> entries (for example <c>2026-12-01T00:00:00Z</c>; the time zone as in the
-    /// ISO 8601 text, UTC without one).
+    /// From when this pricing applies; only in <see cref="Changes"/> entries. Give the offset, for example <c>2026-12-01T00:00:00Z</c>: .NET
+    /// configuration reads a date without one in the time zone of the server.
     /// </summary>
     public DateTimeOffset? EffectiveFrom { get; set; }
 
@@ -962,7 +967,7 @@ public sealed class ModelPricing
             return baseCost + ((FastRate - 1m) * fastCost);
         }
 
-        return baseCost * (Count(usage, ZiarnoKeys.FastSpeed) > 0 ? FastRate : 1m);
+        return baseCost * (Count(usage, ZiarnoKeys.FastSpeed) > 0 ? FastRate : Count(usage, ZiarnoKeys.FlexTier) > 0 ? BatchRate : 1m);
     }
 
     /// <summary>
@@ -1192,7 +1197,10 @@ public sealed class FailoverOptions
     /// </summary>
     public int MaxBreakSeconds { get; set; } = 900;
 
-    /// <summary>Whether a rejection by the content filter switches to the fallback model (no by default).</summary>
+    /// <summary>
+    /// Whether a rejection by the content filter switches to the fallback model (no by default). It covers an error and an answer that the provider
+    /// ended for this reason without any content. With <see cref="TaskOptions.HedgeAfterSeconds"/> only an error switches.
+    /// </summary>
     public bool OnContentFilter { get; set; }
 
     /// <summary>

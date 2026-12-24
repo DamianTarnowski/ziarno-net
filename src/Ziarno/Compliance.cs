@@ -36,9 +36,8 @@ public sealed class ComplianceOptions
 
     /// <summary>
     /// Data residency required for the whole application (for example <c>eu</c>): the default for chat tasks (<see cref="TaskOptions.Residency"/>),
-    /// voice tasks (<see cref="RealtimeTaskOptions.Residency"/>), image tasks (<see cref="ImageTaskOptions.Residency"/>) and video tasks
-    /// (<see cref="VideoTaskOptions.Residency"/>), and the only requirement for embedding models and for speech synthesis and transcription
-    /// tasks. Not set: no requirement.
+    /// voice, image, video, speech synthesis and transcription tasks, which can all set their own <c>Residency</c>, and the only requirement for
+    /// embedding models. Not set: no requirement.
     /// </summary>
     public string? Residency { get; set; }
 
@@ -56,7 +55,7 @@ public enum ComplianceViolationKind
     /// <summary>A model outside the required region in a task with a data residency requirement.</summary>
     Residency,
 
-    /// <summary>A model that is not local in a <see cref="TaskOptions.Sensitive"/> task.</summary>
+    /// <summary>A model that is not local in a task with <c>Sensitive</c> (<see cref="TaskOptions.Sensitive"/> and the same setting of the other tasks).</summary>
     Sensitive,
 }
 
@@ -350,6 +349,16 @@ internal static class ZiarnoCompliance
         {
             CheckRequired(errors, $"Video:Tasks:{name}:Residency", task.Residency);
         }
+
+        foreach (var (name, task) in options.Speech.TextToSpeech)
+        {
+            CheckRequired(errors, $"Speech:TextToSpeech:{name}:Residency", task.Residency);
+        }
+
+        foreach (var (name, task) in options.Speech.SpeechToText)
+        {
+            CheckRequired(errors, $"Speech:SpeechToText:{name}:Residency", task.Residency);
+        }
     }
 
     /// <summary>All requirement violations in the configuration, regardless of mode.</summary>
@@ -369,9 +378,7 @@ internal static class ZiarnoCompliance
 
                 if (task.Sensitive && !model.Local)
                 {
-                    violations.Add(new ComplianceViolation(ComplianceViolationKind.Sensitive, $"Tasks:{name}", alias,
-                        $"Tasks:{name}: the sensitive task (Sensitive) points to model '{alias}', which is not local (Local: false). " +
-                        "Sensitive data may only go to models on your own hardware."));
+                    violations.Add(SensitiveViolation($"Tasks:{name}", alias));
                 }
 
                 if (required is not null && !Satisfies(model.Local, model.Residency, required))
@@ -400,60 +407,21 @@ internal static class ZiarnoCompliance
             }
         }
 
+        // Voice, images, video and speech: recordings, photos and texts reach the model like the content of a chat.
         foreach (var (name, task) in options.Realtime.Tasks)
         {
-            if (Required(task.Residency, global) is not { } required)
-            {
-                continue;
-            }
-
-            var aliases = new[] { task.Model }.Concat(task.Fallback);
-            if (task.Transcription is { } transcription)
-            {
-                aliases = aliases.Concat([transcription.Model]).Concat(transcription.Fallback);
-            }
-
-            foreach (var alias in aliases.Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                if (options.Models.TryGetValue(alias, out var model) && !Satisfies(model.Local, model.Residency, required))
-                {
-                    violations.Add(ResidencyViolation($"Realtime:Tasks:{name}", alias, required, model.Residency, "Models"));
-                }
-            }
+            Media($"Realtime:Tasks:{name}", task.Residency, task.Sensitive,
+                [task.Model, .. task.Fallback, .. task.Transcription is { } heard ? [heard.Model, .. heard.Fallback] : (IEnumerable<string>)[]]);
         }
 
-        // Images: the prompt and source images (for example a user's photo to edit) reach the model just like chat content.
         foreach (var (name, task) in options.Images.Tasks)
         {
-            if (Required(task.Residency, global) is not { } required)
-            {
-                continue;
-            }
-
-            foreach (var alias in new[] { task.Model }.Concat(task.Fallback).Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                if (options.Models.TryGetValue(alias, out var model) && !Satisfies(model.Local, model.Residency, required))
-                {
-                    violations.Add(ResidencyViolation($"Images:Tasks:{name}", alias, required, model.Residency, "Models"));
-                }
-            }
+            Media($"Images:Tasks:{name}", task.Residency, task.Sensitive, [task.Model, .. task.Fallback]);
         }
 
-        // Video: the prompt and the initial frame reach the provider as in image tasks.
         foreach (var (name, task) in options.Video.Tasks)
         {
-            if (Required(task.Residency, global) is not { } required)
-            {
-                continue;
-            }
-
-            foreach (var alias in new[] { task.Model }.Concat(task.Fallback).Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                if (options.Models.TryGetValue(alias, out var model) && !Satisfies(model.Local, model.Residency, required))
-                {
-                    violations.Add(ResidencyViolation($"Video:Tasks:{name}", alias, required, model.Residency, "Models"));
-                }
-            }
+            Media($"Video:Tasks:{name}", task.Residency, task.Sensitive, [task.Model, .. task.Fallback]);
         }
 
         if (Required(null, global) is { } embeddingsRequired)
@@ -465,24 +433,47 @@ internal static class ZiarnoCompliance
                     violations.Add(ResidencyViolation($"Embeddings:{name}", name, embeddingsRequired, embedding.Residency, "Embeddings"));
                 }
             }
+        }
 
-            // Speech: the recording and the text reach the model like chat content; speech tasks have no requirement of their own, so the global one applies.
-            var speech = options.Speech.TextToSpeech.Select(t => (Path: $"Speech:TextToSpeech:{t.Key}", t.Value.Model, t.Value.Fallback))
-                .Concat(options.Speech.SpeechToText.Select(t => (Path: $"Speech:SpeechToText:{t.Key}", t.Value.Model, t.Value.Fallback)));
-            foreach (var (path, main, fallback) in speech)
-            {
-                foreach (var alias in new[] { main }.Concat(fallback).Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase))
-                {
-                    if (options.Models.TryGetValue(alias, out var model) && !Satisfies(model.Local, model.Residency, embeddingsRequired))
-                    {
-                        violations.Add(ResidencyViolation(path, alias, embeddingsRequired, model.Residency, "Models"));
-                    }
-                }
-            }
+        foreach (var (name, task) in options.Speech.TextToSpeech)
+        {
+            Media($"Speech:TextToSpeech:{name}", task.Residency, task.Sensitive, [task.Model, .. task.Fallback]);
+        }
+
+        foreach (var (name, task) in options.Speech.SpeechToText)
+        {
+            Media($"Speech:SpeechToText:{name}", task.Residency, task.Sensitive, [task.Model, .. task.Fallback]);
         }
 
         return violations;
+
+        void Media(string path, string? residency, bool sensitive, IEnumerable<string> aliases)
+        {
+            var required = Required(residency, global);
+            foreach (var alias in aliases.Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!options.Models.TryGetValue(alias, out var model))
+                {
+                    continue;   // task validation reports the structural error
+                }
+
+                if (sensitive && !model.Local)
+                {
+                    violations.Add(SensitiveViolation(path, alias));
+                }
+
+                if (required is not null && !Satisfies(model.Local, model.Residency, required))
+                {
+                    violations.Add(ResidencyViolation(path, alias, required, model.Residency, "Models"));
+                }
+            }
+        }
     }
+
+    private static ComplianceViolation SensitiveViolation(string path, string alias) =>
+        new(ComplianceViolationKind.Sensitive, path, alias,
+            $"{path}: the sensitive task (Sensitive) points to model '{alias}', which is not local (Local: false). " +
+            "Sensitive data may only go to models on your own hardware.");
 
     private static ComplianceViolation ResidencyViolation(string path, string alias, string required, string? residency, string section) =>
         new(ComplianceViolationKind.Residency, path, alias,

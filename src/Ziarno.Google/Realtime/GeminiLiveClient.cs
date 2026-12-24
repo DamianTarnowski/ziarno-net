@@ -114,6 +114,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     private Timer? _goAwayTimer;
     private bool _holdSends;
     private int _disposed;
+    private readonly CancellationTokenSource _closing = new();   // a closed session opens no new connections
 
     /// <summary>Margin before the end of the connection announced in <c>goAway.timeLeft</c>; without that field <see cref="GoAwayDefault"/> applies.</summary>
     private static readonly TimeSpan GoAwayMargin = TimeSpan.FromMilliseconds(1500);
@@ -229,6 +230,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
         }
     }
 
+    private const string AlreadyConnectedCode = "session_already_connected";
+
     private LlmException ClosedDuringSetup(ClientWebSocket socket)
     {
         var description = socket.CloseStatusDescription ?? "";
@@ -237,7 +240,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
             kind,
             $"{_endpoint.ProviderName} ({_model}) realtime: the provider closed the connection during session setup ({socket.CloseStatus} {description}).",
             _endpoint.ProviderName,
-            _model)
+            _model,
+            providerCode: description.Contains("already connected", StringComparison.OrdinalIgnoreCase) ? AlreadyConnectedCode : null)
         {
             IsProviderBillingFailure = kind == LlmErrorKind.QuotaExhausted,
         };
@@ -274,9 +278,9 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 await ReconfigureAsync(options, cancellationToken).ConfigureAwait(false);
                 return;
             case InputAudioBufferAppendRealtimeClientMessage append:
-                if (Manual)
+                lock (_state)
                 {
-                    lock (_state)
+                    if (Manual)
                     {
                         if (_manualBytes + append.Content.Data.Length > MaxManualAudioBytes)
                         {
@@ -285,9 +289,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
 
                         _manualAudio.Add((append.Content.Data.ToArray(), Rate(append.Content.MediaType)));
                         _manualBytes += append.Content.Data.Length;
+                        return;
                     }
-
-                    return;
                 }
 
                 await SendEventAsync(GeminiLiveProtocol.Audio(append.Content.Data.Span, Rate(append.Content.MediaType)), cancellationToken).ConfigureAwait(false);
@@ -499,6 +502,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     /// <summary>
     /// Reconfiguration: Gemini Live accepts <c>setup</c> only at the start of a connection, so Ziarno opens a new connection
     /// with the new configuration and a resumption handle (the conversation is kept). Before the first turn no handle is used (nothing to lose).
+    /// A configuration that the provider refuses does not stay in the session: the conversation goes on over the old connection with the old settings.
     /// </summary>
     private async Task ReconfigureAsync(RealtimeSessionOptions options, CancellationToken cancellationToken)
     {
@@ -508,9 +512,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 "Ziarno.Google realtime: reconfiguring during a conversation requires a resumption handle, which Gemini has not sent yet — try again after the turn ends.");
         }
 
-        Options = options;
         WarnAboutRequiredTool(options);
-        await ReconnectAsync("reconfiguration", expected: null, cancellationToken).ConfigureAwait(false);
+        await ReconnectAsync("reconfiguration", expected: null, cancellationToken, options).ConfigureAwait(false);
     }
 
     /// <summary>Sends under the semaphore; while the connection is being switched, waits for the new one (up to 20 s) instead of losing the message.</summary>
@@ -524,11 +527,14 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
         {
             Exception? failure = null;
             Task swapped;
+            Task<Exception?>? sending = null;
+            ClientWebSocket? socket;
             await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 swapped = _swapped.Task;
-                if (!Volatile.Read(ref _holdSends) && Volatile.Read(ref _socket) is { State: WebSocketState.Open } socket)
+                socket = Volatile.Read(ref _holdSends) ? null : Volatile.Read(ref _socket);
+                if (socket is { State: WebSocketState.Open })
                 {
                     var nodes = current();
                     var frames = nodes.Select(node => Encoding.UTF8.GetBytes(node.ToJsonString())).ToList();
@@ -540,24 +546,24 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                         }
                     }
 
-                    try
-                    {
-                        foreach (var frame in frames)
-                        {
-                            await socket.SendAsync(frame, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
-                        }
-
-                        return;
-                    }
-                    catch (Exception ex) when (ex is WebSocketException or IOException or ObjectDisposedException or InvalidOperationException)
-                    {
-                        failure = ex;
-                    }
+                    sending = SendFramesAsync(socket, frames);
                 }
             }
             finally
             {
-                _sendLock.Release();
+                if (sending is null)
+                {
+                    _sendLock.Release();
+                }
+            }
+
+            if (sending is not null)
+            {
+                failure = await sending.WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (failure is null)
+                {
+                    return;
+                }
             }
 
             // Wait for a new connection when there is something to resume from or a switch is already in progress (reconfiguration before the 1st turn).
@@ -571,9 +577,41 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                     innerException: failure);
             }
 
+            if (socket is not null && Resumable)
+            {
+                // The receive loop usually resumes a dropped connection, but a tool result is sent from inside that loop: it would wait for itself.
+                await ReconnectAsync("dropped connection", expected: socket, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
             // The connection is being switched (goAway, drop); wait for the new one.
             await Task.WhenAny(swapped, Task.Delay(200, cancellationToken)).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
+    /// <summary>
+    /// The frames of one message; releases <see cref="_sendLock"/> at the end. Cancelling a send in progress breaks the whole socket, so the token of
+    /// the caller ends only its own waiting, and a message that has been started goes out to the end.
+    /// </summary>
+    private async Task<Exception?> SendFramesAsync(ClientWebSocket socket, List<byte[]> frames)
+    {
+        try
+        {
+            foreach (var frame in frames)
+            {
+                await socket.SendAsync(frame, WebSocketMessageType.Text, true, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is WebSocketException or IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
+        {
+            return ex;
+        }
+        finally
+        {
+            _sendLock.Release();
         }
     }
 
@@ -848,7 +886,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     /// the second switch does not open another connection. Null — always switch (reconfiguration).
     /// </param>
     /// <param name="cancellationToken">Cancellation.</param>
-    private async Task ReconnectAsync(string reason, ClientWebSocket? expected, CancellationToken cancellationToken)
+    /// <param name="options">New configuration; it applies from the moment the socket is swapped, and a refused one stays nowhere.</param>
+    private async Task ReconnectAsync(string reason, ClientWebSocket? expected, CancellationToken cancellationToken, RealtimeSessionOptions? options = null)
     {
         // Reconfiguration requested by the caller (expected=null) is explicit; a failure or goAway must not pass for it.
         if (!_endpoint.Settings.Resumption && expected is not null)
@@ -872,18 +911,25 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
             }
 
             LlmException? last = null;
+            var released = false;
             for (var attempt = 0; attempt < 3; attempt++)
             {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _closing.Token);
                 if (attempt > 0)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), timeout.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
 
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                if (Volatile.Read(ref _disposed) == 1)
+                {
+                    return;
+                }
+
                 timeout.CancelAfter(TimeSpan.FromSeconds(15));
                 try
                 {
-                    var (next, messages) = await OpenAsync(Options!, handle, timeout.Token).ConfigureAwait(false);
+                    var (next, messages) = await OpenAsync(options ?? Options!, handle, timeout.Token).ConfigureAwait(false);
                     var transferred = false;
                     ClientWebSocket? old = null;
                     try
@@ -916,6 +962,16 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                             lock (_state)
                             {
                                 _goAway = false;
+                                if (options is not null)
+                                {
+                                    Options = options;
+                                    if (!Manual)
+                                    {
+                                        // A push-to-talk utterance that was collected but not committed has nobody left to commit it.
+                                        _manualAudio.Clear();
+                                        _manualBytes = 0;
+                                    }
+                                }
                             }
 
                             Volatile.Write(ref _holdSends, false);
@@ -948,6 +1004,15 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                     LogResumed(_logger, _endpoint.ProviderName, _model, reason, attempt + 1, handle is not null);
                     return;
                 }
+                catch (LlmException ex) when (!released && ex.ProviderCode == AlreadyConnectedCode && !cancellationToken.IsCancellationRequested)
+                {
+                    // The Gemini API allows one connection to a conversation at a time (Vertex two): this one is released and the next attempt comes
+                    // at once. When the new settings are refused after that, the receive loop or the next send resumes the conversation with the old ones.
+                    last = ex;
+                    released = true;
+                    attempt--;
+                    Volatile.Read(ref _socket)?.Abort();
+                }
                 catch (LlmException ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     last = ex;
@@ -957,6 +1022,11 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                     last = new LlmException(LlmErrorKind.Unavailable, $"{_endpoint.ProviderName} ({_model}) realtime: resumption failed: {ex.Message}",
                         _endpoint.ProviderName, _model, innerException: ex);
                 }
+            }
+
+            if (Volatile.Read(ref _disposed) == 1)
+            {
+                return;
             }
 
             throw new LlmException(
@@ -1041,6 +1111,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
         }
 
         Interlocked.Exchange(ref _goAwayTimer, null)?.Dispose();
+        await _closing.CancelAsync().ConfigureAwait(false);
         ClientWebSocket? socket = null;
         if (await _sendLock.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false))
         {

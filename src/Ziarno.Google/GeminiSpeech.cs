@@ -180,7 +180,13 @@ internal sealed class GeminiTextToSpeechClient(
 
         // Several parts (each a WAV with its own header): the samples are joined into one raw PCM stream, so that the header of the first
         // part does not cut off the rest of the audio.
-        return chunks.Count == 1 ? chunks[0] : Joined(chunks, provider, model);
+        var joined = Joined(chunks, provider, model);   // also checks a single WAV, which may be cut off or hold no samples
+        if (joined.Data.Length == 0)
+        {
+            throw Failure(LlmErrorKind.ServerError, "the model returned audio without samples", finish);
+        }
+
+        return chunks.Count == 1 ? chunks[0] : joined;
     }
 
     private static (byte[] Data, string MediaType) Joined(List<(byte[] Data, string MediaType)> chunks, string provider, string model)
@@ -207,7 +213,7 @@ internal sealed class GeminiTextToSpeechClient(
         return details;
     }
 
-    private static long? Modality(JsonElement usage, string field, string modality)
+    internal static long? Modality(JsonElement usage, string field, string modality)
     {
         if (!usage.TryGetProperty(field, out var list) || list.ValueKind != JsonValueKind.Array)
         {

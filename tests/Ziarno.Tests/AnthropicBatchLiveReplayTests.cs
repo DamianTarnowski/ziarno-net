@@ -15,10 +15,10 @@ public sealed class AnthropicBatchLiveReplayTests
 {
     private const string Tenant = "replay-tenant", Actor = "replay-actor", Operation = "replay-operation";
     private const string BatchId = "msgbatch_019PW71ykGSW46ogeCvSXpEG";
-    private const decimal KnownUsd = .00000295m;
+    private const decimal AnswerUsd = .00000295m, CutUsd = .00002990m, KnownUsd = AnswerUsd + CutUsd;
 
     [Fact]
-    public async Task Authentic_tool_cut_is_potentially_billable_unknown_and_false_does_not_settle()
+    public async Task Authentic_tool_cut_is_refused_but_billed_and_false_does_not_settle()
     {
         var request = Fixture("submit.request.json", "9057f2d69d562bf813d14c6ca646f5f9d650d2b077b82687083dd552f07a65f2");
         var status = Fixture("ended.response.json", "9b80f053a93acd818038341454ac776c92c468c6861af06ed315c8e44f8dc2e8");
@@ -55,11 +55,10 @@ public sealed class AnthropicBatchLiveReplayTests
         Assert.Equal(UsageTokenSource.Provider, normal.TokenSource);
         Assert.Equal((24L, 7L, 0L, 0L, 0L),
             (normal.InputTokens, normal.OutputTokens, normal.CachedInputTokens, normal.CacheWriteInputTokens, normal.ReasoningTokens));
-        Assert.Equal(KnownUsd, normal.Cost);
+        Assert.Equal(AnswerUsd, normal.Cost);
         var partial = Assert.Single(usage.Records, record => !record.Success);
         Assert.Equal("abandoned", partial.Operation);
-        Assert.Equal(UsageTokenSource.Unknown, partial.TokenSource);
-        Assert.Null(partial.Cost);
+        Assert.Equal((UsageTokenSource.Provider, 593L, 1L, CutUsd), (partial.TokenSource, partial.InputTokens, partial.OutputTokens, partial.Cost));
         Assert.All(usage.Records, record =>
         {
             Assert.Equal(Tenant, record.Tenant);
@@ -132,9 +131,9 @@ public sealed class AnthropicBatchLiveReplayTests
         Assert.Equal("claude-haiku-5-5", normalMessage.GetProperty("model").GetString());
         Assert.Equal("claude-haiku-5-5", cutMessage.GetProperty("model").GetString());
         // An independent historical price list; these raw amounts become neither an SDK known cost nor a provider invoice.
-        Assert.Equal(KnownUsd, (24m * .10m + 7m * .50m) / 1_000_000m * .5m);
-        Assert.Equal(.00002990m, (593m * .10m + 1m * .50m) / 1_000_000m * .5m);
-        Assert.Equal(.00003285m, (617m * .10m + 8m * .50m) / 1_000_000m * .5m);
+        Assert.Equal(AnswerUsd, (24m * .10m + 7m * .50m) / 1_000_000m * .5m);
+        Assert.Equal(CutUsd, (593m * .10m + 1m * .50m) / 1_000_000m * .5m);
+        Assert.Equal(KnownUsd, (617m * .10m + 8m * .50m) / 1_000_000m * .5m);
     }
 
     private static (long Input, long Output) RawTokens(JsonElement message) =>
@@ -148,7 +147,7 @@ public sealed class AnthropicBatchLiveReplayTests
         Assert.Equal(2, results.Items.Count);
         Assert.Equal(1, results.Succeeded);
         Assert.Equal(1, results.Failed);
-        Assert.Null(results.Cost);
+        Assert.Equal(KnownUsd, results.Cost);
         Assert.Equal("USD", results.Currency);
         var normal = Assert.Single(results.Items, item => item.CustomId == "normal");
         Assert.True(normal.Succeeded);
@@ -159,14 +158,14 @@ public sealed class AnthropicBatchLiveReplayTests
         Assert.Equal<long?>(24L, normal.Response.Usage?.InputTokenCount);
         Assert.Equal<long?>(7L, normal.Response.Usage?.OutputTokenCount);
         Assert.Equal<long?>(31L, normal.Response.Usage?.TotalTokenCount);
-        Assert.Equal(KnownUsd, normal.Cost);
-        Assert.Equal(KnownUsd, normal.Response.GetCost());
+        Assert.Equal(AnswerUsd, normal.Cost);
+        Assert.Equal(AnswerUsd, normal.Response.GetCost());
         var partial = Assert.Single(results.Items, item => item.CustomId == "tool-cut");
         Assert.Equal(BatchItemOutcome.Failed, partial.Outcome);
         Assert.Equal(BatchChargeability.PotentiallyBillable, partial.Chargeability);
         Assert.Equal(LlmErrorKind.OutputTruncated, partial.Error?.Kind);
         Assert.Null(partial.Response);
-        Assert.Null(partial.Cost);
+        Assert.Equal(CutUsd, partial.Cost);
     }
 
     private static byte[] Fixture(string name, string expected)

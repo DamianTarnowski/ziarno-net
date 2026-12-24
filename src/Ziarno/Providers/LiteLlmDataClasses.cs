@@ -19,7 +19,18 @@ public sealed class LiteLlmDataDeployment
     public string[] Classes { get; set; } = [];
 }
 
-/// <summary>Data segregation rules for the only trusted LiteLLM address.</summary>
+/// <summary>
+/// Data segregation rules for the only trusted LiteLLM address.
+/// <para>
+/// LiteLLM alone is not enough: the gateway needs an extension that is not a part of these packages. The catalog (<c>/model/info</c>) has to return
+/// <c>model_info.ziarno</c> with <c>model_revision</c>, <c>gateway_version</c>, <c>configuration_revision</c> and <c>guard_protocol</c>
+/// <c>"attempt-v1"</c>, equal to the pin of the model. A request with the header <c>x-ziarno-route-revision</c> that differs from the revision of the
+/// deployment has to end with HTTP 409 and the error <c>ziarno_route_revision_mismatch</c>. Before a call Ziarno checks both, the second one with a
+/// request without any text of the application. A gateway without the extension answers that request with the model, which is paid, and every call
+/// is refused.
+/// </para>
+/// <para>Every call needs the class of its data: <see cref="AiDataClassScope"/>.</para>
+/// </summary>
 [Experimental(ZiarnoDiagnostics.ProviderKit)]
 public sealed class LiteLlmDataClassOptions
 {

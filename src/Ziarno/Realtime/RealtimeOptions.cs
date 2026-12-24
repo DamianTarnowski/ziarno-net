@@ -125,6 +125,12 @@ public sealed class RealtimeTaskOptions
     /// <c>any</c> — no requirement.
     /// </summary>
     public string? Residency { get; set; }
+
+    /// <summary>
+    /// Sensitive data: like <see cref="TaskOptions.Sensitive"/>, the task may use only <see cref="ModelOptions.Local"/> models, fallback models
+    /// included and the models of the transcription too.
+    /// </summary>
+    public bool Sensitive { get; set; }
 }
 
 /// <summary>Input transcription: a model from the catalog, plus hints.</summary>

@@ -25,7 +25,7 @@ public sealed class ProviderHttpTransportTests
             stage, _ => Task.FromException(failure), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
 
         Assert.Equal(LlmErrorKind.Unavailable, error.Kind);
-        Assert.Equal((Provider, Model, Model), (error.Provider, error.ProviderModel, error.Model));
+        Assert.Equal((Provider, Model), (error.Provider, error.ProviderModel));
         Assert.Same(failure, error.InnerException);
         Assert.True(error.IsTransient);
     }

@@ -95,7 +95,6 @@ public sealed class LlmExceptionModelTests : IDisposable
 
         Assert.Equal(type == "Vertex" ? LlmErrorKind.Unauthorized : LlmErrorKind.InvalidRequest, error.Kind);
         Assert.Equal(("model-a", model, "dostawca"), (error.ModelAlias, error.ProviderModel, error.Provider));
-        Assert.Equal(model, error.Model);   // older field: the model at the provider
         Assert.Equal(1, server.Connections);
     }
 
@@ -193,16 +192,13 @@ public sealed class LlmExceptionModelTests : IDisposable
     }
 
     [Fact]
-    public void Older_Model_field_and_filling_in_without_overwriting()
+    public void Outer_layers_fill_in_only_the_empty_model_fields()
     {
         var provider = new LlmException(LlmErrorKind.ServerError, "x", "azure", "gpt-6.1-sol-eu");
-        Assert.Equal(("gpt-6.1-sol-eu", "gpt-6.1-sol-eu", (string?)null), (provider.Model, provider.ProviderModel, provider.ModelAlias));
+        Assert.Equal(("gpt-6.1-sol-eu", (string?)null), (provider.ProviderModel, provider.ModelAlias));
 
         // An outer layer fills in only empty fields: the alias of the model that actually failed (for example the LLM in a cascade) stays.
         provider.FillModel("sol", "inny", "inny-model").FillModel("jev", null, null);
         Assert.Equal(("sol", "gpt-6.1-sol-eu", "azure"), (provider.ModelAlias, provider.ProviderModel, provider.Provider));
-
-        var aliasOnly = new LlmException(LlmErrorKind.Unavailable, "x") { ModelAlias = "jev" };
-        Assert.Equal("jev", aliasOnly.Model);   // no model at the provider, so the alias (as with the circuit breaker)
     }
 }

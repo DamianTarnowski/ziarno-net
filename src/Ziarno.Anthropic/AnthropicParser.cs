@@ -365,6 +365,18 @@ internal sealed class AnthropicSegment
     public long KnownWrite1h { get; private set; }
     public long KnownRead { get; private set; }
 
+    /// <summary>A complete message. A 200 body without <c>content</c> (a wrong address, an error in the shape of the gateway) is no answer.</summary>
+    public static AnthropicSegment FromMessage(JsonElement root, string provider, string model)
+    {
+        if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+        {
+            return FromJson(root);
+        }
+
+        var reason = root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null;
+        throw new LlmException(LlmErrorKind.ServerError, $"{provider} ({model}): {reason ?? "the response has no content."}", provider, model) { ProviderMessage = reason };
+    }
+
     public static AnthropicSegment FromJson(JsonElement root)
     {
         var node = JsonNode.Parse(root.GetRawText())!;

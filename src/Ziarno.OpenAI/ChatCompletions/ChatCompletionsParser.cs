@@ -15,7 +15,8 @@ namespace Ziarno.OpenAI;
 /// </summary>
 internal static class ChatCompletionsParser
 {
-    public static ChatResponse Parse(JsonElement root, string provider, string model, ChatErrorContext context = default, string? thinkingScope = null, bool readCacheExpiry = false)
+    public static ChatResponse Parse(JsonElement root, string provider, string model, ChatErrorContext context = default, string? thinkingScope = null, bool readCacheExpiry = false,
+        HashSet<string>? usedCallIds = null)
     {
         var usage = ReportedUsage(root, readCacheExpiry);
 
@@ -28,7 +29,7 @@ internal static class ChatCompletionsParser
         }
 
         var choice = FirstChoice(choices);
-        var finish = String(choice, "finish_reason");
+        var finish = Canonical(String(choice, "finish_reason"));
         var message = choice.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.Object ? m : default;
         var contents = new List<AIContent>();
         var details = message.ValueKind == JsonValueKind.Object && message.TryGetProperty("reasoning_details", out var d) && d.ValueKind == JsonValueKind.Array
@@ -52,7 +53,7 @@ internal static class ChatCompletionsParser
             foreach (var call in toolCalls.EnumerateArray())
             {
                 var function = call.TryGetProperty("function", out var f) ? f : default;
-                calls.Add(FunctionCall(String(call, "id"), String(function, "name"), Arguments(function)));
+                calls.Add(FunctionCall(String(call, "id"), String(function, "name"), Arguments(function), usedCallIds));
             }
         }
 
@@ -67,7 +68,8 @@ internal static class ChatCompletionsParser
             CreatedAt = created,
             AdditionalProperties = Recorded(details.ValueKind == JsonValueKind.Array ? details.GetRawText() : null, provider, model,
                 refusal is not null && Text(message) is null, thinkingScope,
-                thinkingScope is not null ? ChatCompletionsThinkingBlocks.Read(message, provider, model) : null),
+                thinkingScope is not null ? ChatCompletionsThinkingBlocks.Read(message, provider, model) : null,
+                NonEmpty(message, "reasoning_content") is not null),
         })
         {
             ResponseId = id,
@@ -86,11 +88,11 @@ internal static class ChatCompletionsParser
     internal static void ThrowIfFailed(string? finish, bool hasCalls, JsonElement choice, string provider, string model, ChatErrorContext context = default,
         UsageDetails? usage = null)
     {
-        if (finish == "error")
+        if (finish is "error" or "insufficient_system_resource" or "network_error" or "abort")
         {
             var error = choice.TryGetProperty("error", out var details) && (details.ValueKind == JsonValueKind.Object || (context.LiteLlm && details.ValueKind == JsonValueKind.String))
                 ? ChatCompletionsErrors.FromErrorObject(details, provider, model, context)
-                : new LlmException(LlmErrorKind.ServerError, $"{provider} ({model}): the provider ended the response with an error (finish_reason: error).", provider, model)
+                : new LlmException(LlmErrorKind.ServerError, $"{provider} ({model}): the provider ended the response with an error (finish_reason: {finish}).", provider, model)
                 { ChatRecovery = context.LiteLlm ? ChatRecoveryMode.Stop : ChatRecoveryMode.Default };
             throw BilledUsage.Attach(error, usage);
         }
@@ -127,6 +129,14 @@ internal static class ChatCompletionsParser
                 LlmErrorKind.ServerError, $"{provider} ({model}): a response with a tool call ended with finish_reason '{finish}', so the call may be incomplete.", provider, model), usage);
         }
     }
+
+    /// <summary>The OpenAI name of a finish reason that means the same: Mistral and Z.ai give the output or context limit and the content filter names of their own.</summary>
+    internal static string? Canonical(string? finish) => finish switch
+    {
+        "max_tokens" or "MAX_TOKENS" or "model_length" or "model_context_window_exceeded" => "length",
+        "sensitive" => "content_filter",
+        _ => finish,
+    };
 
     /// <summary>The model finished by itself: the OpenAI values and the names that some compatible servers pass on from the model.</summary>
     internal static readonly HashSet<string> ModelFinished = new(StringComparer.OrdinalIgnoreCase)
@@ -190,7 +200,7 @@ internal static class ChatCompletionsParser
     internal static string? NonEmpty(JsonElement element, string name) => String(element, name) is { Length: > 0 } value ? value : null;
 
     internal static AdditionalPropertiesDictionary? Recorded(string? reasoningDetails, string provider, string model, bool refusal,
-        string? thinkingScope = null, string? thinkingBlocks = null)
+        string? thinkingScope = null, string? thinkingBlocks = null, bool reasoningContent = false)
     {
         AdditionalPropertiesDictionary? properties = null;
         if (reasoningDetails is { Length: > 2 } || (thinkingScope is not null && thinkingBlocks is { Length: > 2 }))
@@ -207,6 +217,16 @@ internal static class ChatCompletionsParser
             }
             else if (reasoningDetails is { Length: > 2 })
                 properties[ChatCompletionsRequest.ReasoningDetailsKey] = reasoningDetails;
+        }
+
+        if (reasoningContent && properties is null)
+        {
+            properties = new()
+            {
+                [ChatCompletionsRequest.ReasoningModelKey] = model,
+                [ChatCompletionsRequest.ReasoningProviderKey] = provider,
+                [ChatCompletionsRequest.ReasoningContentKey] = true,
+            };
         }
 
         if (refusal)
@@ -264,10 +284,16 @@ internal static class ChatCompletionsParser
     /// <summary>
     /// Function call; unreadable arguments give <c>Exception</c> and the raw text. Missing arguments (null) are marked like blank text, because
     /// some servers leave the field out for a function without parameters. A missing id is assigned locally.
+    /// Some servers number the calls of every response from 0. With such an identifier an approved write would find the result of an earlier call
+    /// under its own number and never run, so a number and an identifier already in the conversation are replaced.
     /// </summary>
-    internal static FunctionCallContent FunctionCall(string? id, string? name, string? arguments)
+    internal static FunctionCallContent FunctionCall(string? id, string? name, string? arguments, HashSet<string>? used = null)
     {
-        id = id is { Length: > 0 } ? id : "call_" + Guid.NewGuid().ToString("N")[..24];
+        if (id is not { Length: > 0 } || (used is not null && ((id.Length < 8 && id.All(char.IsAsciiDigit)) || !used.Add(id))))
+        {
+            id = "call_" + Guid.NewGuid().ToString("N")[..24];
+        }
+
         return ZiarnoJson.CreateFunctionCall(id, name ?? "", arguments ?? "");
     }
 
@@ -297,8 +323,13 @@ internal static class ChatCompletionsParser
                 result.AdditionalCounts[ZiarnoKeys.CacheWrite1hTokens] = hour;
         }
 
-        if (usage.TryGetProperty("cost", out var cost) && cost.ValueKind == JsonValueKind.Number && cost.TryGetDecimal(out var amount) && amount >= 0
-            && amount < long.MaxValue / 1_000_000_000m)
+        // With the customer's own provider key (is_byok) OpenRouter's cost is only its fee; the price of the model stands next to it.
+        var upstream = usage.TryGetProperty("is_byok", out var own) && own.ValueKind == JsonValueKind.True
+            ? usage.TryGetProperty("cost_details", out var parts) && parts.ValueKind == JsonValueKind.Object
+                && parts.TryGetProperty("upstream_inference_cost", out var price) && price.ValueKind == JsonValueKind.Number && price.TryGetDecimal(out var paid) ? paid : (decimal?)null
+            : 0m;
+        if (usage.TryGetProperty("cost", out var cost) && cost.ValueKind == JsonValueKind.Number && cost.TryGetDecimal(out var fee) && fee >= 0
+            && fee + upstream is { } amount && amount >= 0 && amount < long.MaxValue / 1_000_000_000m)
         {
             (result.AdditionalCounts ??= [])[ZiarnoKeys.ProviderCostNanos] = (long)Math.Round(amount * 1_000_000_000m, MidpointRounding.AwayFromZero);
         }
@@ -342,7 +373,9 @@ internal static class ChatCompletionsParser
         _ when hasCalls => ChatFinishReason.ToolCalls,
         "tool_calls" or "function_call" => ChatFinishReason.ToolCalls,
         null => null,
-        _ => ChatFinishReason.Stop,
+        "" => ChatFinishReason.Stop,
+        _ when ModelFinished.Contains(finish) => ChatFinishReason.Stop,
+        _ => new ChatFinishReason(finish),   // not known here, so not presented as a complete answer
     };
 
     internal static DateTimeOffset? CreatedAt(JsonElement root) =>
@@ -366,10 +399,13 @@ internal static class ChatCompletionsParser
 /// in a separate chunk after <c>finish_reason</c>), the finish reason and the recorded <c>reasoning_details</c>. A stream without
 /// <c>finish_reason</c> is a dropped connection, not a response.
 /// </summary>
-internal sealed class ChatCompletionsStreamState(string provider, string model, ChatErrorContext context = default, string? thinkingScope = null, bool readCacheExpiry = false)
+internal sealed class ChatCompletionsStreamState(string provider, string model, ChatErrorContext context = default, string? thinkingScope = null, bool readCacheExpiry = false,
+    HashSet<string>? usedCallIds = null)
 {
     private readonly SortedDictionary<int, ToolCallBuilder> _calls = [];
     private readonly List<(int Order, JsonObject Block)> _details = [];
+    private readonly Dictionary<(JsonObject Block, string Field), StringBuilder> _detailTexts = [];   // long texts, written to the blocks at the end
+    private bool _reasoningContent;
     private ChatCompletionsThinkingBlocks? _thinkingBlocks;
     private readonly Dictionary<int, int> _callSlots = [];   // server index → slot of the last call under that number
     private int _lastCall;
@@ -440,6 +476,7 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
                 (_thinkingBlocks ??= new(provider, model)).Append(thinkingBlocks);
             var reasoning = ChatCompletionsParser.Reasoning(delta);
             var detailsText = Details(delta);
+            _reasoningContent |= ChatCompletionsParser.NonEmpty(delta, "reasoning_content") is not null;
             if (reasoning is { Length: > 0 })
             {
                 updates.Add(new TextReasoningContent(reasoning));
@@ -505,7 +542,7 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
             }
         }
 
-        if (ChatCompletionsParser.String(choice, "finish_reason") is { Length: > 0 } finish)
+        if (ChatCompletionsParser.Canonical(ChatCompletionsParser.String(choice, "finish_reason")) is { Length: > 0 } finish)
         {
             if (_finish is null || ChatCompletionsParser.ModelFinished.Contains(_finish))   // a later chunk does not undo a cut-off
             {
@@ -557,7 +594,7 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
                 continue;   // an empty final fragment with a new id after complete arguments (vLLM up to 0.8), not a separate call
             }
 
-            contents.Add(ChatCompletionsParser.FunctionCall(call.Id, call.Name, call.Arguments?.ToString()));
+            contents.Add(ChatCompletionsParser.FunctionCall(call.Id, call.Name, call.Arguments?.ToString(), usedCallIds));
         }
 
         if (_usage is not null)
@@ -570,6 +607,11 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
         string? details = null;
         if (_details.Count > 0)
         {
+            foreach (var ((block, field), whole) in _detailTexts)
+            {
+                block[field] = whole.ToString();
+            }
+
             var array = new JsonArray();
             foreach (var (_, item) in _details.OrderBy(d => d.Order))
             {
@@ -580,7 +622,7 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
         }
 
         update.AdditionalProperties = ChatCompletionsParser.Recorded(details, provider, model, _refusal && _text.Length == 0,
-            thinkingScope, _thinkingBlocks?.Finish());
+            thinkingScope, _thinkingBlocks?.Finish(), _reasoningContent);
         return [update];
     }
 
@@ -623,7 +665,13 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
                 if (property.Name is "text" or "summary" or "data" && value.ValueKind == JsonValueKind.String)
                 {
                     var piece = value.GetString() ?? "";
-                    target[property.Name] = (target[property.Name] is JsonValue existing && existing.TryGetValue<string>(out var before) ? before : "") + piece;
+                    if (!_detailTexts.TryGetValue((target, property.Name), out var whole))
+                    {
+                        _detailTexts[(target, property.Name)] = whole = new();
+                        target[property.Name] = "";
+                    }
+
+                    whole.Append(piece);
                     if (property.Name is "text" or "summary" && piece.Length > 0)
                     {
                         (text ??= new()).Append(piece);

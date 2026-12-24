@@ -83,6 +83,8 @@ internal sealed class LiteLlmDataClassGate(LiteLlmDataClassPolicy policy, Uri ga
             var entry = await LiteLlmCatalogEntry.ReadAsync(send, gateway, catalogRequest, pin.Alias, pin.DeploymentId, ct,
                 allowConcreteId: true).ConfigureAwait(false);
             var mode = path switch { "v1/embeddings" => "embedding", "rerank" or "v1/rerank" => "rerank", _ => "chat" };
+            if (entry.GuardProtocol is null)
+                throw Refused("The catalog entry of the gateway has no model_info.ziarno. LiteLLM alone does not return it; see the description of LiteLlmDataClassOptions.");
             if (!MatchesDeployment(entry, selected) || (entry.Mode != mode && !(path == "v1/responses" && entry.Mode == "responses")))
                 throw Refused("The deployment or revision differs from the data class register.");
 
@@ -228,7 +230,7 @@ internal sealed class LiteLlmDataClassGate(LiteLlmDataClassPolicy policy, Uri ga
         await ThrowAccessAsync(response, ct).ConfigureAwait(false);
         await ThrowLimitAsync(response, ct).ConfigureAwait(false);
         if (response.StatusCode != HttpStatusCode.Conflict)
-            throw Refused("The gateway did not confirm the deployment check on the selected protocol.");
+            throw Refused("The gateway did not confirm the deployment check on the selected protocol: it did not refuse a wrong revision with HTTP 409 ziarno_route_revision_mismatch.");
         using var envelope = await BoundedJsonAsync(response, 8192, ct).ConfigureAwait(false);
         if (envelope.RootElement.ValueKind != JsonValueKind.Object
             || !envelope.RootElement.TryGetProperty("error", out var error) || !String(error, "message", out var message)

@@ -441,7 +441,9 @@ public static partial class ToolCatalogPreflight
         {
             var fn = functions[i];
             var name = fn.Name ?? "";
-            var strictNode = isGemini ? null : CreateStrictSchema(fn.JsonSchema, isAnthropic);
+            var strictNode = isGemini || (!isAnthropic && StrictSchema.HasParameterThatCanOnlyBeOmitted(fn.JsonSchema))
+                ? null
+                : CreateStrictSchema(fn.JsonSchema, isAnthropic);
             var rawNode = strictNode ?? TryParseObject(fn.JsonSchema);
             if (isGemini)
             {

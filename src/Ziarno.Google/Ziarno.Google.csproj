@@ -17,6 +17,8 @@
     <Compile Include="..\Ziarno\BilledUsage.cs" Link="BilledUsage.cs" />
     <Compile Include="..\Ziarno\Budgets\BudgetOptionsSource.cs" Link="Budgets\BudgetOptionsSource.cs" />
     <Compile Include="..\Ziarno\Providers\RawRequest.cs" Link="Providers\RawRequest.cs" />
+    <Compile Include="..\Ziarno.OpenAI\ToolResultTurns.cs" Link="Providers\ToolResultTurns.cs" />
+    <Compile Include="..\Ziarno.OpenAI\SharedFetch.cs" Link="Providers\SharedFetch.cs" />
     <Compile Include="..\Ziarno\Realtime\FinishedResponse.cs" Link="Realtime\FinishedResponse.cs" />
   </ItemGroup>
 

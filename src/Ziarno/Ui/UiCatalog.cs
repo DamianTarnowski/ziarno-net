@@ -401,7 +401,13 @@ public sealed class UiCatalog
 
             var keys = new Dictionary<string, UiTextField>(StringComparer.Ordinal);
             var totalStrings = 0;
-            if (propsElement.ValueKind == JsonValueKind.Object)
+            if (HasBrokenText(propsElement))
+            {
+                issues.Add(new ExtractionIssue(DisplayPath(""), (ZiarnoTexts.Polish
+                    ? "Parametry widżetu zawierają niepoprawny tekst (połowę znaku Unicode)."
+                    : "The widget parameters contain invalid text (half of a Unicode character).")));
+            }
+            else if (propsElement.ValueKind == JsonValueKind.Object)
             {
                 var check = new SchemaCheck();
                 var scope = new SchemaScope(definition.JsonSchema, effectiveLimits, schemaOverride is not null)
@@ -768,11 +774,40 @@ public sealed class UiCatalog
         }
     }
 
+    /// <summary>
+    /// Half of a surrogate pair in an escape („\ud83d” alone). JsonDocument accepts it, and reading the string throws an <see cref="InvalidOperationException"/>.
+    /// </summary>
+    private static bool HasBrokenText(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Undefined || value.GetRawText() is not { } raw || !raw.Contains("\\ud", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        try
+        {
+            var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(raw), new JsonReaderOptions { MaxDepth = 1000 });
+            while (reader.Read())
+            {
+                if (reader.TokenType is JsonTokenType.String or JsonTokenType.PropertyName)
+                {
+                    _ = reader.GetString();
+                }
+            }
+
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>What the schema comparison needs at every level.</summary>
     /// <param name="Root">Schema of the widget, for local references.</param>
     /// <param name="Limits">Deeper or longer parts of the value are not compared; <see cref="InspectLimits"/> rejects them.</param>
     /// <param name="CheckValues">Only for a schema supplied by the application (schemaOverride): enumerations from a C# type are checked by
-    /// System.Text.Json, which also accepts different letter case.</param>
+    /// System.Text.Json, which also accepts different letter case. Only a number in place of a name is refused here, because it would read any.</param>
     private sealed record SchemaScope(JsonElement Root, UiWidgetLimits Limits, bool CheckValues)
     {
         /// <summary>Comparisons of a value with a schema left for the whole widget, shared by all alternatives.</summary>
@@ -823,6 +858,13 @@ public sealed class UiCatalog
         {
             result.Distance = 2;
             result.Add(TypeMismatch(path, value));
+            return;
+        }
+
+        if (value.ValueKind == JsonValueKind.Number && schema.TryGetProperty("enum", out var names) && names.ValueKind == JsonValueKind.Array
+            && names.EnumerateArray().All(v => v.ValueKind is JsonValueKind.String or JsonValueKind.Null))
+        {
+            result.Add(ValueNotAllowed(path));
             return;
         }
 

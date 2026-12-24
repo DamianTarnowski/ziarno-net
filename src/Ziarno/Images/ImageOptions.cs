@@ -87,4 +87,10 @@ public sealed class ImageTaskOptions
     /// Applies to the primary and the fallback models, so photos sent for editing only reach models in that region.
     /// </summary>
     public string? Residency { get; set; }
+
+    /// <summary>
+    /// Sensitive data: like <see cref="TaskOptions.Sensitive"/>, the task may use only <see cref="ModelOptions.Local"/> models, fallback models
+    /// included.
+    /// </summary>
+    public bool Sensitive { get; set; }
 }

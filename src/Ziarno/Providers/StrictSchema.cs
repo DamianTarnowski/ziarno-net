@@ -10,6 +10,7 @@ namespace Ziarno.Providers;
 /// The MEAI transformation does not check these rules (for example <c>Dictionary&lt;string,T&gt;</c> leaves <c>additionalProperties</c>
 /// with a schema) — a schema that violates strict but is sent as strict gives a 400 error instead of a response.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public static class StrictSchema
 {
     private static readonly AIJsonSchemaTransformOptions DisallowExtra = new()
@@ -35,7 +36,7 @@ public static class StrictSchema
     /// <summary>
     /// The strict version of the schema, or <c>null</c> when it cannot be written that way. <paramref name="requireAll"/> — all fields
     /// required and <c>anyOf</c> as the only composition (OpenAI; <c>oneOf</c> is converted when its alternatives exclude each other); <paramref name="removeKeywords"/> —
-    /// keywords the provider does not support (removed).
+    /// keywords the provider does not support (moved to the description of the field, so the model still sees them).
     /// Local references <c>$ref</c> (<c>#/…</c>, for example <c>#/properties/…</c> from MEAI for repeated records) that do not expand
     /// infinitely are expanded in place before the transformation, because OpenAI and Anthropic reject a <c>$ref</c> outside
     /// <c>#/$defs/…</c> and a <c>$ref</c> with a sibling <c>description</c> with a 400 error. Recursion (tree
@@ -82,9 +83,9 @@ public static class StrictSchema
                     RequireAllFieldsInDefinitions(transformed);
                 }
 
-                if (removeKeywords is { Count: > 0 })
+                if (requireAll || removeKeywords is { Count: > 0 })
                 {
-                    RemoveKeywords(transformed, removeKeywords);
+                    MoveToDescription(transformed, removeKeywords, requireAll);
                 }
 
                 if (requireAll && (!TryUseAnyOfOnly(transformed, JsonNode.Parse(source.GetRawText()), roots: null, isRoot: true)
@@ -109,6 +110,132 @@ public static class StrictSchema
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Whether a tool schema has a parameter that can only be left out: not required, without a default and without <c>null</c> among its values.
+    /// In OpenAI's strict mode every parameter is required, so the model would have to invent a date or a filter that nobody gave.
+    /// </summary>
+    public static bool HasParameterThatCanOnlyBeOmitted(JsonElement schema)
+    {
+        if (schema.ValueKind != JsonValueKind.Object || !schema.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var required = schema.TryGetProperty("required", out var names) && names.ValueKind == JsonValueKind.Array
+            ? names.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToHashSet(StringComparer.Ordinal)
+            : [];
+        return properties.EnumerateObject().Any(p => !required.Contains(p.Name) && p.Value.ValueKind == JsonValueKind.Object
+            && !p.Value.TryGetProperty("default", out _) && !MayBeNull(p.Value));
+
+        static bool MayBeNull(JsonElement value)
+        {
+            if (value.TryGetProperty("$ref", out _))
+            {
+                return true;   // not decided here
+            }
+
+            if (value.TryGetProperty("type", out var type))
+            {
+                return type.ValueKind == JsonValueKind.Array ? type.EnumerateArray().Any(IsNull) : IsNull(type);
+            }
+
+            foreach (var keyword in (ReadOnlySpan<string>)["anyOf", "oneOf"])
+            {
+                if (value.TryGetProperty(keyword, out var alternatives) && alternatives.ValueKind == JsonValueKind.Array)
+                {
+                    return alternatives.EnumerateArray().Any(a => a.ValueKind == JsonValueKind.Object && MayBeNull(a));
+                }
+            }
+
+            return value.TryGetProperty("enum", out var values) && values.ValueKind == JsonValueKind.Array
+                ? values.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.Null)
+                : !value.TryGetProperty("const", out _);
+        }
+
+        static bool IsNull(JsonElement type) => type.ValueKind == JsonValueKind.String && type.ValueEquals("null");
+    }
+
+    // OpenAI strict mode, checked on 2026-12-24: another format of a string and these keywords give a 400 error ("'uri' is not a valid format",
+    // "'uniqueItems' is not permitted"). Formats of numbers, lengths, ranges and patterns are accepted.
+    private static readonly HashSet<string> OpenAIStringFormats = new(StringComparer.Ordinal)
+    {
+        "date-time", "time", "date", "duration", "email", "hostname", "ipv4", "ipv6", "uuid",
+    };
+
+    private static readonly HashSet<string> OpenAIUnsupportedKeywords = new(StringComparer.Ordinal)
+    {
+        "uniqueItems", "minProperties", "maxProperties", "propertyNames", "contains", "minContains", "maxContains", "unevaluatedProperties", "unevaluatedItems",
+    };
+
+    /// <summary>
+    /// Removes the constraints that the provider's strict mode does not accept and writes them in the description of the same field:
+    /// "Rating (minimum: 1, maximum: 5)". Without that the model would know less than without strict mode.
+    /// </summary>
+    private static void MoveToDescription(JsonNode? node, IReadOnlySet<string>? keywords, bool openAI)
+    {
+        if (node is JsonArray array)
+        {
+            foreach (var child in array)
+            {
+                MoveToDescription(child, keywords, openAI);
+            }
+
+            return;
+        }
+
+        if (node is not JsonObject schema)
+        {
+            return;
+        }
+
+        List<string>? notes = null;
+        foreach (var (key, value) in schema.ToList())
+        {
+            var unsupported = keywords?.Contains(key) == true || (openAI && (OpenAIUnsupportedKeywords.Contains(key)
+                || (key == "format" && !IsNumeric(schema) && (value is not JsonValue format || !format.TryGetValue<string>(out var name) || !OpenAIStringFormats.Contains(name)))));
+            if (!unsupported)
+            {
+                continue;
+            }
+
+            schema.Remove(key);
+            if (value is JsonValue)
+            {
+                (notes ??= []).Add($"{key}: {value.ToJsonString().Trim('"')}");
+            }
+        }
+
+        if (notes is not null)
+        {
+            var description = schema["description"] is JsonValue current && current.TryGetValue<string>(out var text) ? text.TrimEnd() : "";
+            var added = $"({string.Join(", ", notes)})";
+            schema["description"] = description.Length == 0 ? added : $"{description} {added}";
+        }
+
+        foreach (var (key, value) in schema.ToList())
+        {
+            if (key is "properties" or "$defs" or "definitions" or "patternProperties" && value is JsonObject named)
+            {
+                foreach (var (_, subschema) in named)
+                {
+                    MoveToDescription(subschema, keywords, openAI);
+                }
+            }
+            else if (key is not ("enum" or "const" or "default" or "examples" or "required") && value is JsonObject or JsonArray)
+            {
+                MoveToDescription(value, keywords, openAI);
+            }
+        }
+
+        static bool IsNumeric(JsonObject schema) => schema["type"] switch
+        {
+            JsonArray types => types.Any(t => t is JsonValue v && v.TryGetValue<string>(out var type) && type is "integer" or "number")
+                && !types.Any(t => t is JsonValue v && v.TryGetValue<string>(out var type) && type == "string"),
+            JsonValue single => single.TryGetValue<string>(out var type) && type is "integer" or "number",
+            _ => false,
+        };
     }
 
     /// <summary>
@@ -462,6 +589,16 @@ public static class StrictSchema
             _ => Array.Empty<string>(),
         };
         var composite = schema["anyOf"] ?? schema["oneOf"] ?? schema["allOf"];
+
+        // Closed parts exclude each other's fields: {id} and {name} in allOf, or shared fields next to anyOf. No object would fit such a schema.
+        var closedParts = (schema["properties"] is JsonObject { Count: > 0 } ? 1 : 0)
+            + (schema["allOf"] is JsonArray parts ? parts.Count(IsObjectPart) : 0)
+            + (new[] { "anyOf", "oneOf" }.Any(key => schema[key] is JsonArray union && union.Any(IsObjectPart)) ? 1 : 0);
+        if (closedParts > 1)
+        {
+            return false;
+        }
+
         if (types.Length == 0 && composite is null && schema["enum"] is null && schema["const"] is null)
         {
             return false;
@@ -499,6 +636,10 @@ public static class StrictSchema
 
         return true;
     }
+
+    private static bool IsObjectPart(JsonNode? node) => node is JsonObject part
+        && (part["properties"] is JsonObject { Count: > 0 } || part.ContainsKey("$ref")
+            || (part["type"] is JsonValue type && type.TryGetValue<string>(out var name) && name == "object"));
 
     /// <summary>
     /// Description and title next to a recursive reference (<c>{"description":"…","$ref":"#"}</c>) — strict mode rejects every keyword

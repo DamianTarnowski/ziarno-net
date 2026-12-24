@@ -1065,7 +1065,13 @@ internal sealed partial class ChatCompactor : IDisposable
                     text.Append((ZiarnoTexts.Polish ? "[Wynik narzędzia]: " : "[Tool result]: ")).Append(Truncate(output)).Append('\n');
                     break;
                 case DataContent data:
-                    text.Append('[').Append(who).Append(ZiarnoTexts.Polish ? ": plik " : ": file ").Append(data.MediaType).Append("]\n");
+                    text.Append('[').Append(who).Append(ZiarnoTexts.Polish ? ": plik " : ": file ").Append(data.MediaType).Append(']');
+                    if (ZiarnoJson.TextOf(data) is { Length: > 0 } written)
+                    {
+                        text.Append(": ").Append(Truncate(written));
+                    }
+
+                    text.Append('\n');
                     break;
                 case UriContent uri:
                     text.Append('[').Append(who).Append(ZiarnoTexts.Polish ? ": plik " : ": file ").Append(uri.MediaType).Append("]\n");

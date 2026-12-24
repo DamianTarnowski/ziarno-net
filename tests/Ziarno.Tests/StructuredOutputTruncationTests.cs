@@ -179,7 +179,7 @@ public sealed class StructuredOutputTruncationTests
 
         var attempt = Assert.Single(result.Attempts);
         Assert.Equal(ExtractionFailure.InvalidJson, attempt.Failure);
-        Assert.Contains("all required fields are missing: pozycje", attempt.Error, StringComparison.Ordinal);
+        Assert.Contains("pozycje is missing", attempt.Error, StringComparison.Ordinal);
         Assert.Equal(0, validated);
     }
 }

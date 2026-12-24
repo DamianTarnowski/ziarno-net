@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -7,6 +8,7 @@ using Microsoft.Extensions.AI;
 namespace Ziarno.Providers;
 
 /// <summary>JSON shared by the providers, without reflection-based serialization where possible (AOT).</summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public static class ZiarnoJson
 {
     /// <summary>
@@ -357,7 +359,9 @@ public static class ZiarnoJson
     /// tokens and worse readability for the model. The result reaches the model as text, not HTML, so relaxed escaping is
     /// safe; quotes and control characters are still escaped, and the JSON stays valid.
     /// </summary>
-    public static string ToolResultToString(object? result) => result switch
+    public static string ToolResultToString(object? result) => ToText(RestoreToolResult(result));
+
+    private static string ToText(object? result) => result switch
     {
         null => "",
         string text => text,
@@ -367,15 +371,77 @@ public static class ZiarnoJson
         TextContent text => text.Text ?? "",
         DataContent data => FormatDataContent(data),
         IEnumerable<AIContent> contents => FormatContentSequence(contents),
-        _ => Relaxed(JsonSerializer.SerializeToElement(result, AIJsonUtilities.DefaultOptions.GetTypeInfo(result.GetType()))),
+        _ => ObjectToText(result),
     };
+
+    /// <summary>
+    /// Without reflection-based JSON (Native AOT) a type of the application has no metadata here. The tool has already done its work, so this must
+    /// not look like a failed call: the model would repeat a write.
+    /// </summary>
+    private static string ObjectToText(object result)
+    {
+        try
+        {
+            return Relaxed(JsonSerializer.SerializeToElement(result, AIJsonUtilities.DefaultOptions.GetTypeInfo(result.GetType())));
+        }
+        catch (NotSupportedException)
+        {
+            return result switch
+            {
+                Enum name => name.ToString(),
+                DateTime or DateTimeOffset or DateOnly or TimeOnly => ((IFormattable)result).ToString("O", CultureInfo.InvariantCulture),
+                IFormattable value => value.ToString(null, CultureInfo.InvariantCulture),
+                IEnumerable<string?> texts => Relaxed(new JsonArray([.. texts.Select(static text => (JsonNode?)JsonValue.Create(text))])),
+                _ => ZiarnoTexts.Polish
+                    ? $"Narzędzie zakończyło pracę bez błędu. Wyniku typu {result.GetType().Name} nie da się pokazać, bo brakuje go w kontekście JSON aplikacji."
+                    : $"The tool completed without an error. Its result of type {result.GetType().Name} cannot be shown, because the type is missing from the JSON serializer context of the application.",
+            };
+        }
+    }
+
+    /// <summary>
+    /// A tool result as the tool returned it. When a conversation is saved as JSON and loaded again, an image, a file or a list of contents comes
+    /// back as a <see cref="JsonElement"/>; without this the model would get the whole base64 text instead of the image. Any other result is
+    /// returned unchanged.
+    /// </summary>
+    public static object? RestoreToolResult(object? result)
+    {
+        if (result is not JsonElement element || !IsSavedContent(element))
+        {
+            return result;
+        }
+
+        try
+        {
+            return element.ValueKind == JsonValueKind.Array ? element.EnumerateArray().Select(Read).ToList() : Read(element);
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException or FormatException or InvalidOperationException)
+        {
+            return result;
+        }
+
+        static AIContent Read(JsonElement content) =>
+            (AIContent)content.Deserialize(AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(AIContent)))!;
+    }
+
+    private static bool IsSavedContent(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Object => element.TryGetProperty("$type", out var type) && type.ValueKind == JsonValueKind.String
+            && type.GetString() is "text" or "data" or "uri" or "hostedFile",
+        JsonValueKind.Array => element.GetArrayLength() > 0 && element.EnumerateArray().All(item => item.ValueKind == JsonValueKind.Object && IsSavedContent(item)),
+        _ => false,
+    };
+
+    /// <summary>The text of a file whose media type says that it is text; null for other files.</summary>
+    internal static string? TextOf(DataContent data) =>
+        IsTextMediaType(data.MediaType ?? "") && System.Text.Unicode.Utf8.IsValid(data.Data.Span) ? Encoding.UTF8.GetString(data.Data.Span) : null;
 
     private static string FormatDataContent(DataContent data)
     {
         var mediaType = string.IsNullOrWhiteSpace(data.MediaType) ? "application/octet-stream" : data.MediaType;
-        if (IsTextMediaType(mediaType) && data.Data.Length <= 256 * 1024 && System.Text.Unicode.Utf8.IsValid(data.Data.Span))
+        if (data.Data.Length <= 256 * 1024 && TextOf(data) is { } content)
         {
-            return Encoding.UTF8.GetString(data.Data.Span);
+            return content;
         }
 
         return (ZiarnoTexts.Polish
@@ -397,6 +463,13 @@ public static class ZiarnoJson
             {
                 TextContent tc => tc.Text ?? "",
                 DataContent dc => FormatDataContent(dc),
+                UriContent uri => ZiarnoTexts.Polish
+                    ? "[plik " + uri.MediaType + " pod adresem " + uri.Uri + ", treść niedołączona]"
+                    : "[" + uri.MediaType + " file at " + uri.Uri + ", content not attached]",
+                HostedFileContent file => ZiarnoTexts.Polish
+                    ? "[plik " + file.FileId + ", treść niedołączona]"
+                    : "[file " + file.FileId + ", content not attached]",
+                ErrorContent error => error.Message ?? "",
                 _ => item.ToString() ?? "",
             };
             if (piece.Length == 0)

@@ -11,6 +11,7 @@
     <ProjectReference Include="..\Ziarno\Ziarno.csproj" />
     <Compile Include="..\Ziarno\BilledUsage.cs" Link="BilledUsage.cs" />
     <Compile Include="..\Ziarno\Providers\RawRequest.cs" Link="Providers\RawRequest.cs" />
+    <Compile Include="..\Ziarno.OpenAI\ToolResultTurns.cs" Link="Providers\ToolResultTurns.cs" />
   </ItemGroup>
 
   <ItemGroup>

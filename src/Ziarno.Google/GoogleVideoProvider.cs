@@ -194,7 +194,7 @@ internal sealed class GoogleVideoProvider(
             ["resolution"] = request.Resolution,
             ["durationSeconds"] = request.DurationSeconds,
         };
-        if (request.Audio is { } audio)
+        if (request.Audio is { } audio && !isGeminiApi)   // the Gemini API refuses this field; its clips always have sound
         {
             parameters["generateAudio"] = audio;
         }
@@ -337,7 +337,8 @@ internal sealed class GoogleVideoProvider(
         return details;
     }
 
-    internal static ProviderVideoState ParseVeoState(JsonNode root, string provider, string modelId, string? fallbackId = null)
+    internal static ProviderVideoState ParseVeoState(
+        JsonNode root, string provider, string modelId, string? fallbackId = null, IReadOnlyList<ProviderVideoClip>? downloaded = null)
     {
         var name = (string?)root["name"] ?? fallbackId
             ?? throw new LlmException(LlmErrorKind.ServerError, $"{provider} ({modelId}): Veo operation response without the name field.", provider, modelId);
@@ -356,9 +357,9 @@ internal sealed class GoogleVideoProvider(
                 Error: GoogleErrors.FromOperationStatus(errObj, provider, modelId));
         }
 
-        var response = root["response"];
+        var response = root["response"]?["generateVideoResponse"] ?? root["response"];   // the Gemini API wraps the same fields
         var filtered = (int?)response?["raiMediaFilteredCount"] ?? 0;
-        var clips = new List<ProviderVideoClip>();
+        List<ProviderVideoClip> clips = [.. downloaded ?? []];
         foreach (var item in response?["videos"]?.AsArray() ?? [])
         {
             if ((string?)item?["bytesBase64Encoded"] is { Length: > 0 } base64)
@@ -419,6 +420,12 @@ internal sealed class GoogleVideoProvider(
 
     private async Task<ProviderVideoState> StartVeoAsync(ProviderVideoStartRequest request, CancellationToken cancellationToken)
     {
+        if (settings.IsGeminiApi && request.Audio == false)
+        {
+            throw new LlmException(LlmErrorKind.InvalidRequest,
+                $"{providerName} ({request.ModelId}): the Gemini API makes Veo clips only with sound — use Vertex, or do not set Audio to false.", providerName, request.ModelId);
+        }
+
         var uri = new Uri($"{VeoModelBaseUri(request.ModelId)}:predictLongRunning");
         var node = await SendJsonAsync(HttpMethod.Post, uri, BuildVeoStartBody(request, settings.IsGeminiApi), request.ModelId, cancellationToken, start: true)
             .ConfigureAwait(false);
@@ -429,15 +436,67 @@ internal sealed class GoogleVideoProvider(
     {
         if (settings.IsGeminiApi && !providerOperationId.StartsWith("projects/", StringComparison.Ordinal))
         {
-            var getUri = new Uri(settings.ApiBase!, providerOperationId.TrimStart('/'));
+            var getUri = OwnAddress(providerOperationId.TrimStart('/'), modelId);
             var getNode = await SendJsonAsync(HttpMethod.Get, getUri, jsonBody: null, modelId, cancellationToken).ConfigureAwait(false);
-            return ParseVeoState(getNode, providerName, modelId, providerOperationId);
+            var clips = await DownloadClipsAsync(getNode, modelId, cancellationToken).ConfigureAwait(false);
+            return ParseVeoState(getNode, providerName, modelId, providerOperationId, clips);
         }
 
         var fetchUri = new Uri($"{VeoModelBaseUri(modelId)}:fetchPredictOperation");
         var fetchBody = new JsonObject { ["operationName"] = providerOperationId }.ToJsonString();
         var node = await SendJsonAsync(HttpMethod.Post, fetchUri, fetchBody, modelId, cancellationToken).ConfigureAwait(false);
         return ParseVeoState(node, providerName, modelId, providerOperationId);
+    }
+
+    /// <summary>The Gemini API gives the address of each clip instead of its bytes; reading it takes the same key.</summary>
+    private async Task<List<ProviderVideoClip>> DownloadClipsAsync(JsonNode operation, string modelId, CancellationToken cancellationToken)
+    {
+        var clips = new List<ProviderVideoClip>();
+        foreach (var sample in operation["response"]?["generateVideoResponse"]?["generatedSamples"] as JsonArray ?? [])
+        {
+            if ((string?)sample?["video"]?["uri"] is not { Length: > 0 } address)
+            {
+                continue;
+            }
+
+            var http = httpClientFactory.CreateClient(ProviderContext.HttpClientNameFor(providerName));
+            http.Timeout = Timeout.InfiniteTimeSpan;
+            using var request = new HttpRequestMessage(HttpMethod.Get, OwnAddress(address, modelId));
+            request.Headers.Add("x-goog-api-key", settings.ApiKey);
+            var first = await ProviderHttp.SendAsync(http, request, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
+            if ((int)first.StatusCode is 301 or 302 or 303 or 307 or 308 && first.Headers.Location is { } location
+                && new Uri(request.RequestUri!, location) is { Scheme: "https" } storage)
+            {
+                // Google may hand the file over to its storage. The address there already contains the permission, so the key stays here.
+                first.Dispose();
+                using var redirected = new HttpRequestMessage(HttpMethod.Get, storage);
+                first = await ProviderHttp.SendAsync(http, redirected, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
+            }
+
+            using var response = first;
+            if (!response.IsSuccessStatusCode)
+            {
+                var error = await ProviderHttp.ReadStringAsync(response, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
+                throw GoogleErrors.FromHttp((int)response.StatusCode, response.Headers, error, providerName, modelId);
+            }
+
+            clips.Add(new ProviderVideoClip(
+                await ReadLimitedAsync(response, modelId, cancellationToken).ConfigureAwait(false), response.Content.Headers.ContentType?.MediaType ?? "video/mp4"));
+        }
+
+        return clips;
+    }
+
+    /// <summary>The key goes only to the provider: neither an operation identifier from a forged handle nor a clip address may send it to another server.</summary>
+    private Uri OwnAddress(string address, string modelId)
+    {
+        if (Uri.TryCreate(settings.ApiBase!, address, out var uri)
+            && (settings.ApiBase!.IsBaseOf(uri) || (uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.Host == "generativelanguage.googleapis.com")))
+        {
+            return uri;
+        }
+
+        throw new LlmException(LlmErrorKind.InvalidRequest, $"{providerName} ({modelId}): the address of the video is outside the configured provider.", providerName, modelId);
     }
 
     private Uri OmniInteractionsUri()
@@ -522,7 +581,7 @@ internal sealed class GoogleVideoProvider(
 
             if (!response.IsSuccessStatusCode)
             {
-                var error = GoogleErrors.FromHttp(status, response.Headers, Encoding.UTF8.GetString(payload), providerName, modelId);
+                var error = GoogleErrors.FromHttp(status, response.Headers, ZiarnoJson.ReplaceUnpairedSurrogates(Encoding.UTF8.GetString(payload)), providerName, modelId);
                 throw uncertainStatus ? new VideoStartUncertainException(error) : error;
             }
 

@@ -283,6 +283,12 @@ public static class StructuredGeneration
             throw new ArgumentOutOfRangeException(nameof(options), options.MaxOutputTokensAfterTruncation, "MaxOutputTokensAfterTruncation must be positive.");
         }
 
+        // Before a paid call: a misspelled task of the critic or of the repair would otherwise show up only after the first paid answer.
+        foreach (var task in new[] { options.Task, options.RepairTask, options.CriticTask }.Where(t => !string.IsNullOrWhiteSpace(t)))
+        {
+            _ = ai.Route(task!);
+        }
+
         // Before a paid call: without type metadata there is neither a schema nor a way to read the response.
         StructuredOutputs.EnsureTypeInfo<T>(serializerOptions, nameof(GenerateAsync));
         serializerOptions = Providers.ModelJson.InAnyOrder(serializerOptions);
@@ -312,6 +318,7 @@ public static class StructuredGeneration
             var generatorCost = 0m;
             string? generatorError = null;
             var malformedOutput = false;
+            string? responseText = null;
             ExtractionFailure? failure = null;
             int? usedOutputLimit = null;
 
@@ -337,6 +344,7 @@ public static class StructuredGeneration
                     break;
                 }
 
+                using var usage = UsageScope.Begin();
                 try
                 {
                     var response = unions is not null
@@ -351,8 +359,10 @@ public static class StructuredGeneration
                     generatorModel = response.GetModelAlias();
                     generatorCost = costs.Record(currentTask, GeneratorRole, response);
 
-                    var parsed = response.TryGetResult(out candidate) && candidate is not null;
-                    if (!parsed || StructuredOutputs.MissingRequired<T>(response, serializerOptions, unions) is not null)
+                    responseText = response.Text;
+                    var parsed = StructuredOutputs.TryRead(response, serializerOptions, unions, out candidate) && candidate is not null;
+                    var mismatch = parsed ? StructuredOutputs.Mismatch<T>(response, serializerOptions, unions) : null;
+                    if (!parsed || mismatch is not null)
                     {
                         candidate = null;
                         if (!parsed && StructuredOutputs.IsTruncated(response))
@@ -366,14 +376,15 @@ public static class StructuredGeneration
                             failure = ExtractionFailure.InvalidJson;
                             malformedOutput = true;
                             generatorError = (ZiarnoTexts.Polish
-                                ? "Model nie zwrócił poprawnego obiektu JSON zgodnego ze schematem."
-                                : "The model did not return a valid JSON object matching the schema.");
+                                ? "Model nie zwrócił poprawnego obiektu JSON zgodnego ze schematem"
+                                : "The model did not return a valid JSON object matching the schema") + (mismatch is null ? "." : $": {mismatch}.");
                         }
                     }
                 }
                 catch (LlmException ex) when (!MustPropagate(ex, cancellationToken))
                 {
                     candidate = null;
+                    generatorCost = costs.RecordFailed(usage);
                     generatorError = $"{ex.Kind}: {ex.Message}";
                     failure = ex.Kind == LlmErrorKind.OutputTruncated ? ExtractionFailure.OutputTruncated : ExtractionFailure.ModelError;
                     if (failure == ExtractionFailure.OutputTruncated)
@@ -448,7 +459,7 @@ public static class StructuredGeneration
             var critic = new CriticOutcome(notRunStatus, [], null, 0m, null, CostLimited: false);
             if (criticConfigured && (!validatorsDemandRepair || options.RunCriticWhenCodeFails))
             {
-                var candidateJsonForCritic = JsonSerializer.Serialize(candidate, typeInfo);
+                var candidateJsonForCritic = CandidateJson(candidate, typeInfo, responseText);
                 critic = await RunCriticAsync(
                     ai,
                     options.CriticTask!,
@@ -507,7 +518,7 @@ public static class StructuredGeneration
                 break;
             }
 
-            var serializedCandidate = JsonSerializer.Serialize(candidate, typeInfo);
+            var serializedCandidate = CandidateJson(candidate, typeInfo, responseText);
             conversation.Add(new ChatMessage(ChatRole.Assistant, serializedCandidate));
             conversation.Add(new ChatMessage(ChatRole.User, BuildRepairPrompt(roundIndex + 1, repairIssues)));
         }
@@ -651,6 +662,7 @@ public static class StructuredGeneration
             }
 
             ChatResponse<CriticVerdict> response;
+            using var usage = UsageScope.Begin();
             try
             {
                 // The verdict uses structured output with the CriticVerdict schema: OpenAI and Anthropic receive it in strict mode
@@ -665,6 +677,7 @@ public static class StructuredGeneration
             catch (LlmException ex) when (!MustPropagate(ex, ct))
             {
                 // The Ziarno pipeline has already retried and switched to a fallback model; another attempt here would not help.
+                cost += costs.RecordFailed(usage);
                 error = $"{ex.Kind}: {ex.Message}";
                 return Unavailable((ZiarnoTexts.Polish
                     ? $"Nie udało się wywołać krytyka ({error})."
@@ -676,7 +689,7 @@ public static class StructuredGeneration
 
             // JSON without the decision or with an empty issue is not a verdict: approving or rejecting on it would be a guess.
             // An approval without the list of issues is not one either, but a rejection without it is clear, and the reason is in the summary.
-            if (response.TryGetResult(out var verdict))
+            if (StructuredOutputs.TryRead(response, GenerationJson.Options, null, out var verdict))
             {
                 if (verdict is { Approved: false, Issues: null })
                 {
@@ -714,6 +727,22 @@ public static class StructuredGeneration
             cost,
             error,
             CostLimited: false);
+    }
+
+    /// <summary>
+    /// The candidate for the critic and the repair round. An object with an empty <see cref="JsonElement"/> or a broken character cannot be
+    /// written back to JSON; then they get the text of the model.
+    /// </summary>
+    private static string CandidateJson<T>(T candidate, System.Text.Json.Serialization.Metadata.JsonTypeInfo typeInfo, string? responseText)
+    {
+        try
+        {
+            return JsonSerializer.Serialize(candidate, typeInfo);
+        }
+        catch (Exception ex) when (responseText is not null && ex is InvalidOperationException or ArgumentException)
+        {
+            return responseText!;
+        }
     }
 
     private static string CriticField => ZiarnoTexts.Polish ? "krytyk" : "critic";
@@ -826,7 +855,7 @@ internal sealed class GenerationCostGate(IZiarno ai, decimal? maxCost)
     private readonly Dictionary<string, decimal> _lastOutputCost = new(StringComparer.Ordinal);
     private decimal? _lastAnyOutputCost;
 
-    /// <summary>Cost of calls that ended with a response (calls that ended with an exception have no known cost).</summary>
+    /// <summary>Cost of the calls so far, also of those that ended with an error after the provider had reported usage.</summary>
     public decimal Spent { get; private set; }
 
     /// <summary>Estimate of the most recently checked call (for diagnostics and tests).</summary>
@@ -847,6 +876,14 @@ internal sealed class GenerationCostGate(IZiarno ai, decimal? maxCost)
         return Spent + estimate <= limit && (Spent < limit || (Spent == 0m && estimate == 0m));
     }
 
+    /// <summary>Adds the cost that the usage records of a call that ended with an error have.</summary>
+    public decimal RecordFailed(UsageScope usage)
+    {
+        var cost = usage.Records.Sum(r => r.Cost ?? 0m);
+        Spent += cost;
+        return cost;
+    }
+
     /// <summary>Adds the cost of a response and remembers its output cost for the estimate of the next call in this role.</summary>
     public decimal Record(string task, string role, ChatResponse response)
     {
@@ -861,7 +898,7 @@ internal sealed class GenerationCostGate(IZiarno ai, decimal? maxCost)
         if (response.Usage is { InputTokenCount: { } input } usage && Pricing(task, response.GetModelAlias()) is { } pricing)
         {
             var cached = Math.Min(usage.CachedInputTokenCount ?? 0, input);
-            inputCost = pricing.Calculate(input - cached, cached, 0);
+            inputCost = pricing.Calculate(input, cached, 0, ModelPricing.CacheWriteTokens(usage), ModelPricing.CacheWrite1hTokens(usage));
         }
 
         var outputCost = Math.Max(0m, cost - inputCost);

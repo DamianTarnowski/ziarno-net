@@ -5,6 +5,7 @@ namespace Ziarno.Providers;
 /// Microsoft.Extensions.AI has no moderation abstraction, so this is Ziarno's own contract. Several texts go in one request, and results come
 /// in the order of the texts. HTTP errors are a <see cref="LlmException"/>.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public interface IModerationProvider
 {
     Task<ModerationModelResponse> ModerateAsync(string modelId, IReadOnlyList<string> inputs, CancellationToken cancellationToken);

@@ -59,6 +59,7 @@ public static class ZiarnoTelemetry
     /// closed cardinality according to the OpenTelemetry GenAI conventions. Unknown values map to <c>other</c>
     /// (empty ones to <c>unknown</c>); raw input strings and secrets are never echoed.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static string GenAiSystemName(string? providerOrType)
     {
         if (string.IsNullOrWhiteSpace(providerOrType))
@@ -138,6 +139,7 @@ public static class ZiarnoTelemetry
     }
 
     /// <summary>Normalizes a Ziarno operation name to a stable <c>gen_ai.operation.name</c> tag of bounded cardinality.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static string NormalizeOperationName(string? operation)
     {
         if (string.IsNullOrWhiteSpace(operation))
@@ -173,6 +175,7 @@ public static class ZiarnoTelemetry
     /// (<c>gen_ai.operation.name</c>, <c>gen_ai.system</c>, <c>gen_ai.provider.name</c>, <c>gen_ai.request.model</c>).
     /// Null when nobody is listening (at no cost).
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static Activity? StartCall(string operation, string provider, string model)
     {
         if (!Source.HasListeners())
@@ -198,6 +201,7 @@ public static class ZiarnoTelemetry
     /// <c>gen_ai.tool.name</c>, <c>ziarno.tool.writes</c>). It never records the tool's arguments or results;
     /// zero allocations when no listener is attached to the source <see cref="SourceName"/>.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static Activity? StartToolCall(string toolName, bool writes)
     {
         if (!Source.HasListeners())
@@ -218,6 +222,7 @@ public static class ZiarnoTelemetry
     }
 
     /// <summary>Adds the standard GenAI usage and completion attributes (<c>gen_ai.usage.*</c>, <c>gen_ai.response.*</c>) to the trace.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static void RecordUsage(
         this Activity? activity,
         long inputTokens,
@@ -256,6 +261,7 @@ public static class ZiarnoTelemetry
     /// <see cref="TokenUsageMetricName"/>) from a usage record. Zero allocations when no listener is attached
     /// to the meter <see cref="MeterName"/>; the tags never contain <c>Tenant</c>, <c>User</c> or error texts.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static void RecordUsageMetrics(LlmUsageRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
@@ -354,6 +360,7 @@ public static class ZiarnoTelemetry
     }
 
     /// <summary>Call error: the kind in <c>error.type</c> and the trace status.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static void RecordError(this Activity? activity, LlmException error)
     {
         if (activity is null)

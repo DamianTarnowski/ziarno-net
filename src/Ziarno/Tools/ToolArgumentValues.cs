@@ -228,7 +228,8 @@ internal static class ToolArgumentValues
             && !(type.Type.IsDefined(typeof(FlagsAttribute), inherit: false) && Convert.ToDecimal(member, CultureInfo.InvariantCulture) == 0);
     }
 
-    private static bool IsNumber(string text) => text.AsSpan().TrimStart() is ['-' or '+' or (>= '0' and <= '9'), ..];
+    // The sign of a number depends on the culture (U+2212, an invisible mark), a name always starts with a letter or an underscore.
+    private static bool IsNumber(string text) => text.AsSpan().TrimStart() is [var first, ..] && !char.IsLetter(first) && first != '_';
 
     [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Trimming keeps the fields of an enum that is in use.")]
     private static bool HasJsonName(Type type, string text) => type.GetFields(BindingFlags.Public | BindingFlags.Static)

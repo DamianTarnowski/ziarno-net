@@ -483,7 +483,7 @@ internal static class OllamaRequest
 
         // Ollama wants the function name in a tool result, but FunctionResultContent carries only CallId, so a map is built from the calls.
         var callNames = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var message in messages)
+        foreach (var message in ToolResultTurns.Separate(messages))
         {
             var results = message.Contents.OfType<FunctionResultContent>().ToList();
             foreach (var result in results)

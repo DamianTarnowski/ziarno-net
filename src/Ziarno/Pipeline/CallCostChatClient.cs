@@ -21,6 +21,7 @@ internal sealed class CallCostChatClient(IChatClient innerClient) : DelegatingCh
         try
         {
             ChatResponse response;
+            using (LlmBudget.ForOrClear(Payer(options)))
             using (var scope = UsageScope.BeginCall())
             {
                 response = await base.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
@@ -50,10 +51,26 @@ internal sealed class CallCostChatClient(IChatClient innerClient) : DelegatingCh
         }
     }
 
-    public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+    /// <summary>
+    /// The payer is read here as well as at the start of reading: an endpoint that returns the stream has already closed its
+    /// <c>using LlmBudget.For(…)</c> when ASP.NET Core begins to read it.
+    /// </summary>
+    public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+        StreamAsync(messages, options, Payer(options), cancellationToken);
+
+    /// <summary>
+    /// The payer from <c>ChatOptions.WithBudget</c> also pays for the AI calls that tools make in this turn. An active AI switch scope is bound to
+    /// the payer of the flow and would stop applying under another one, so it keeps that payer.
+    /// </summary>
+    private static BudgetSubject? Payer(ChatOptions? options) =>
+        Activities.AiSwitchScope.Current is null ? LlmBudget.Resolve(options) : LlmBudget.Subject;
+
+    private async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(
         IEnumerable<ChatMessage> messages,
-        ChatOptions? options = null,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        ChatOptions? options,
+        BudgetSubject? payerAtCall,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var observer = DraftTurnObserver.Find(options?.Tools);
         observer?.Begin();
@@ -63,7 +80,7 @@ internal sealed class CallCostChatClient(IChatClient innerClient) : DelegatingCh
             // An async iterator returns to the caller's context after each yield, so an AsyncLocal set here disappears before the next step.
             // The scope is restored before every MoveNextAsync; otherwise tool rounds after the first chunk would be missing from the total cost.
             // The payer is restored too: one stream has one payer, whatever the consumer sets while reading it.
-            var payer = LlmBudget.Subject;
+            var payer = Payer(options) ?? payerAtCall;
             using (var scope = UsageScope.BeginCall())
             {
                 var updates = base.GetStreamingResponseAsync(messages, options, cancellationToken).GetAsyncEnumerator(cancellationToken);

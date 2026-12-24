@@ -44,6 +44,9 @@ public sealed class ZiarnoImageGenerationOptions : ImageGenerationOptions
     /// <summary>Instructions placed after the task instructions and before the description.</summary>
     public string? Instructions { get; set; }
 
+    /// <summary>The same as <see cref="Copy"/>, so that <c>ConfigureOptions</c> of Microsoft.Extensions.AI keeps the fields of this class.</summary>
+    public override ImageGenerationOptions Clone() => Copy();
+
     /// <summary>Copies the options (without sharing dictionaries).</summary>
     public ZiarnoImageGenerationOptions Copy() => new()
     {

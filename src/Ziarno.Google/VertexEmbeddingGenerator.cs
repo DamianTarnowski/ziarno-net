@@ -107,6 +107,7 @@ internal sealed class VertexEmbeddingGenerator(
             }
             else if (UsesPredict(model))
             {
+                var single = model.Equals("gemini-embedding-001", StringComparison.OrdinalIgnoreCase);   // this model takes one text per request
                 IReadOnlyList<string[]> batches;
                 try
                 {
@@ -114,7 +115,7 @@ internal sealed class VertexEmbeddingGenerator(
                         inputList,
                         new EmbeddingBatchOptions
                         {
-                            MaxItemsPerBatch = Math.Max(1, Math.Min(route.BatchSize, 250)),
+                            MaxItemsPerBatch = single ? 1 : Math.Max(1, Math.Min(route.BatchSize, 250)),
                             MaxTokensPerBatch = route.MaxTokensPerBatch,
                             MaxTokensPerItem = route.MaxTokensPerItem,
                             ProviderType = route.ProviderType,
@@ -125,14 +126,21 @@ internal sealed class VertexEmbeddingGenerator(
                     throw new LlmException(LlmErrorKind.ContextTooLong, ex.Message, settings.ProviderName, model, innerException: ex);
                 }
 
-                var offset = 0;
-                foreach (var batch in batches)
+                var offsets = new int[batches.Count];
+                for (var i = 1; i < offsets.Length; i++)
                 {
-                    var (batchVectors, counted) = await PredictAsync(http, model, batch, task, dimensions, Count, cancellationToken).ConfigureAwait(false);
-                    batchVectors.CopyTo(vectors, offset);
-                    offset += batch.Length;
-                    Accepted(counted);
+                    offsets[i] = offsets[i - 1] + batches[i - 1].Length;
                 }
+
+                await Parallel.ForEachAsync(
+                    Enumerable.Range(0, batches.Count),
+                    new ParallelOptions { MaxDegreeOfParallelism = single ? Parallelism : 1, CancellationToken = cancellationToken },
+                    async (i, ct) =>
+                    {
+                        var (batchVectors, counted) = await PredictAsync(http, model, batches[i], task, dimensions, Count, ct).ConfigureAwait(false);
+                        batchVectors.CopyTo(vectors, offsets[i]);
+                        Accepted(counted);
+                    }).ConfigureAwait(false);
             }
             else
             {

@@ -170,7 +170,7 @@ public sealed class ChatCompletionsRequestTests
     public void Tools_tool_choice_and_the_last_round_without_tools()
     {
         var declaration = AIFunctionFactory.CreateDeclaration("kurs", "Kurs waluty.",
-            JsonDocument.Parse("""{"type":"object","properties":{"waluta":{"type":"string"},"data":{"type":"string"}},"required":["waluta"]}""").RootElement);
+            JsonDocument.Parse("""{"type":"object","properties":{"waluta":{"type":"string"},"data":{"type":["string","null"]}},"required":["waluta"]}""").RootElement);
         var required = Build([new ChatMessage(ChatRole.User, "x")],
             new ChatOptions { ModelId = "m", Tools = [declaration], ToolMode = ChatToolMode.RequireSpecific("kurs"), AllowMultipleToolCalls = false });
         var tool = required["tools"]![0]!;

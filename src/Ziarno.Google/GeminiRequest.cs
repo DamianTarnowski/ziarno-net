@@ -48,7 +48,7 @@ internal static class GeminiRequest
 
         var contents = new JsonArray();
         var callNames = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var message in messages)
+        foreach (var message in ToolResultTurns.Separate(messages))
         {
             if (message.Role == ChatRole.System || message.Role.Value == "developer")
             {
@@ -307,7 +307,7 @@ internal static class GeminiRequest
 
         var files = new JsonArray();
         JsonNode? output;
-        switch (result.Result)
+        switch (ZiarnoJson.RestoreToolResult(result.Result))
         {
             case DataContent data:
                 files.AddNode(InlineData(data));
@@ -325,16 +325,14 @@ internal static class GeminiRequest
                     {
                         texts.Append(text.Text);
                     }
-                    else if (item is UriContent link)
+                    else if (item is not null)
                     {
-                        // A file given by address is not attached here, so the model gets the address instead of a false "Files attached.".
-                        texts.Append(texts.Length > 0 ? "\n" : "").Append(ZiarnoTexts.Language == ZiarnoLanguage.Polish
-                            ? "[plik " + link.MediaType + " pod adresem " + link.Uri + ", treść niedołączona]"
-                            : "[" + link.MediaType + " file at " + link.Uri + ", content not attached]");
+                        // A file given by address or identifier is not attached here, so the model gets that instead of a false "Files attached.".
+                        texts.Append(texts.Length > 0 ? "\n" : "").Append(ZiarnoJson.ToolResultToString(new[] { item }));
                     }
                 }
 
-                output = JsonValue.Create(texts.Length > 0 ? texts.ToString() : (ZiarnoTexts.Language == ZiarnoLanguage.Polish
+                output = JsonValue.Create(texts.Length > 0 || files.Count == 0 ? texts.ToString() : (ZiarnoTexts.Language == ZiarnoLanguage.Polish
                     ? "Załączono pliki."
                     : "Files attached."));
                 break;

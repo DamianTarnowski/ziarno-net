@@ -325,7 +325,7 @@ public sealed class StrictSchemaRecursionTests
     [InlineData("""{"type":["string","null"],"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]}""", true)]
     [InlineData("""{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false,"anyOf":[{"type":"object","properties":{},"required":[],"additionalProperties":false}]}""", false)]
     [InlineData("""{"type":["object","null"],"properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false,"anyOf":[{"type":"object","properties":{},"required":[],"additionalProperties":false},{"$ref":"#/$defs/node"}]}""", false)]
-    [InlineData("""{"type":["object","null"],"properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false,"anyOf":[{"type":"object","properties":{},"required":[],"additionalProperties":false},{"type":"null"}]}""", true)]
+    [InlineData("""{"type":["object","null"],"properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false,"anyOf":[{"type":"object","properties":{},"required":[],"additionalProperties":false},{"type":"null"}]}""", false)]   // no object fits
     [InlineData("""{"type":["array","string"],"minItems":1,"items":{"$ref":"#/$defs/node"},"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}]}""", false)]
     [InlineData("""{"type":"array","items":{"$ref":"#/$defs/node"}}""", true)]
     [InlineData("""{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]}""", true)]

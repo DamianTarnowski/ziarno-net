@@ -1210,8 +1210,10 @@ namespace Ziarno.Agents
 
                 var touched = journalOutcome.TouchedUntrusted || state.HasUntrustedData(null);
                 var mergedGuard = ExtractGuardState(run.GuardState, state);
-                await _toolJournal.CompleteAsync(
-                    run.Tenant, activeCall.ExecutionId, journalFence, JournalPayload(journalOutcome, touched, mergedGuard), CancellationToken.None).ConfigureAwait(false);
+
+                // An error of the journal does not take away the result that is in memory: the checkpoint saves it, and it waits longer for the database.
+                await FinishJournalAsync(run, call, () => _toolJournal.CompleteAsync(
+                    run.Tenant, activeCall.ExecutionId, journalFence, JournalPayload(journalOutcome, touched, mergedGuard), CancellationToken.None)).ConfigureAwait(false);
 
                 return new GuardedToolExecution(
                     run,
@@ -1510,7 +1512,7 @@ namespace Ziarno.Agents
                     TotalOutputTokens = newOutTokens,
                     StepsCompleted = newSteps,
                 };
-                var completed = await AppendCheckpointAsync(run, completedCheckpoint, callerCt).ConfigureAwait(false);
+                var completed = await SaveAnswerAsync(run, completedCheckpoint, callerCt).ConfigureAwait(false);
                 return completed is null ? StepResult.Lost() : StepResult.Ok(completed);
             }
 
@@ -1542,7 +1544,7 @@ namespace Ziarno.Agents
                 StepsCompleted = newSteps,
                 ExtendLeaseUntilUtc = _time.GetUtcNow().ToUniversalTime() + limits.LeaseDuration,
             };
-            var nextRun = await AppendCheckpointAsync(run, modelCheckpoint, callerCt).ConfigureAwait(false);
+            var nextRun = await SaveAnswerAsync(run, modelCheckpoint, callerCt).ConfigureAwait(false);
             return nextRun is null ? StepResult.Lost() : StepResult.Ok(nextRun);
         }
 
@@ -1794,6 +1796,8 @@ namespace Ziarno.Agents
         {
             var isTrusted = IsTrusted(call.ToolName);
             var invoked = startedEarlier;
+            // Such a call only reads the journal of the tool, so an error says nothing about the write, which may be done.
+            var readsJournal = startedEarlier && tool.GetService(typeof(JournaledAIFunction)) is not null;
             try
             {
                 stepCt.ThrowIfCancellationRequested();
@@ -1828,6 +1832,11 @@ namespace Ziarno.Agents
             catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
             {
                 if (!invoked) await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);   // cancelled while the start mark was being saved
+                throw;
+            }
+            catch (Exception ex) when (readsJournal && ex is not OutOfMemoryException and not ToolExecutionException { Kind: not ToolExecutionErrorKind.InProgress })
+            {
+                // The journal is not available, or the lease of the earlier process has not expired yet. The start mark stays: a later resume asks again.
                 throw;
             }
             catch (ToolExecutionException tex)
@@ -2257,6 +2266,40 @@ namespace Ziarno.Agents
             return await SaveCheckpointAsync(run, checkpoint, saveCts.Token).WaitAsync(saveCts.Token).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// The checkpoint of an answer that has been paid for. After an error of the store it is saved once more, because the next resume would pay for the
+        /// model again without knowing about this cost. The version of the run protects against saving it twice.
+        /// </summary>
+        private async Task<AgentRunRecord?> SaveAnswerAsync(AgentRunRecord run, AgentRunCheckpoint checkpoint, CancellationToken callerCt)
+        {
+            try
+            {
+                return await AppendCheckpointAsync(run, checkpoint, callerCt).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException && !callerCt.IsCancellationRequested)
+            {
+                try
+                {
+                    if (await AppendCheckpointAsync(run, checkpoint, callerCt).ConfigureAwait(false) is { } saved)
+                    {
+                        return saved;
+                    }
+
+                    // The first attempt may have been saved although its answer was lost.
+                    return await _store.GetAsync(run.Tenant, run.RunId, callerCt).ConfigureAwait(false) is { } latest
+                        && latest.Version == run.Version + 1 && latest.LeaseFence == checkpoint.LeaseFence && latest.StepsCompleted == checkpoint.StepsCompleted
+                            ? latest
+                            : null;
+                }
+                catch (Exception again) when (again is not OutOfMemoryException)
+                {
+                    LogTurnCostNotSaved(_logger, run.RunId, run.Tenant, LoggedException.From(again));
+                }
+
+                throw;
+            }
+        }
+
         private async Task<AgentRunRecord?> SaveCheckpointAsync(AgentRunRecord run, AgentRunCheckpoint checkpoint, CancellationToken cancellationToken)
         {
             var updated = await _store.AppendCheckpointAsync(run.Tenant, run.RunId, checkpoint, cancellationToken).ConfigureAwait(false);
@@ -2570,7 +2613,7 @@ namespace Ziarno.Agents
         [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to renew the lease of run {RunId} ({Tenant})")]
         private static partial void LogLeaseRenewFailed(ILogger logger, string runId, string tenant, LoggedException exception);
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to save the cost of an interrupted model call of run {RunId} ({Tenant})")]
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to save the cost of a model call of run {RunId} ({Tenant})")]
         private static partial void LogTurnCostNotSaved(ILogger logger, string runId, string tenant, LoggedException exception);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "The arguments of {ToolName} in run {RunId} ({Tenant}) could not be checked; not executed, the model gets an argument error")]

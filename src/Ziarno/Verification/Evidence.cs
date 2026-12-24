@@ -35,17 +35,20 @@ public sealed record EvidenceValue(string Field, decimal? Number = null, DateOnl
 /// <summary>Where an extracted value stands in the document.</summary>
 public enum EvidenceLocation
 {
+    /// <summary>Not checked, for example a stored check without this field. Never returned by a check.</summary>
+    Unknown = 0,
+
     /// <summary>In the document fragment matched to the quote (not in the quote text given by the model).</summary>
-    InQuote,
+    InQuote = 1,
 
     /// <summary>On the page (or pages) of the quote, but outside the matched fragment.</summary>
-    OnQuotePage,
+    OnQuotePage = 2,
 
     /// <summary>Elsewhere in the document (or the quote was not found but the value is in the document).</summary>
-    InSource,
+    InSource = 3,
 
     /// <summary>Nowhere in the document.</summary>
-    Missing,
+    Missing = 4,
 }
 
 /// <summary>How far from the quote an extracted value may stand and still count as confirmed (<see cref="Extraction.ExtractionChecks.Evidence"/>).</summary>
@@ -205,6 +208,6 @@ public sealed record EvidenceCheck(QuoteCheck Quote, IReadOnlyList<EvidenceValue
     {
         EvidenceScope.Quote => location == EvidenceLocation.InQuote,
         EvidenceScope.QuotePage => location is EvidenceLocation.InQuote or EvidenceLocation.OnQuotePage,
-        _ => location != EvidenceLocation.Missing,
+        _ => location is not (EvidenceLocation.Missing or EvidenceLocation.Unknown),
     };
 }

@@ -136,7 +136,7 @@ public static partial class AnswerVerifier
     {
         ArgumentNullException.ThrowIfNull(answer);
         ArgumentNullException.ThrowIfNull(sources);
-        return VerifyCore(answer, [.. sources.Select(s => SourceText.Create(s ?? ""))], options ?? new AnswerVerifierOptions());
+        return VerifyCore(answer, [.. sources.Select(s => SourceText.Create(WithDecodedStrings(s ?? "")))], options ?? new AnswerVerifierOptions());
     }
 
     /// <summary>
@@ -518,6 +518,11 @@ public static partial class AnswerVerifier
                     continue;
                 }
 
+                if (options.IgnoreSmallIntegers && IsOrdinalOfListItem(masked, number))
+                {
+                    continue;
+                }
+
                 var scope = Scope(number.Start, number.Start + number.Text.Length);
                 var fragments = Fragments(number.Start, number.Start + number.Text.Length);
                 var year = IsYearLike(masked, number);
@@ -539,14 +544,18 @@ public static partial class AnswerVerifier
                     }
                 }
 
-                // Rounding only for approximate notation: a multiplier („1,2 mln”), a decimal part, or a word such as „ok.”, „około”.
+                // Rounding only for approximate notation: a multiplier („1,2 mln”), a decimal part, or a word such as „ok.”, „około”, "about".
                 // A bare „1000 zł” is an exact amount, not an approximation of 1230.
                 int? rounded = null;
-                if (exact is null && options.AllowRounding && number.Significant < 4 && (number.Approximate || ApproximationBefore(answer, number.Start)))
+                var approximately = exact is null && options.AllowRounding && ApproximationBefore(answer, number.Start);
+                if (approximately || (exact is null && options.AllowRounding && number.Approximate))
                 {
+                    // "about 45,000": the thousands comma is only the second reading of this notation.
+                    var thousands = approximately && number is { Multiplier: 1m, Alternative: >= 1000m } ? number.Alternative : null;
+                    var digits = thousands is { } whole ? Significant(whole.ToString("0", CultureInfo.InvariantCulture)) : 0;
                     foreach (var i in scope)
                     {
-                        if (sources[i].Find(v => v != 0 && Round(v, number.Significant) == number.Value, year: false, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments)) is { } hit)
+                        if (sources[i].Find(v => v != 0 && (Round(v, number.Significant) == number.Value || (thousands is not null && Round(v, digits) == thousands)), year: false, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments)) is { } hit)
                         {
                             rounded = i;
                             at = hit;
@@ -607,12 +616,117 @@ public static partial class AnswerVerifier
         }
     }
 
+    /// <summary>
+    /// A JSON source with the texts of its escaped strings added at the end: the model quotes „line one line two” or „O'Brien”, while the
+    /// document has <c>\n</c> and <c>\u0027</c> inside.
+    /// </summary>
+    private static string WithDecodedStrings(string source)
+    {
+        if (!source.Contains('\\') || JsonPart(source) is not { } json)
+        {
+            return source;
+        }
+
+        var decoded = new StringBuilder(source);
+        var reader = new System.Text.Json.Utf8JsonReader(Encoding.UTF8.GetBytes(source[json]));
+        while (reader.Read())
+        {
+            if (reader.TokenType is System.Text.Json.JsonTokenType.String && reader.ValueIsEscaped)
+            {
+                decoded.Append('\n').Append(reader.GetString());
+            }
+        }
+
+        return decoded.ToString();
+    }
+
+    /// <summary>The JSON object or array that a text consists of, also inside a frame such as <c>&lt;tool_data&gt;</c>; null when there is none.</summary>
+    private static Range? JsonPart(string text)
+    {
+        var start = text.AsSpan().IndexOfAny('{', '[');
+        var end = text.AsSpan().LastIndexOfAny('}', ']');
+        if (start < 0 || end <= start || (start > 0 && text.AsSpan(0, start).TrimStart() is not ['<', ..]))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var _ = System.Text.Json.JsonDocument.Parse(text.AsMemory(start, end + 1 - start));
+            return start..(end + 1);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The text for reading numbers, with the same positions: a comma that separates values of compact JSON or CSV is replaced, because
+    /// „[200,345,412]” would be one number with thousands commas, and a number right after a comma would not count at all.
+    /// </summary>
+    private static string SeparateValues(string text)
+    {
+        if (!text.Contains(','))
+        {
+            return text;
+        }
+
+        if (JsonPart(text) is { } json)
+        {
+            var copy = text.ToCharArray();
+            var quoted = false;
+            for (var i = json.Start.Value; i < json.End.Value; i++)
+            {
+                if (quoted && copy[i] == '\\')
+                {
+                    i++;
+                }
+                else if (copy[i] == '"')
+                {
+                    quoted = !quoted;
+                }
+                else if (!quoted && copy[i] == ',')
+                {
+                    copy[i] = '\n';
+                }
+            }
+
+            return new string(copy);
+        }
+
+        // At least two rows with the same number of commas, none followed by a space, and a text field directly before a comma.
+        char[]? rows = null;
+        var (previous, previousStart, previousEnd) = (0, 0, 0);
+        for (var line = 0; line < text.Length;)
+        {
+            var newLine = text.IndexOf('\n', line);
+            var end = newLine < 0 ? text.Length : newLine;
+            var row = text.AsSpan(line, end - line);
+            var commas = CsvRow().IsMatch(row) ? row.Count(',') : 0;
+            if (commas > 0 && commas == previous)
+            {
+                rows ??= text.ToCharArray();
+                rows.AsSpan(previousStart, previousEnd - previousStart).Replace(',', ';');
+                rows.AsSpan(line, end - line).Replace(',', ';');
+            }
+
+            (previous, previousStart, previousEnd) = (commas, line, end);
+            line = end + 1;
+        }
+
+        return rows is null ? text : new string(rows);
+    }
+
+    [GeneratedRegex(@"\A(?=[^\n]*[\p{L}"",],)(?:[^,\n]*,(?![ \t\u00A0])){2,}[^,\n]*\z")]
+    private static partial Regex CsvRow();
+
     /// <summary>Texts of the tool results in a conversation: the sources for checking numbers in an agent's answer (numbers only from tools).</summary>
     public static IReadOnlyList<string> ToolResults(IEnumerable<ChatMessage> messages)
     {
         ArgumentNullException.ThrowIfNull(messages);
         return [.. messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>()
-            .Select(r => r.Result switch { null => "", string s => s, var other => other.ToString() ?? "" })];
+            .Select(r => Providers.ZiarnoJson.ToolResultToString(r.Result))];   // the same text as the model gets
     }
 
     // Approximate: notation that is approximate by nature, with a multiplier (tys., mln, mld) or a decimal part.
@@ -620,7 +734,7 @@ public static partial class AnswerVerifier
     // „12,500” is 12.5 in Polish and 12500 in English notation.
     private readonly record struct NumberToken(
         decimal Value, int Significant, bool Percent, string Text, int Start, bool Approximate = false, decimal? Alternative = null,
-        int DecimalPlaces = 0, int AlternativeDecimalPlaces = 0, int CurrencyStart = -1, int CurrencySign = -1)
+        int DecimalPlaces = 0, int AlternativeDecimalPlaces = 0, int CurrencyStart = -1, int CurrencySign = -1, decimal Multiplier = 1m)
     {
         /// <summary>Position of the number in the text without the trailing dot of an abbreviation („50 tys.” → „50 tys”), because a quote may be trimmed of its dot.</summary>
         public Span Span => new(Start, Text.TrimEnd('.').Length);
@@ -629,7 +743,7 @@ public static partial class AnswerVerifier
     private readonly record struct Span(int Start, int Length);
 
     /// <summary>Date from text: full (day, month, year) or in words without a year („13 listopada”).</summary>
-    private readonly record struct DateToken(int Day, int Month, int? Year, Span Span, bool Valid = true)
+    private readonly record struct DateToken(int Day, int Month, int? Year, Span Span, bool Valid = true, bool English = false)
     {
         public int Length => Span.Length;
 
@@ -662,6 +776,7 @@ public static partial class AnswerVerifier
     /// </summary>
     private sealed class SourceText
     {
+        private readonly string _values = "";   // Text with the separators of compact JSON and CSV replaced; the same positions
         private readonly Dictionary<int, bool> _mayBeNegative = [];
         private HashSet<int>? _negatives;
         private List<Span>? _negativeTables;
@@ -683,9 +798,10 @@ public static partial class AnswerVerifier
                 return;
             }
 
-            Dates = DatesIn(text);
-            Times = TimesIn(text);
-            Tokens = Numbers(text);
+            _values = SeparateValues(text);
+            Dates = DatesIn(_values);
+            Times = TimesIn(_values);
+            Tokens = Numbers(_values, source: true);
             Years = [.. Dates.Where(d => d.Valid && d.Year is not null).Select(d => (decimal)d.Year!.Value)];
 
             // A table or summary given in a scale („w tys. zł”, „(tys. PLN)”, „dane w mln”) also yields scaled values:
@@ -915,6 +1031,11 @@ public static partial class AnswerVerifier
                 to++;
             }
 
+            while (to < Text.Length && ComposedLetters.IsAccent(Text[to]))
+            {
+                to++;   // the accent of the last letter
+            }
+
             return new Span(from, to - from);
         }
 
@@ -967,7 +1088,7 @@ public static partial class AnswerVerifier
         }
 
         /// <summary>Whether the source certainly gives the number at this place with a minus sign.</summary>
-        public bool IsNegative(Span span) => (_negatives ??= NegativeNumbers(Text, Tokens)).Contains(span.Start);
+        public bool IsNegative(Span span) => (_negatives ??= NegativeNumbers(_values, Tokens)).Contains(span.Start);
 
         /// <summary>
         /// Whether an occurrence of a number in the source may mean a negative value: a dash or an accounting bracket at the number, or a word
@@ -983,7 +1104,7 @@ public static partial class AnswerVerifier
                 var from = Math.Max(0, span.Start - 200);
                 var before = Text.AsSpan(from, span.Start - from);
                 var after = Text.AsSpan(end, Math.Min(60, Text.Length - end));
-                _mayBeNegative[span.Start] = result = HasNegativeNotation(Text, span)
+                _mayBeNegative[span.Start] = result = HasNegativeNotation(_values, span)
                     || NegativeWord().IsMatch(before) || NegativeWord().IsMatch(after) || InNegativeTable(span.Start);
             }
 
@@ -1092,8 +1213,27 @@ public static partial class AnswerVerifier
     /// <summary>A word of approximation right before a number („ok. 1200”, „około 30”, „prawie 5 tys.”, „~200”).</summary>
     private static bool ApproximationBefore(string text, int start)
     {
-        var from = Math.Max(0, start - 16);
+        var from = Math.Max(0, start - 40);
         return ApproximationWord().IsMatch(text.AsSpan(from, start - from));
+    }
+
+    /// <summary>The marker of a list item or a numbered heading: „11. Podpisz”, „### 12) Summary”.</summary>
+    private static bool IsOrdinalOfListItem(string text, NumberToken number)
+    {
+        var end = number.Start + number.Span.Length;
+        if (number.Span.Length > 3 || !number.Text.All(char.IsDigit) || end >= text.Length || text[end] is not ('.' or ')')
+            || (end + 1 < text.Length && !char.IsWhiteSpace(text[end + 1]) && text[end + 1] != '*'))
+        {
+            return false;
+        }
+
+        var line = number.Start - 1;
+        while (line >= 0 && text[line] is ' ' or '\t' or '>' or '#' or '*')
+        {
+            line--;
+        }
+
+        return line < 0 || text[line] == '\n';
     }
 
     /// <summary>
@@ -1126,10 +1266,33 @@ public static partial class AnswerVerifier
             Add(m.Groups["d"].Value, month.ToString(CultureInfo.InvariantCulture), m.Groups["y"].Success ? m.Groups["y"].Value : null, m);
         }
 
+        foreach (Match m in EnglishDate().Matches(text))
+        {
+            var month = (Array.IndexOf(EnglishMonths, m.Groups["m"].Value[..3].ToLowerInvariant()) + 1).ToString(CultureInfo.InvariantCulture);
+            var year = m.Groups["y"].Success ? m.Groups["y"].Value : null;
+            Add(m.Groups["d"].Value, month, year, m, english: true);
+            if (m.Groups["d2"] is { Success: true } last)
+            {
+                Add(last.Value, month, year, last, english: true, partOfRange: true);
+            }
+        }
+
+        // „12–21.08.2026”, „od 12 do 21 sierpnia 2026”: the first day takes the month and the year from the end of the range.
+        for (var i = found.Count - 1; i >= 0; i--)
+        {
+            var date = found[i];
+            var from = Math.Max(0, date.Start - 12);
+            if (char.IsDigit(text[date.Start]) && FirstDayOfRange().Match(text[from..date.Start]) is { Success: true } first
+                && int.Parse(first.Groups["d"].ValueSpan, CultureInfo.InvariantCulture) is >= 1 and var day && day < date.Day)
+            {
+                found.Add(date with { Day = day, Span = new Span(from + first.Groups["d"].Index, first.Groups["d"].Length) });
+            }
+        }
+
         found.Sort((a, b) => a.Start.CompareTo(b.Start));
         return found;
 
-        void Add(string d, string m, string? y, Match match)
+        void Add(string d, string m, string? y, Capture match, bool english = false, bool partOfRange = false)
         {
             // Month 1–12 and day 1–31 make it a date notation. A day that the month does not have („29 lutego 2026”) is an impossible date: it matches
             // nothing, but it does not fall apart into the ordinary numbers 29 and 2026 either.
@@ -1152,15 +1315,17 @@ public static partial class AnswerVerifier
                 year = parsed;
             }
 
-            if (found.Any(f => f.Start < match.Index + match.Length && match.Index < f.Start + f.Length))
+            if (!partOfRange && found.Any(f => f.Start < match.Index + match.Length && match.Index < f.Start + f.Length))
             {
                 return;
             }
 
             var valid = day <= DateTime.DaysInMonth(year ?? 2024, month);
-            found.Add(new DateToken(day, month, year, new Span(match.Index, match.Length), valid));
+            found.Add(new DateToken(day, month, year, new Span(match.Index, match.Length), valid, english));
         }
     }
+
+    private static readonly string[] EnglishMonths = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
     private static readonly string[] MonthGenitive =
         ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"];
@@ -1174,6 +1339,16 @@ public static partial class AnswerVerifier
             var hour = CitationReferences.ReadDecimalDigits(match.Groups["h"].ValueSpan);
             var minute = CitationReferences.ReadDecimalDigits(match.Groups["m"].ValueSpan);
             var second = CitationReferences.ReadDecimalDigits(match.Groups["s"].ValueSpan);
+            if (match.Groups["half"] is { Success: true } half)
+            {
+                if (hour is < 1 or > 12)
+                {
+                    continue;
+                }
+
+                hour = (hour % 12) + (half.ValueSpan is "p" or "P" ? 12 : 0);
+            }
+
             if (hour < 24 && minute < 60 && second < 60)
             {
                 times.Add(new TimeToken(hour * 60 + minute, match.Groups["s"].Success ? second : null, new Span(match.Index, match.Length)));
@@ -1188,12 +1363,13 @@ public static partial class AnswerVerifier
             number.DecimalPlaces, number.AlternativeDecimalPlaces, number.CurrencyStart, number.CurrencySign));
 
     /// <summary>
-    /// Numbers in Polish text: thousands groups with a space, decimal comma, multipliers (tys., mln, mld), percentages, and English notation
-    /// with a thousands comma („12,500.00”, „1,234,567”). Parts of dates and times are not numbers; dates and times are checked separately.
+    /// Numbers in Polish and English text: thousands groups with a space or a comma, decimal comma or dot, multipliers (tys., mln, mld,
+    /// thousand, million, billion) and percentages. Parts of dates and times are not numbers; dates and times are checked separately.
     /// </summary>
-    private static List<NumberToken> Numbers(string text, Regex? pattern = null)
+    private static List<NumberToken> Numbers(string text, Regex? pattern = null, bool source = false)
     {
-        var excluded = DatesIn(text).Select(d => d.Span).Concat(TimesIn(text).Select(t => t.Span)).ToList();
+        // „March 12” may also be the end of one column and the start of the next, so in a source the number stays available.
+        var excluded = DatesIn(text).Where(d => !source || !d.English || d.Year is not null).Select(d => d.Span).Concat(TimesIn(text).Select(t => t.Span)).ToList();
         var found = new List<NumberToken>();
         foreach (Match match in (pattern ?? NumberPattern()).Matches(text))
         {
@@ -1281,9 +1457,10 @@ public static partial class AnswerVerifier
             var multiplier = match.Groups["unit"].Value.ToLowerInvariant() switch
             {
                 "" => 1m,
-                ['t', ..] => 1_000m,
-                "mln" or ['m', 'i', 'l', 'i', 'o', ..] => 1_000_000m,
-                _ => 1_000_000_000m,   // mld, miliard...
+                ['t', 'r', ..] => 1_000_000_000_000m,   // trillion
+                ['t', ..] or ['k', ..] => 1_000m,
+                "mln" or "m" or "mn" or ['m', 'i', 'l', 'i', 'o', ..] or ['m', 'i', 'l', 'l', ..] => 1_000_000m,
+                _ => 1_000_000_000m,   // mld, miliard..., billion, bn
             };
             if (multiplier != 1m && Math.Abs(number) > decimal.MaxValue / multiplier)
             {
@@ -1297,11 +1474,26 @@ public static partial class AnswerVerifier
             var literal = text[numeric.Index..(match.Index + match.Length)].TrimEnd();
             found.Add(new NumberToken(number * multiplier, Significant(compact), percent, literal, numeric.Index,
                 multiplier != 1m || compact.Contains('.', StringComparison.Ordinal), scaledAlternative,
-                FractionLength(compact), alternativeDecimalPlaces, currencyStart, currencySign));
+                FractionLength(compact), alternativeDecimalPlaces, currencyStart, currencySign, multiplier));
+        }
+
+        // „15–20 tys. zł”, „od 1,5 do 2 mln”, „$15 to $20 million”: the unit is written once, at the end of the range.
+        for (var i = found.Count - 2; i >= 0; i--)
+        {
+            var (first, last) = (found[i], found[i + 1]);
+            if (first.Multiplier == 1m && last.Multiplier > 1m && first.Alternative is null && !first.Percent && first.Value <= last.Value
+                && Math.Abs(first.Value) <= decimal.MaxValue / last.Multiplier
+                && RangeLink().IsMatch(text.AsSpan(first.Start + first.Span.Length, last.Start - first.Start - first.Span.Length)))
+            {
+                found[i] = first with { Value = first.Value * last.Multiplier, Alternative = first.Value, Approximate = true, Multiplier = last.Multiplier };
+            }
         }
 
         return found;
     }
+
+    [GeneratedRegex(@"\A[ \u00A0\u202F]*(?:[-\u2010-\u2014]|do|to)[ \u00A0\u202F]*(?:" + CurrencyExpression + @"[ \u00A0\u202F]*)?\z")]
+    private static partial Regex RangeLink();
 
     private static int FractionLength(string number)
     {
@@ -1901,7 +2093,9 @@ public static partial class AnswerVerifier
         // „Winien firmie 500 zł” is a debt, and „winien wnieść 500 zł” a duty. „Przekroczono o 500 zł” is a difference, and „przekroczył 500 zł” a value.
         + @"|win(?:ien|na|ne|ni)(?!\p{L})(?!(?:[^\n.!?;]|\.(?=\d)){0,60}?(?<!\p{L})\p{L}*(?:(?<!oś|zęś|ę)ć|móc)(?!\p{L}))"
         + @"|przekrocz(?:enie(?!\p{L})|(?=(?:[^\n.!?;]|\.(?=\d|\s+(?-i:\p{Ll}))){0,60}?(?<!\p{L})o(?!\p{L})))"
-        + @"|loss|lost|owe[ds]?(?!\p{L})|negativ|decreas|declin|deficit|discount|refund|debit|below|fell|fall|drop|down(?!l)|lower|reduc|expens|cost|payment|paid|withdr|spent|spend|bought|charged|overpa|saving)",
+        + @"|loss|lost|owe[ds]?(?!\p{L})|negativ|decreas|declin|deficit|discount|refund|debit|below|fell|fall|drop|down(?!l)|lower|reduc|expens|cost|payment|paid|withdr|spent|spend|bought|charged|overpa|saving"
+        + @"|fees?(?!\p{L})|commission|tax(?:es)?(?!\p{L})|rent(?!\p{L})|purchas|sent(?!\p{L})|transferred|deduct|outflow|shortfall|overdra|shr[aiu]nk|slip(?:s|ped)?(?!\p{L})|less(?!\p{L})"
+        + @"|prowizj|podat(?:ek|k)|składk|czynsz|rat[aęyą](?!\p{L})|zakup|wysłał|wysłano|gorsz|skurcz)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NegativeWord();
 
@@ -2003,7 +2197,15 @@ public static partial class AnswerVerifier
         var pendingSpace = false;
         for (var i = 0; i < text.Length; i++)
         {
-            var c = char.ToLowerInvariant(text[i]);
+            var first = i;
+            var letter = text[i];
+            while (i + 1 < text.Length && ComposedLetters.TryJoin(letter, text[i + 1], out var joined))
+            {
+                letter = joined;   // a letter and its accent as two characters; the position is that of the letter
+                i++;
+            }
+
+            var c = char.ToLowerInvariant(letter);
             if (c is '\u2010' or '\u2011')
             {
                 c = '-';   // typographic hyphen = hyphen; the en dash and em dash below also give "-", but they do not join words
@@ -2023,7 +2225,7 @@ public static partial class AnswerVerifier
             if (pendingSpace)
             {
                 builder.Append(' ');
-                map.Add(i - 1);
+                map.Add(first - 1);
                 pendingSpace = false;
             }
 
@@ -2034,7 +2236,7 @@ public static partial class AnswerVerifier
                 '\u2018' or '\u2019' or '\u201A' => '\'',
                 _ => c,
             });
-            map.Add(i);
+            map.Add(first);
         }
 
         // Hyphenated word: a letter, a hyphen (a regular one, not an en or em dash: „umowa— zlecenie”, „Kraków–Warszawa” are two
@@ -2115,7 +2317,9 @@ public static partial class AnswerVerifier
     [GeneratedRegex(@"(?<![\p{L}.])([\p{L}.]{1,8})\.$")]
     private static partial Regex AbbreviationBefore();
 
-    [GeneratedRegex(@"(?:\b(?:ok|około|okolo|blisko|prawie|niemal|ponad|przeszło|rzędu|mniej\s+więcej)\.?|~)\s*$", RegexOptions.IgnoreCase)]
+    // Bold and a currency may stand between the word and the number: „około **45 000 zł**”, "about $45,000".
+    [GeneratedRegex(@"(?:\b(?:ok|około|okolo|blisko|prawie|niemal|niespełna|ponad|powyżej|przeszło|rzędu|w\s+przybliżeniu|(?:mniej\s+)?więcej(?:\s+niż)?"
+        + @"|about|around|approx|approximately|roughly|nearly|almost|over|more\s+than|circa)\.?|[~≈])[\s*_]*(?:" + CurrencyExpression + @")?[\s*_]*$", RegexOptions.IgnoreCase)]
     private static partial Regex ApproximationWord();
 
     // Scale of a whole table or summary, not of a single amount: „w tys. zł”, „dane w tysiącach”, „(tys. PLN)”, „[w tys.]”.
@@ -2435,11 +2639,12 @@ public static partial class AnswerVerifier
     private const string NumberStart = @"(?<![\p{L}\d.,])";
     private const string DottedNumber = @"(?<dotted>(?<part>\d{1,4})(?:\.(?<part>\d{1,4})){2,})(?![\d,])";
     private const string DecimalNumber =
-        @"(?<number>\d{1,3}(?:[ \u00A0\u202F]\d{3})+(?:[,.]\d+)?|\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:,\d{3})+\.\d+|\d{1,3}(?:,\d{3}){2,}(?![\d.])|\d+(?:[.,]\d+)?)";
+        @"(?<number>\d{1,3}(?:[ \u00A0\u202F]\d{3})+(?:[,.]\d+)?|\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:,\d{3})+\.\d+|\d{1,3}(?:,\d{3}){2,}(?!\d|\.\d)|\d+(?:[.,]\d+)?)";
 
-    // Multiplier as an abbreviation or an inflected word: „15 tysięcy” and „15 milionów” are different amounts.
+    // Multiplier as an abbreviation or an inflected word: „15 tysięcy” and „15 milionów” are different amounts. A single letter only with a
+    // currency („$3.4M”, „100k PLN”), because „art. 12k” is a point. Polish „bilion” is a thousand times English „billion”.
     private const string ScaleWord =
-        @"(?i:tys\.?|tyś\.?|mln|mld|tysi(?:ąc(?:a|e|em|u|owi|ami|ach|om)?|ęcy)|milion(?:a|y|ów|em|ie|owi|ami|ach|om)?|miliard(?:a|y|ów|em|zie|owi|ami|ach|om)?)";
+        @"(?:(?<=[€$£]\d[\d.,]*)[kKmMbB]n?|(?<=\d)[kKM](?=\s?(?i:zł|pln|eur|usd|gbp|chf)(?!\p{L}))|(?i:tys\.?|tyś\.?|mln|mld|thousands?|millions?|billions?|trillions?|bn|tysi(?:ąc(?:a|e|em|u|owi|ami|ach|om)?|ęcy)|milion(?:a|y|ów|em|ie|owi|ami|ach|om)?|miliard(?:a|y|ów|em|zie|owi|ami|ach|om)?))";
 
     // After a decimal part or a thousands group, an attached letter is a unit outside the list („12,5t”, „12 500t”), not the letter of a point („art. 12a”).
     // A scale abbreviation stays a multiplier also before an attached unit („12,5mlnCHF”, „12,5tys.t”); it is not a unit of the number 12,5.
@@ -2449,7 +2654,7 @@ public static partial class AnswerVerifier
     // „12,5mlnzł”), but „150 TYSKICH” is not one hundred and fifty thousand.
     [GeneratedRegex(NumberStart + "(?:" + DottedNumber + "|(?>" + DecimalNumber + @"(?!\d))"
         + @"(?:\s?(?<unit>" + ScaleWord + @")(?:(?<=\.)|(?!\p{L})|(?=(?i:zł|pln|eur|usd|chf|gbp)(?!\p{L}))|(?<=\p{Ll})(?=\p{Lu})))?(?<percent>\s?%)?)"
-        + @"(?:(?![\p{L}\d])|" + GluedUnit + @"|(?=(?:k[Ww][hp]?|M[Ww][hpe]?|G[Ww][hp]?|TWh|W[hp]?|kVAr|kVA|MVAr|MVA|kV|mV|V|mAh|Ah|kA|mA|A|[kMG]Hz|Hz|km[²2]?|cm[²³23]?|mm[²³23]?|m[²³23]|kg|mg|ml|zł|PLN|EUR|USD|szt)(?![\p{L}\d])))")]
+        + @"(?:(?![\p{L}\d])|" + GluedUnit + @"|(?=(?:k[Ww][hp]?|M[Ww][hpe]?|G[Ww][hp]?|TWh|W[hp]?|kVAr|kVA|MVAr|MVA|kV|mV|V|mAh|Ah|kA|mA|A|[kMG]Hz|Hz|km[²2]?|cm[²³23]?|mm[²³23]?|m[²³23]|kg|mg|ml|zł|PLN|EUR|USD|szt|[KMGT]i?B|[kMG]bps|min|mies|godz|pcs|px|dpi|rpm|ft|lbs?)(?![\p{L}\d])))")]
     private static partial Regex NumberPattern();
 
     internal const string CurrencyExpression = @"(?:(?i:zł(?:oty|otego|ote|otych)?|pln|eur|usd|gbp|chf|czk|cad|nok|sek)|[€$£])";
@@ -2498,8 +2703,19 @@ public static partial class AnswerVerifier
     [GeneratedRegex(@"(?<![\d.,])(?<d>\d{1,2})\s+(?<m>stycznia|lutego|marca|kwietnia|maja|czerwca|lipca|sierpnia|września|października|listopada|grudnia)\b(?:\s+(?<y>\d{4})(?![\d]))?", RegexOptions.IgnoreCase)]
     private static partial Regex WordDate();
 
+    // „November 24, 2026”, „Nov. 24”, „24 November 2026”, „November 12–21, 2026”. With a capital letter, because „may” is also a verb.
+    private const string EnglishMonth = "(?<m>Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
+
+    [GeneratedRegex(@"(?<!\p{L})" + EnglishMonth + @"\.?[ \u00A0](?<d>\d{1,2})(?:st|nd|rd|th)?(?:[ \u00A0]?(?:[-\u2010-\u2014]|to)[ \u00A0]?(?<d2>\d{1,2})(?:st|nd|rd|th)?(?![\d.:]))?"
+        + @"(?:,?[ \u00A0](?<y>\d{4})(?!\d)|(?![\p{L}\d]|[.,:]\d|[ \u00A0]?%))"
+        + @"|(?<![\d.,])(?<d>\d{1,2})(?:st|nd|rd|th)?[ \u00A0](?:of[ \u00A0])?" + EnglishMonth + @"(?!\p{L})\.?(?:,?[ \u00A0](?<y>\d{4})(?!\d))?")]
+    private static partial Regex EnglishDate();
+
+    [GeneratedRegex(@"(?<![\d.,])(?<d>[0-9]{1,2})(?:st|nd|rd|th)?[ \u00A0]?(?:[-\u2010-\u2014]|do|to)[ \u00A0]?\z")]
+    private static partial Regex FirstDayOfRange();
+
     // Without the zone offset after the seconds (in „10:30:00+01:00” the „01:00” is not a time).
-    [GeneratedRegex(@"(?<![\d:.,])(?<!:\d\d:\d\d[+-])(?<h>\d{1,2}):(?<m>\d{2})(?::(?<s>\d{2}))?(?![\d:])")]
+    [GeneratedRegex(@"(?<![\d:.,])(?<!:\d\d:\d\d[+-])(?<h>\d{1,2})(?::(?<m>\d{2})(?::(?<s>\d{2}))?(?![\d:])(?:\s?(?<half>[aApP])\.?[mM](?![\p{L}\d]))?|\s?(?<half>[aApP])\.?[mM](?![\p{L}\d]))")]
     private static partial Regex TimePattern();
 
     // Unit or currency right after a number: „2026 zł” is an amount, not a year. In „2026 $500” the symbol belongs to the next number.

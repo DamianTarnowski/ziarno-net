@@ -1,0 +1,321 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Ziarno.Anthropic;
+using Ziarno.Batch;
+using Ziarno.Google;
+using Ziarno.OpenAI;
+using Ziarno.Providers;
+using Ziarno.Testing;
+
+#pragma warning disable ZIARNO006
+
+namespace Ziarno.Tests;
+
+/// <summary>
+/// Replies that providers and gateways send in rare cases: half of an emoji, an unknown finish reason, a 200 body that is no answer, an error
+/// without the event prefix. The bodies are recordings with the one field in question changed.
+/// </summary>
+public sealed class ProviderReplyEdgeCaseTests
+{
+    private const string HalfEmoji = "\\ud83d";
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static readonly AnthropicSettings Claude = new(
+        "anthropic", new Uri("https://api.anthropic.com/"), "k", "2023-06-01",
+        PromptCaching: false, RefusalFallback: false, StrictTools: true, WebSearchMaxUses: 5, MaxPauseContinuations: 3,
+        TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+
+    private static readonly ChatCompletionsSettings Compatible = ChatCompletionsSettings.From(new ProviderContext("p",
+        new ProviderOptions { Type = OpenAICompatibleProvider.Type, Endpoint = "https://example.com/v1", ApiKey = "k" }, new ServiceCollection().BuildServiceProvider()));
+
+    private static string Fixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
+
+    private static string Changed(string name, string from, string to)
+    {
+        var text = Fixture(name);
+        Assert.Contains(from, text, StringComparison.Ordinal);
+        return text.Replace(from, to, StringComparison.Ordinal);
+    }
+
+    private static ServiceProvider Host(string type, FaultyProvider upstream, string model)
+    {
+        var services = new ServiceCollection();
+        services.AddZiarno(o =>
+        {
+            o.Retry.MaxRetries = 0;
+            o.Providers["p"] = new() { Type = type, Endpoint = upstream.Url, ApiKey = "offline-fixture", TimeoutSeconds = 10 };
+            o.Models["m"] = new() { Provider = "p", Model = model };
+            o.Tasks["default"] = new() { Model = "m" };
+        }).AddOpenAI().AddAnthropic().AddGoogle();
+        return services.BuildServiceProvider();
+    }
+
+    private static async Task<ChatResponse> AskAsync(FaultyProvider upstream, string type, string model, bool streaming)
+    {
+        using var host = Host(type, upstream, model);
+        var chat = host.GetRequiredService<IZiarno>().Chat();
+        return streaming ? await chat.GetStreamingResponseAsync("x", cancellationToken: Ct).ToChatResponseAsync(Ct) : await chat.GetResponseAsync("x", cancellationToken: Ct);
+    }
+
+    [Theory]
+    [InlineData("""{"code":"slow_down","message":"m"}""", LlmErrorKind.RateLimited)]
+    [InlineData("""{"code":"too_many_requests","message":"m"}""", LlmErrorKind.RateLimited)]
+    [InlineData("""{"code":"429","message":"m"}""", LlmErrorKind.RateLimited)]
+    [InlineData("""{"code":null,"type":"rate_limit_error","message":"m"}""", LlmErrorKind.RateLimited)]
+    [InlineData("""{"code":"service_unavailable","message":"m"}""", LlmErrorKind.Unavailable)]
+    [InlineData("""{"code":"internal_server_error","message":"m"}""", LlmErrorKind.ServerError)]
+    [InlineData("""{"type":"error","code":null,"message":"m"}""", LlmErrorKind.ServerError)]
+    [InlineData("""{"code":"a_new_code","message":"m"}""", LlmErrorKind.Unknown)]
+    public void Error_codes_without_an_HTTP_status_decide_about_retries(string json, LlmErrorKind expected)
+    {
+        using var document = JsonDocument.Parse(json);
+        Assert.Equal(expected, OpenAIErrors.FromErrorObject(document.RootElement, "openai", "gpt-6-luna").Kind);
+    }
+
+    [Fact]
+    public void Half_of_an_emoji_in_one_batch_result_does_not_lose_the_others()
+    {
+        var openAi = OpenAIBatchProvider.ParseResults(Changed("batch-openai-output.jsonl", "\"Warszawa\"", $"\"Warszawa{HalfEmoji}\""), "openai", "gpt-6-luna").ToList();
+        Assert.Equal(3, openAi.Count);
+        Assert.All(openAi, r => Assert.Equal(BatchItemOutcome.Succeeded, r.Outcome));
+        Assert.Equal("Warszawa\ufffd", openAi.Single(r => r.CustomId == "stolica").Response!.Text);
+
+        var claude = AnthropicBatchProvider.ParseResults(Changed("batch-anthropic-results.jsonl", "\"Warszawa\"", $"\"Warszawa{HalfEmoji}\""), "anthropic", "claude-haiku-5-5").ToList();
+        Assert.Equal(4, claude.Count);
+        Assert.Equal("Warszawa\ufffd", claude.Single(r => r.CustomId == "stolica").Response!.Text);
+    }
+
+    [Fact]
+    public void A_batch_result_of_an_unexpected_shape_is_one_failed_item()
+    {
+        var broken = Changed("batch-anthropic-results.jsonl", "[{\"type\":\"text\",\"text\":\"Warszawa\"}]", "\"Warszawa\"");
+        var results = AnthropicBatchProvider.ParseResults(broken, "anthropic", "claude-haiku-5-5").ToList();
+        Assert.Equal(4, results.Count);
+        var failed = results.Single(r => r.CustomId == "stolica");
+        Assert.Equal(BatchItemOutcome.Failed, failed.Outcome);
+        Assert.Equal(LlmErrorKind.ServerError, failed.Error!.Kind);
+        Assert.Equal("Niebieskie", results.Single(r => r.CustomId == "kolor").Response!.Text);
+    }
+
+    [Theory]
+    [InlineData(OpenAICompatibleProvider.Type)]
+    [InlineData(OpenAIProvider.OpenAIType)]
+    [InlineData(AnthropicProvider.Type)]
+    public async Task Half_of_an_emoji_in_an_error_body_keeps_the_status_and_the_message(string type)
+    {
+        await using var upstream = new FaultyProvider(FaultyReply.Status(400, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad " + HalfEmoji + "\"}}"));
+        var error = await Assert.ThrowsAsync<LlmException>(() => AskAsync(upstream, type, "test-model", streaming: false));
+        Assert.Equal((LlmErrorKind.InvalidRequest, 400), (error.Kind, error.StatusCode));
+        Assert.Contains("bad \ufffd", error.ProviderMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Parts_of_a_reasoning_summary_are_separate_paragraphs_in_a_stream()
+    {
+        var state = new ResponsesStreamState("openai", "gpt-6.1-sol");
+        var text = string.Concat(new[] { ("rs_1", 0, "**Plan**"), ("rs_1", 0, " first"), ("rs_1", 1, "**Check**"), ("rs_2", 0, "Next") }
+            .SelectMany(d => state.Apply(new JsonObject
+            {
+                ["type"] = "response.reasoning_summary_text.delta", ["item_id"] = d.Item1, ["summary_index"] = d.Item2, ["delta"] = d.Item3,
+            }.ToJsonString()))
+            .SelectMany(u => u.Contents).OfType<TextReasoningContent>().Select(r => r.Text));
+        Assert.Equal("**Plan** first\n\n**Check**Next", text);
+    }
+
+    [Theory]
+    [InlineData("application/json")]
+    [InlineData("text/event-stream")]
+    public async Task An_error_sent_as_plain_JSON_in_a_stream_reaches_the_application(string mediaType)
+    {
+        await using var google = new FaultyProvider(FaultyReply.Body("""
+            {
+              "error": { "code": 503, "message": "The model is overloaded.", "status": "UNAVAILABLE" }
+            }
+            """, mediaType));
+        using var host = Host(GoogleProvider.GeminiApiType, google, "gemini-3.8-flash");
+        var error = await Assert.ThrowsAsync<LlmException>(() =>
+            host.GetRequiredService<IZiarno>().Chat().GetStreamingResponseAsync("x", cancellationToken: Ct).ToChatResponseAsync(Ct));
+        Assert.Equal(LlmErrorKind.Unavailable, error.Kind);
+        Assert.Contains("overloaded", error.Message, StringComparison.Ordinal);
+
+        await using var claude = new FaultyProvider(FaultyReply.Body("""{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}""", mediaType));
+        var overloaded = await Assert.ThrowsAsync<LlmException>(() => AskAsync(claude, AnthropicProvider.Type, "claude-haiku-5-5", streaming: true));
+        Assert.Contains("Overloaded", overloaded.Message, StringComparison.Ordinal);
+        Assert.NotEqual(LlmErrorKind.InvalidRequest, overloaded.Kind);
+    }
+
+    [Fact]
+    public async Task A_whole_Claude_message_instead_of_a_stream_is_a_regular_response()
+    {
+        await using var upstream = new FaultyProvider(FaultyReply.Body(Fixture("anthropic-thinking-tool.json")));
+        using var host = Host(AnthropicProvider.Type, upstream, "claude-haiku-5-5");
+        var tool = AIFunctionFactory.CreateDeclaration("otworz_skrzynke", "Otwiera skrzynkę.",
+            JsonDocument.Parse("""{"type":"object","properties":{}}""").RootElement);
+        var streamed = await host.GetRequiredService<IZiarno>().Chat()
+            .GetStreamingResponseAsync("x", new ChatOptions { Tools = [tool] }, Ct).ToChatResponseAsync(Ct);
+
+        using var document = JsonDocument.Parse(Fixture("anthropic-thinking-tool.json"));
+        var whole = AnthropicChatClient.BuildResponse([AnthropicSegment.FromJson(document.RootElement)], "anthropic", "claude-haiku-5-5");
+        Assert.Equal(whole.Messages[0].Contents.OfType<FunctionCallContent>().Select(c => c.CallId), streamed.Messages[0].Contents.OfType<FunctionCallContent>().Select(c => c.CallId));
+        Assert.Equal(whole.Text, streamed.Text);
+        Assert.Equal(whole.Usage!.OutputTokenCount, streamed.Usage!.OutputTokenCount);
+        Assert.Equal(whole.FinishReason, streamed.FinishReason);
+    }
+
+    [Theory]
+    [InlineData("max_tokens", "length")]
+    [InlineData("model_length", "length")]
+    [InlineData("sensitive", "content_filter")]
+    [InlineData("eos", "stop")]
+    [InlineData("a_new_reason", "a_new_reason")]
+    public async Task Finish_reasons_of_other_servers_are_not_all_a_complete_answer(string reason, string expected)
+    {
+        var body = System.Text.RegularExpressions.Regex.Replace(Fixture(Path.Combine("chat-completions", "openrouter-haiku-text.json")),
+            "\"finish_reason\":\\s*\"stop\"", $"\"finish_reason\":\"{reason}\"");
+        Assert.Contains($"\"{reason}\"", body, StringComparison.Ordinal);
+        await using var upstream = new FaultyProvider(FaultyReply.Body(body));
+        var response = await AskAsync(upstream, OpenAICompatibleProvider.Type, "m", streaming: false);
+        Assert.Equal(expected, response.FinishReason?.Value);
+    }
+
+    [Theory]
+    [InlineData("insufficient_system_resource")]
+    [InlineData("network_error")]
+    [InlineData("abort")]
+    public async Task An_interrupted_generation_is_an_error_and_not_a_short_answer(string reason)
+    {
+        var body = System.Text.RegularExpressions.Regex.Replace(Fixture(Path.Combine("chat-completions", "openrouter-haiku-text.json")),
+            "\"finish_reason\":\\s*\"stop\"", $"\"finish_reason\":\"{reason}\"");
+        await using var upstream = new FaultyProvider(FaultyReply.Body(body));
+        var error = await Assert.ThrowsAsync<LlmException>(() => AskAsync(upstream, OpenAICompatibleProvider.Type, "m", streaming: false));
+        Assert.Equal(LlmErrorKind.ServerError, error.Kind);
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("UNEXPECTED_TOOL_CALL")]
+    [InlineData("TOO_MANY_TOOL_CALLS")]
+    [InlineData("MISSING_THOUGHT_SIGNATURE")]
+    public void Gemini_generation_stopped_at_a_tool_call_is_an_error(string reason)
+    {
+        using var document = JsonDocument.Parse(Changed("gemini-function-call.json", "\"STOP\"", $"\"{reason}\""));
+        var error = Assert.Throws<LlmException>(() => GeminiParser.Parse(document.RootElement, "vertex", "gemini-3.8-flash"));
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(AnthropicProvider.Type, false)]
+    [InlineData(AnthropicProvider.Type, true)]
+    [InlineData(OpenAIProvider.OpenAIType, false)]
+    [InlineData(OpenAIProvider.OpenAIType, true)]
+    public async Task A_200_body_that_is_no_answer_is_an_error(string type, bool streaming)
+    {
+        await using var upstream = new FaultyProvider(FaultyReply.Body("""{"status":"ok"}"""));
+        var error = await Assert.ThrowsAsync<LlmException>(() => AskAsync(upstream, type, "test-model", streaming));
+        Assert.Equal(LlmErrorKind.ServerError, error.Kind);
+    }
+
+    [Theory, InlineData(false), InlineData(true)]
+    public async Task Reasoning_content_goes_back_with_the_calls_of_the_same_server(bool streaming)
+    {
+        // DeepSeek refuses the round after a tool call without the reasoning_content of that turn.
+        var fixture = Path.Combine("chat-completions", streaming ? "openrouter-haiku-thinking-tool.sse" : "openrouter-haiku-thinking-tool.json");
+        var body = System.Text.RegularExpressions.Regex.Replace(Fixture(fixture), "\"reasoning\":\\s*(\"(?:[^\"\\\\]|\\\\.)*\")", "\"reasoning_content\":$1")
+            .Replace("\"reasoning_details\"", "\"other_details\"", StringComparison.Ordinal);
+        await using var upstream = new FaultyProvider(streaming ? FaultyReply.Stream(body) : FaultyReply.Body(body));
+        using var host = Host(OpenAICompatibleProvider.Type, upstream, "deepseek-v4");
+        var chat = host.GetRequiredService<IZiarno>().Chat();
+        var tool = AIFunctionFactory.CreateDeclaration("otworz_skrzynke", "Otwiera skrzynkę.", JsonDocument.Parse("""{"type":"object","properties":{}}""").RootElement);
+        var options = new ChatOptions { Tools = [tool] };
+        var response = streaming ? await chat.GetStreamingResponseAsync("x", options, Ct).ToChatResponseAsync(Ct) : await chat.GetResponseAsync("x", options, Ct);
+
+        var reasoning = string.Concat(response.Messages[0].Contents.OfType<TextReasoningContent>().Select(r => r.Text));
+        Assert.NotEmpty(reasoning);
+        var saved = JsonSerializer.Deserialize<ChatMessage>(JsonSerializer.Serialize(response.Messages[0], AIJsonUtilities.DefaultOptions), AIJsonUtilities.DefaultOptions)!;
+        var call = Assert.Single(saved.Contents.OfType<FunctionCallContent>());
+        ChatMessage[] history = [new(ChatRole.User, "x"), saved, new(ChatRole.Tool, [new FunctionResultContent(call.CallId, "ok")])];
+
+        Assert.Equal(reasoning, Assistant(history, "deepseek-v4")!["reasoning_content"]?.GetValue<string>());
+        Assert.Null(Assistant(history, "another-model")!["reasoning_content"]);
+
+        static JsonNode? Assistant(ChatMessage[] history, string model) => ((JsonArray)ChatCompletionsRequest.Build(
+                history, new ChatOptions { ModelId = model }, Compatible, stream: false)["messages"]!)
+            .Single(m => m!["role"]!.GetValue<string>() == "assistant");
+    }
+
+    [Theory]
+    [InlineData("Podaj trzy miasta.", true)]
+    [InlineData("Podaj trzy miasta jako JSON.", false)]
+    public void JSON_mode_of_the_Responses_API_always_mentions_JSON(string prompt, bool added)
+    {
+        var body = ResponsesRequest.Build([new(ChatRole.User, prompt)], new ChatOptions { ModelId = "gpt-6-luna", Instructions = "Odpowiadaj jako JSON.", ResponseFormat = ChatResponseFormat.Json },
+            ResponsesRequestTests.Settings, stream: false);
+        var input = (JsonArray)body["input"]!;
+        Assert.Equal(added ? 2 : 1, input.Count);
+        Assert.Contains("JSON", input[^1]!.ToJsonString(), StringComparison.OrdinalIgnoreCase);
+        if (added)
+        {
+            Assert.Equal("developer", input[1]!["role"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
+    public void A_recorded_Claude_turn_does_not_end_with_thinking()
+    {
+        using var document = JsonDocument.Parse(Fixture("anthropic-thinking-tool.json"));
+        var segment = AnthropicSegment.FromJson(document.RootElement);
+        segment.StopReason = "max_tokens";
+        segment.Blocks.RemoveAll(b => b["type"]!.GetValue<string>() is not "thinking");
+        Assert.NotEmpty(segment.Blocks);
+        segment.Blocks.Insert(0, new JsonObject { ["type"] = "text", ["text"] = "Zaczynam." });
+        var response = AnthropicChatClient.BuildResponse([segment], "anthropic", "claude-haiku-5-5");
+
+        var body = AnthropicRequest.Build([new(ChatRole.User, "x"), response.Messages[0], new(ChatRole.User, "dalej")],
+            new ChatOptions { ModelId = "claude-haiku-5-5" }, Claude, stream: false, useFallback: false);
+
+        var turn = Assert.Single(((JsonArray)body["messages"]!).OfType<JsonObject>(), m => m["role"]!.GetValue<string>() == "assistant");
+        Assert.Equal("text", Assert.Single((JsonArray)turn["content"]!)!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void An_unfinished_search_stays_only_at_the_end_of_the_conversation()
+    {
+        using var document = JsonDocument.Parse(Fixture("anthropic-pause-web-search.json"));
+        var segment = AnthropicSegment.FromJson(document.RootElement);
+        var results = segment.Blocks.Where(b => b["type"]!.GetValue<string>() == "web_search_tool_result").Select(b => b["tool_use_id"]!.GetValue<string>()).ToHashSet();
+        var last = segment.Blocks.FindLastIndex(b => b["type"]!.GetValue<string>() == "web_search_tool_result");
+        if (segment.Blocks.TrueForAll(b => b["type"]!.GetValue<string>() != "server_tool_use" || results.Contains(b["id"]!.GetValue<string>())))
+        {
+            segment.Blocks.RemoveAt(last);   // the recording as it looks when the pause comes before the result
+        }
+
+        var paused = AnthropicChatClient.BuildResponse([segment], "anthropic", "claude-haiku-5-5").Messages[0];
+        var options = new ChatOptions { ModelId = "claude-haiku-5-5" };
+        Assert.True(Unanswered(AnthropicRequest.Build([new(ChatRole.User, "x"), paused], options, Claude, stream: false, useFallback: false)));
+        Assert.False(Unanswered(AnthropicRequest.Build([new(ChatRole.User, "x"), paused, new(ChatRole.User, "dalej")], options, Claude, stream: false, useFallback: false)));
+
+        static bool Unanswered(JsonObject body)
+        {
+            var blocks = ((JsonArray)body["messages"]!).SelectMany(m => m!["content"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+            var answered = blocks.Select(b => b["tool_use_id"]?.GetValue<string>()).ToHashSet();
+            return blocks.Exists(b => b["type"]!.GetValue<string>() == "server_tool_use" && !answered.Contains(b["id"]!.GetValue<string>()));
+        }
+    }
+
+    [Fact]
+    public void Blank_text_in_a_tool_result_is_left_out_for_Claude()
+    {
+        var body = AnthropicRequest.Build(
+        [
+            new(ChatRole.User, "x"),
+            new(ChatRole.Assistant, [new FunctionCallContent("c1", "zrzut", new Dictionary<string, object?>())]),
+            new(ChatRole.Tool, [new FunctionResultContent("c1", new List<AIContent> { new TextContent(" "), new DataContent(new byte[] { 1 }, "image/png") })]),
+        ], new ChatOptions { ModelId = "claude-haiku-5-5" }, Claude, stream: false, useFallback: false);
+
+        var result = ((JsonArray)((JsonArray)body["messages"]!)[^1]!["content"]!)[0]!;
+        Assert.Equal("image", Assert.Single((JsonArray)result["content"]!)!["type"]!.GetValue<string>());
+    }
+}

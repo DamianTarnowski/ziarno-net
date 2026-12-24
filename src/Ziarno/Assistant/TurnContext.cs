@@ -86,12 +86,26 @@ public static class TurnContext
         var json = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
         if (question.Contents.Count > 0)
         {
-            (question.Contents[0].AdditionalProperties ??= [])[Key] = json;
-            question.AdditionalProperties?.Remove(Key);   // a single entry: TryGet reads the contents first, but an old entry must not come back
+            // A new dictionary: another call with the same question may be reading this one.
+            question.Contents[0].AdditionalProperties = With(question.Contents[0].AdditionalProperties, json);
+            if (question.AdditionalProperties?.ContainsKey(Key) == true)
+            {
+                // A single entry: TryGet reads the contents first, but an old entry must not come back.
+                var properties = question.AdditionalProperties.Clone();
+                properties.Remove(Key);
+                question.AdditionalProperties = properties;
+            }
         }
         else
         {
-            (question.AdditionalProperties ??= [])[Key] = json;
+            question.AdditionalProperties = With(question.AdditionalProperties, json);
+        }
+
+        static AdditionalPropertiesDictionary With(AdditionalPropertiesDictionary? properties, string json)
+        {
+            var copy = properties?.Clone() ?? [];
+            copy[Key] = json;
+            return copy;
         }
     }
 
@@ -139,10 +153,22 @@ public static class TurnContext
             if (IsQuestion(message) && TryGet(message, out var texts) && texts.Count > 0
                 && !(result.Count > 0 && IsGenerated(result[^1]) && result[^1].Contents.OfType<TextContent>().Select(static t => t.Text).SequenceEqual(texts)))
             {
+                // Responses stay right behind their requests, and the content goes before the text of the user.
+                var responses = message.Contents.Where(static c => c is ToolApprovalResponseContent).ToList();
+                var question = message;
+                if (responses.Count > 0)
+                {
+                    result.Add(new ChatMessage(message.Role, responses));
+                    question = message.Clone();
+                    question.Contents = [.. message.Contents.Where(static c => c is not ToolApprovalResponseContent)];
+                }
+
                 result.Add(new ChatMessage(ChatRole.User, [.. texts.Select(static t => (AIContent)new TextContent(t))])
                 {
                     AdditionalProperties = new() { [GeneratedKey] = true },
                 });
+                result.Add(question);
+                continue;
             }
 
             result.Add(message);
@@ -151,11 +177,15 @@ public static class TurnContext
         return result;
     }
 
-    /// <summary>A user question: role user, no tool result or approval response, not added by Ziarno.</summary>
+    /// <summary>
+    /// A user question: role user, no tool result, not added by Ziarno. A message with only approval responses is not one, but a message with
+    /// a response and the user's text is ("Forget it. Show my invoices.").
+    /// </summary>
     internal static bool IsQuestion(ChatMessage message) =>
         message.Role == ChatRole.User
         && !IsGenerated(message)
-        && !message.Contents.Any(static c => c is FunctionResultContent or ToolApprovalResponseContent);
+        && !message.Contents.Any(static c => c is FunctionResultContent)
+        && (!message.Contents.Any(static c => c is ToolApprovalResponseContent) || message.Contents.Any(Tools.ChatTurns.IsContent));
 
     private static IReadOnlyList<string> Read(object? value)
     {

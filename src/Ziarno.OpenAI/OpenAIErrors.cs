@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Ziarno.Providers;
@@ -17,7 +18,7 @@ internal static class OpenAIErrors
         var kind = ProviderHttp.KindForStatus(status);
         kind = Refine(kind, status, code, type, message);
         var detail = string.IsNullOrWhiteSpace(message) ? ProviderHttp.Shorten(body) : message;
-        var hint = status == 404 ? $" Check that the deployment '{model}' exists in the resource." : "";
+        var hint = status == 404 ? $" Check that the model or deployment '{model}' exists and that Endpoint is complete (for the type OpenAI it ends with /v1)." : "";
         return new LlmException(
             kind,
             $"{provider} ({model}) {status} {code}: {FilterPrefix(filter)}{detail}{hint}",
@@ -43,18 +44,8 @@ internal static class OpenAIErrors
     {
         var code = String(error, "code");
         var message = String(error, "message") ?? "no description";
-        var kind = code switch
-        {
-            "rate_limit_exceeded" => LlmErrorKind.RateLimited,
-            _ when IsQuotaCode(code) => LlmErrorKind.QuotaExhausted,
-            "server_error" or "internal_error" or "server_is_overloaded" => LlmErrorKind.ServerError,
-            "timeout" => LlmErrorKind.Timeout,
-            "content_filter" or "ResponsibleAIPolicyViolation" => LlmErrorKind.ContentFiltered,
-            "context_length_exceeded" => LlmErrorKind.ContextTooLong,
-            "invalid_prompt" or "invalid_request_error" or "invalid_value" or "unsupported_value" => LlmErrorKind.InvalidRequest,
-            null => LlmErrorKind.ServerError,
-            _ => LlmErrorKind.Unknown,
-        };
+        // A code that is not known is not guessed. Without a code the type decides, and the flat stream event has only the type "error": a server error.
+        var kind = code is null ? KnownKind(String(error, "type")) ?? LlmErrorKind.ServerError : KnownKind(code) ?? LlmErrorKind.Unknown;
         if (String(error, "type") is "content_filter" || IsFlaggedPrompt(code, message))
         {
             kind = LlmErrorKind.ContentFiltered;
@@ -73,6 +64,25 @@ internal static class OpenAIErrors
         };
     }
 
+    /// <summary>
+    /// The kind of an error that came without an HTTP status, from its <c>code</c> or <c>type</c>; a gateway may give the status as the code.
+    /// Null for a name that is not known, so that it is not guessed.
+    /// </summary>
+    internal static LlmErrorKind? KnownKind(string? code) => code switch
+    {
+        "rate_limit_exceeded" or "rate_limit_error" or "too_many_requests" or "slow_down" => LlmErrorKind.RateLimited,
+        _ when IsQuotaCode(code) => LlmErrorKind.QuotaExhausted,
+        "server_error" or "internal_error" or "internal_server_error" or "server_is_overloaded" => LlmErrorKind.ServerError,
+        "service_unavailable" => LlmErrorKind.Unavailable,
+        "timeout" => LlmErrorKind.Timeout,
+        "content_filter" or "ResponsibleAIPolicyViolation" => LlmErrorKind.ContentFiltered,
+        "context_length_exceeded" => LlmErrorKind.ContextTooLong,
+        "invalid_prompt" or "invalid_request_error" or "invalid_value" or "unsupported_value" or "model_not_found" => LlmErrorKind.InvalidRequest,
+        _ when int.TryParse(code, NumberStyles.None, CultureInfo.InvariantCulture, out var status) && status is >= 400 and < 600 =>
+            ProviderHttp.KindForStatus(status),
+        _ => null,
+    };
+
     private static LlmErrorKind Refine(LlmErrorKind kind, int status, string? code, string? type, string? message)
     {
         // moderation_blocked: refusal by the OpenAI image filter (images/generations, images/edits).
@@ -88,7 +98,7 @@ internal static class OpenAIErrors
             return LlmErrorKind.ContextTooLong;
         }
 
-        if (status == 429 && (IsQuotaCode(code) || type is "insufficient_quota"))
+        if (IsQuotaCode(code) || (status == 429 && type is "insufficient_quota"))
         {
             return LlmErrorKind.QuotaExhausted;
         }
@@ -100,13 +110,13 @@ internal static class OpenAIErrors
     /// Refusal by OpenAI's safeguards: "Invalid prompt: your prompt was flagged as potentially violating our usage policy". The code alone
     /// is not enough, because intermediaries (such as OpenRouter) also use it for an ordinary request error.
     /// </summary>
-    private static bool IsFlaggedPrompt(string? code, string? message) =>
+    internal static bool IsFlaggedPrompt(string? code, string? message) =>
         code is "invalid_prompt" && message?.Contains("usage policy", StringComparison.OrdinalIgnoreCase) == true;
 
     // Billing codes are decisive; neither the error description nor a short Retry-After means that funds have been renewed.
     internal static bool IsQuotaCode(string? code) => code is "insufficient_quota"
         or "credit_balance_exhausted" or "project_spend_limit_exceeded"
-        or "organization_spend_limit_exceeded" or "organization_usage_limit_exceeded";
+        or "organization_spend_limit_exceeded" or "organization_usage_limit_exceeded" or "billing_hard_limit_reached";
 
     private static (string? Code, string? Type, string? Message, ContentFilterDetails? Filter) ParseBody(string body)
     {

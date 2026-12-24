@@ -244,6 +244,7 @@ public sealed partial class BudgetThresholdMonitor
             return;
         }
 
+        CompositeLlmBudget.LeaveForObserver();
         for (var i = 0; i < crossings.Count; i++)
         {
             var crossing = crossings[i];

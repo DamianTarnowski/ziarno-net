@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
 using Ziarno.Activities;
+using Ziarno.Budgets;
 
 namespace Ziarno.Pipeline;
 
@@ -29,13 +30,18 @@ internal sealed class ActivityChatClient(IChatClient innerClient) : DelegatingCh
         finally { await work.DisposeForPipelineAsync().ConfigureAwait(false); }
     }
 
-    public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-        IEnumerable<ChatMessage> messages, ChatOptions? options = null,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    /// <summary>The payer is read when the stream is requested: <c>using LlmBudget.For(…)</c> may be closed before anyone reads the stream.</summary>
+    public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+        StreamAsync(messages, options, LlmBudget.Subject, cancellationToken);
+
+    private async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(
+        IEnumerable<ChatMessage> messages, ChatOptions? options, BudgetSubject? payerAtCall,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         if (AiActivity.Current is not { } activity)
         {
-            await foreach (var update in base.GetStreamingResponseAsync(messages, options, cancellationToken)
+            await foreach (var update in Start(cancellationToken)
                 .WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 yield return update;
@@ -50,7 +56,7 @@ internal sealed class ActivityChatClient(IChatClient innerClient) : DelegatingCh
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, activity.CancellationToken);
             var token = linked.Token;
             token.ThrowIfCancellationRequested();
-            var updates = work.Invoke(() => base.GetStreamingResponseAsync(messages, options, token).GetAsyncEnumerator(token));
+            var updates = work.Invoke(() => Start(token).GetAsyncEnumerator(token));
             try
             {
                 // The consumer gets its own context back after yield. The pipeline is resumed under the same participation.
@@ -59,5 +65,13 @@ internal sealed class ActivityChatClient(IChatClient innerClient) : DelegatingCh
             finally { await work.Invoke(updates.DisposeAsync).ConfigureAwait(false); }
         }
         finally { await work.DisposeForPipelineAsync().ConfigureAwait(false); }
+
+        IAsyncEnumerable<ChatResponseUpdate> Start(CancellationToken token)
+        {
+            using (LlmBudget.ForOrClear(LlmBudget.Subject ?? payerAtCall))
+            {
+                return base.GetStreamingResponseAsync(messages, options, token);
+            }
+        }
     }
 }

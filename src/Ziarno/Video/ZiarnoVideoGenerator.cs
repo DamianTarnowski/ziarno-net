@@ -505,7 +505,7 @@ internal sealed partial class ZiarnoVideoGenerator(
                     throw;
                 }
 
-                LogRetry(logger, ex.Provider, ex.Model, ex.Kind, attempt + 1, (long)delay.TotalMilliseconds);
+                LogRetry(logger, ex.Provider, ex.ProviderModel ?? ex.ModelAlias, ex.Kind, attempt + 1, (long)delay.TotalMilliseconds);
             }
 
             await Task.Delay(delay, time, cancellationToken).ConfigureAwait(false);
@@ -983,7 +983,7 @@ internal sealed partial class ZiarnoVideoGenerator(
             }
             catch (LlmException ex) when (ShouldRetry(ex, attempt, ref timeouts, hasAlternative, out var delay))
             {
-                LogRetry(logger, ex.Provider, ex.Model, ex.Kind, attempt + 1, (long)delay.TotalMilliseconds);
+                LogRetry(logger, ex.Provider, ex.ProviderModel ?? ex.ModelAlias, ex.Kind, attempt + 1, (long)delay.TotalMilliseconds);
                 await Task.Delay(delay, time, cancellationToken).ConfigureAwait(false);
             }
         }

@@ -528,7 +528,8 @@ public static partial class PiiMasker
             return "";
         }
 
-        var result = Iban().Replace(text, AccountPlaceholder);
+        // First the texts written in JSON with escape sequences: a number after "\n" or "\u00A0" has a letter or a digit of the code right before it.
+        var result = Iban().Replace(JsonEscapes.Replace(text, Mask), AccountPlaceholder);
         result = Nrb().Replace(result, AccountPlaceholder);
         result = Pesel().Replace(result, PeselPlaceholder);
         return Token().Replace(result, TokenPlaceholder);

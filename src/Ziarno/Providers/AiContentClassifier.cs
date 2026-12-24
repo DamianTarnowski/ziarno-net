@@ -250,7 +250,7 @@ public sealed partial class AiContentClassifier
     private static string Normalize(string text)
     {
         var normalized = new StringBuilder(text.Length);
-        foreach (var rune in text.Normalize(NormalizationForm.FormKC).EnumerateRunes())
+        foreach (var rune in ComposedLetters.Join(text.Normalize(NormalizationForm.FormKC)).EnumerateRunes())
             if (Rune.GetUnicodeCategory(rune) != UnicodeCategory.Format) normalized.Append(rune.ToString());
         return Whitespace().Replace(WrappedWord().Replace(normalized.ToString(), ""), " ");
     }

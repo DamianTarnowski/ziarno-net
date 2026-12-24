@@ -51,6 +51,7 @@ internal sealed class GeminiLiveTranslator(string idPrefix = "gemini_")
     private bool _interrupted;
     private bool _interruptedEarly;   // the turn in progress was interrupted before its first output, and nothing has closed it yet
     private string? _cancelReason;
+    private bool? _cancelNext;   // the response to input sent by the application: false = the model owes it, true = cancelled before it started
     private UsageDetails? _usage;
 
     /// <summary>Whether a model turn is in progress (from the first output fragment to <c>turnComplete</c>).</summary>
@@ -64,7 +65,11 @@ internal sealed class GeminiLiveTranslator(string idPrefix = "gemini_")
     public bool UserTurnOpen { get; private set; }
 
     /// <summary>The client sent input that the model will respond to (text, a push-to-talk utterance, a tool result).</summary>
-    public void OpenUserTurn() => UserInput();
+    public void OpenUserTurn()
+    {
+        UserInput();
+        _cancelNext = false;
+    }
 
     /// <summary>Whether the conversation has had any turn yet (reconfiguring without a resumption handle would lose the history).</summary>
     public bool HadTurn { get; private set; }
@@ -249,6 +254,11 @@ internal sealed class GeminiLiveTranslator(string idPrefix = "gemini_")
                 _speechInResponse = true;
                 list.Add(new SpeechActivityRealtimeServerMessage(ZiarnoRealtimeMessageTypes.SpeechStarted));
             }
+            else if (list.Count == 0)
+            {
+                // The start of speech has been reported already, but an application that passes the raw frames on needs this one too.
+                list.Add(Message(RealtimeServerMessageType.RawContentOnly));
+            }
 
             // Also before the first output fragment (the model is still thinking): a turn closed by turnComplete with thought usage then has
             // status cancelled, not completed.
@@ -292,10 +302,18 @@ internal sealed class GeminiLiveTranslator(string idPrefix = "gemini_")
     /// <summary>
     /// The application cancels the current response (null, or its id). Gemini Live has no command to interrupt a turn: further fragments of this turn do not reach the
     /// application, and the turn ends with status <c>cancelled</c> (reason <c>client_cancelled</c>); Gemini still bills the tokens generated
-    /// until the end of the turn (they are in the usage).
+    /// until the end of the turn (they are in the usage). Gemini does not report the start of a response before its first fragment, so a cancellation
+    /// while the model thinks about a sent text, a push-to-talk utterance or a tool result concerns the response that is still to come. With speech
+    /// detection nobody knows whether the user has finished speaking, so there a cancellation without a response does nothing.
     /// </summary>
     public bool CancelResponse(string? responseId)
     {
+        if (!ResponseActive && responseId is null && _cancelNext is not null)
+        {
+            _cancelNext = true;
+            return true;
+        }
+
         if (!ResponseActive || (responseId is not null && responseId != _responseId))
         {
             return false;
@@ -354,6 +372,7 @@ internal sealed class GeminiLiveTranslator(string idPrefix = "gemini_")
     {
         UserTurnOpen = true;
         _interruptedEarly = false;
+        _cancelNext = null;
     }
 
     /// <summary>Start of a model turn (once); false when the application interrupted the turn and its output must be skipped.</summary>
@@ -369,6 +388,12 @@ internal sealed class GeminiLiveTranslator(string idPrefix = "gemini_")
             }
 
             _interruptedEarly = false;
+            if (_cancelNext is true)
+            {
+                _cancelReason ??= "client_cancelled";
+            }
+
+            _cancelNext = null;
             UserTurnOpen &= _interrupted; // interrupted before it said anything: the user is still waiting for a response
             CompleteInput(list);
             HadTurn = true;

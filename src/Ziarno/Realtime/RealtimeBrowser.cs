@@ -128,14 +128,17 @@ public sealed record RealtimeToolCall(string Name, string? Arguments, string? Ca
 /// <summary>How a tool call from the browser ended.</summary>
 public enum RealtimeToolStatus
 {
+    /// <summary>No status, for example a stored output without this field. Never returned by Ziarno.</summary>
+    Unknown = 0,
+
     /// <summary>The tool ran; <see cref="RealtimeToolOutput.Output"/> is the result for the model.</summary>
-    Executed,
+    Executed = 1,
 
     /// <summary>The tool threw an exception or the arguments were invalid — <see cref="RealtimeToolOutput.Output"/> describes the error for the model.</summary>
-    Failed,
+    Failed = 2,
 
     /// <summary>The tool is not in the set declared to the model (for example the browser supplied its own) — nothing ran.</summary>
-    Rejected,
+    Rejected = 3,
 }
 
 /// <summary>

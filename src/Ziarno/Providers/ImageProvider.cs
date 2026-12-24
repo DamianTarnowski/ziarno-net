@@ -16,6 +16,7 @@ namespace Ziarno.Providers;
 /// Whether it returns exactly the requested size in pixels (OpenAI does). Gemini Image receives only the aspect ratio and resolution and
 /// picks the pixels itself (for example 1264×848 for 3:2 at 1K) — a task with an exact <c>Size</c> on such a model produces a startup warning.
 /// </param>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public sealed record ImageCapabilities(
     IReadOnlyCollection<string> Formats,
     int MaxImagesPerRequest = 1,
@@ -33,6 +34,7 @@ public sealed record ImageCapabilities(
 /// (paid). The check must prove the key and access to the model (Azure: the deployment) and, if the provider reveals it, the
 /// billing state, and must cost nothing.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public interface IImageModelProbe
 {
     /// <summary>Checks the model; a failure (key, missing model or deployment, billing, network) is an <see cref="LlmException"/>.</summary>

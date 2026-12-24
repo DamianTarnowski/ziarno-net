@@ -10,6 +10,8 @@ namespace Ziarno.Tools;
 /// </summary>
 internal static class StableToolSet
 {
+    private static readonly Lock Gate = new();
+
     /// <summary>Names stored with the question; null means no record or an unreadable one.</summary>
     public static IReadOnlyList<string>? Read(ChatMessage message)
     {
@@ -73,9 +75,15 @@ internal static class StableToolSet
         var question = messages[turn];
         if (added.Count > 0 || Read(question) is null)
         {
-            // Text, not an object: it survives every way of storing the conversation.
-            (question.AdditionalProperties ??= [])[ZiarnoKeys.ToolSet] = new JsonArray(
-                [.. (Read(question) ?? []).Concat(added).Select(n => (JsonNode?)JsonValue.Create(n))]).ToJsonString();
+            // A new dictionary: another call may be reading or changing the one of the same question at this moment.
+            lock (Gate)
+            {
+                var properties = question.AdditionalProperties?.Clone() ?? [];
+                // Text, not an object: it survives every way of storing the conversation.
+                properties[ZiarnoKeys.ToolSet] = new JsonArray(
+                    [.. (Read(question) ?? []).Union(added, StringComparer.Ordinal).Select(n => (JsonNode?)JsonValue.Create(n))]).ToJsonString();
+                question.AdditionalProperties = properties;
+            }
         }
 
         var clone = options.Clone();

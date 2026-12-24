@@ -84,6 +84,7 @@ internal static partial class ResponsesRequest
             body["input"] = BuildInput(messages, model, settings.ProviderName, binding);
         }
 
+        AskForJson(body);
         if (stream)
         {
             body["stream"] = true;
@@ -92,11 +93,36 @@ internal static partial class ResponsesRequest
         return body;
     }
 
+    /// <summary>
+    /// <c>json_object</c> without the word "JSON" in the input messages is refused with a 400, and the instructions field does not count. The
+    /// request comes last, so the beginning of the conversation stays the same for the prompt cache.
+    /// </summary>
+    private static void AskForJson(JsonObject body)
+    {
+        if (body["text"] is JsonObject text && text["format"] is JsonObject format && Str(format["type"]) == "json_object"
+            && body["input"] is JsonArray input && !input.OfType<JsonObject>().Any(MentionsJson))
+        {
+            input.AddNode(new JsonObject
+            {
+                ["role"] = "developer",
+                ["content"] = ChatCompletionsRequest.FormatInstruction(ChatResponseFormat.Json, StructuredOutputMode.JsonSchema),
+            });
+        }
+
+        static bool MentionsJson(JsonObject message) => message["content"] switch
+        {
+            JsonArray parts => parts.OfType<JsonObject>().Any(p => Mentions(Str(p["text"]))),
+            var content => Mentions(Str(content)),
+        };
+
+        static bool Mentions(string? text) => text?.Contains("json", StringComparison.OrdinalIgnoreCase) == true;
+    }
+
     internal static JsonArray BuildInput(IEnumerable<ChatMessage> messages, string model, string provider, string? binding = null)
     {
         var input = new JsonArray();
         var cachePoints = OpenAIModels.IsGpt6(model);
-        foreach (var message in messages)
+        foreach (var message in ToolResultTurns.Separate(messages))
         {
             if (message.Role == ChatRole.System || message.Role.Value == "developer")
             {
@@ -120,16 +146,11 @@ internal static partial class ResponsesRequest
             }
             else
             {
-                // User (and unusual roles): content plus any function results inserted by the application.
+                // User (and unusual roles).
                 var parts = UserParts(message.Contents, cachePoints);
                 if (parts.Count > 0)
                 {
                     input.AddNode(new JsonObject { ["role"] = "user", ["content"] = parts });
-                }
-
-                foreach (var result in message.Contents.OfType<FunctionResultContent>())
-                {
-                    input.AddNode(FunctionOutput(result));
                 }
             }
         }
@@ -448,6 +469,7 @@ internal static partial class ResponsesRequest
     /// <summary>Function result: text, or an array of parts (input_text / input_image / input_file) when the tool returns files/images.</summary>
     private static JsonNode FunctionOutputValue(object? result)
     {
+        result = ZiarnoJson.RestoreToolResult(result);
         IEnumerable<AIContent>? contents = result switch
         {
             TextContent => null,
@@ -664,7 +686,12 @@ internal static partial class ResponsesRequest
 
     private static JsonObject FunctionTool(AIFunctionDeclaration function, bool strict)
     {
-        var (schema, isStrict) = Schema(function.JsonSchema, strict);
+        var (schema, isStrict) = Schema(function.JsonSchema, strict && !StrictSchema.HasParameterThatCanOnlyBeOmitted(function.JsonSchema));
+        if (isStrict)
+        {
+            DateFormatHints.Apply(schema);   // the enforced format alone lets a small model write a valid date with a wrong year
+        }
+
         var node = new JsonObject
         {
             ["type"] = "function",

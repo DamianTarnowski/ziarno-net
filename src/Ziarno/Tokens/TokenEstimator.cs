@@ -96,7 +96,8 @@ public sealed class TokenEstimator
 
             // Claude counts the full reasoning of earlier turns as input, although it returns the blocks empty; other providers do not receive these blocks.
             total += Profile.Family == TokenProfile.Claude.Family
-                ? Math.Max(reasoningText, Compaction.CompactionTokens.KeptReasoning(message)) : reasoningText;
+                ? Math.Max(reasoningText, Compaction.CompactionTokens.KeptReasoning(message)) + Compaction.CompactionTokens.ServerToolResults(message)
+                : reasoningText;
         }
 
         var effectiveTools = onDemand is not null
@@ -157,9 +158,12 @@ public sealed class TokenEstimator
         TextContent text => EstimateText(text.Text),
         TextReasoningContent reasoning => EstimateText(reasoning.Text),
         FunctionCallContent call => Profile.MessageOverhead + EstimateText(call.Name) + EstimateText(ZiarnoJson.SerializeArguments(call.Arguments)),
-        FunctionResultContent { Result: DataContent or UriContent } result => Profile.MessageOverhead + MediaTokens(result.Result as AIContent),
-        FunctionResultContent { Result: IEnumerable<AIContent> parts } => Profile.MessageOverhead + parts.Sum(EstimateContent),
-        FunctionResultContent result => Profile.MessageOverhead + EstimateText(ZiarnoJson.ToolResultToString(result.Result)),
+        FunctionResultContent result => Profile.MessageOverhead + ZiarnoJson.RestoreToolResult(result.Result) switch
+        {
+            AIContent file and (DataContent or UriContent) => MediaTokens(file),
+            IEnumerable<AIContent> parts => parts.Sum(EstimateContent),
+            var value => EstimateText(ZiarnoJson.ToolResultToString(value)),
+        },
         DataContent or UriContent or HostedFileContent => MediaTokens(content),
         _ => 0,
     };
@@ -181,7 +185,7 @@ public sealed class TokenEstimator
     };
 
     private static bool IsMedia(AIContent content) =>
-        content is DataContent or UriContent or HostedFileContent || content is FunctionResultContent { Result: AIContent or IEnumerable<AIContent> };
+        content is DataContent or UriContent or HostedFileContent || (content is FunctionResultContent result && ZiarnoJson.RestoreToolResult(result.Result) is AIContent or IEnumerable<AIContent>);
 }
 
 /// <summary>

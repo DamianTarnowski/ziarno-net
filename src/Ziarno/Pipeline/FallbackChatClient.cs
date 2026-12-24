@@ -46,7 +46,12 @@ internal sealed partial class FallbackChatClient(
                 var response = await FailoverAlternatives.Start(Alternative(order, i), () => candidate.GetResponseAsync(history, options, cancellationToken))
                     .ConfigureAwait(false);
                 health.Success(candidate.Route.ModelAlias);
-                return response;
+                if (!failover.OnContentFilter || i == order.Count - 1 || !IsBlocked(response.FinishReason, response.Messages.SelectMany(m => m.Contents)))
+                {
+                    return response;
+                }
+
+                last = await BlockedAsync(candidate.Route, response.AdditionalProperties, response.ModelId, response.Usage, streaming: false, options).ConfigureAwait(false);
             }
             catch (LlmException ex) when (CanFailover(ex) || StopsOnBillingFailure(ex))
             {
@@ -98,6 +103,8 @@ internal sealed partial class FallbackChatClient(
             var hasAlternative = Alternative(order, i);
             var yielded = false;
             var failed = false;
+            // With OnContentFilter the updates without content wait: a block comes as the end of an answer that had none.
+            var held = failover.OnContentFilter && i < order.Count - 1 ? new List<ChatResponseUpdate>() : null;
             await using (var updates = candidate.GetStreamingResponseAsync(history, options, cancellationToken)
                 .GetAsyncEnumerator(cancellationToken))
             {
@@ -145,8 +152,49 @@ internal sealed partial class FallbackChatClient(
                         break;
                     }
 
+                    if (held is not null)
+                    {
+                        held.Add(updates.Current);
+                        if (!updates.Current.Contents.Any(HasContent))
+                        {
+                            continue;
+                        }
+
+                        yielded = true;
+                        foreach (var update in held)
+                        {
+                            yield return update;
+                        }
+
+                        held = null;
+                        continue;
+                    }
+
                     yielded = true;
                     yield return updates.Current;
+                }
+            }
+
+            if (!failed && held is not null)
+            {
+                if (IsBlocked(held.LastOrDefault(u => u.FinishReason is not null)?.FinishReason, []))
+                {
+                    health.Success(candidate.Route.ModelAlias);
+                    var properties = new AdditionalPropertiesDictionary(held.SelectMany(u => u.AdditionalProperties ?? []).DistinctBy(p => p.Key));
+                    var usage = new UsageDetails();
+                    foreach (var part in held.SelectMany(u => u.Contents).OfType<UsageContent>())
+                    {
+                        usage.Add(part.Details);
+                    }
+
+                    last = await BlockedAsync(candidate.Route, properties, held.LastOrDefault(u => u.ModelId is not null)?.ModelId, usage, streaming: true, options)
+                        .ConfigureAwait(false);
+                    continue;
+                }
+
+                foreach (var update in held)
+                {
+                    yield return update;
                 }
             }
 
@@ -634,6 +682,38 @@ internal sealed partial class FallbackChatClient(
     private static Func<bool> Alternative(List<ModelDefaultsChatClient> order, int index) =>
         index < order.Count - 1 ? FailoverAlternatives.Yes : FailoverAlternatives.No;
 
+    /// <summary>
+    /// A block that the provider reports as the end of an answer (Gemini <c>SAFETY</c>, <c>content_filter</c>, a refusal of Claude) instead of an
+    /// error. With any content it stays the answer, because answers of two models are not stitched together.
+    /// </summary>
+    private static bool IsBlocked(ChatFinishReason? finish, IEnumerable<AIContent> contents) =>
+        finish == ChatFinishReason.ContentFilter && !contents.Any(HasContent);
+
+    private static bool HasContent(AIContent content) => content switch
+    {
+        UsageContent => false,
+        TextContent text => !string.IsNullOrEmpty(text.Text),
+        TextReasoningContent reasoning => !string.IsNullOrEmpty(reasoning.Text),
+        _ => true,
+    };
+
+    /// <summary>Records what the blocked answer cost and returns the reason for trying the next model.</summary>
+    private async Task<LlmException> BlockedAsync(
+        ModelRoute model, AdditionalPropertiesDictionary? properties, string? modelId, UsageDetails? usage, bool streaming, ChatOptions? options)
+    {
+        var error = new LlmException(LlmErrorKind.ContentFiltered, $"{model.Provider}: the answer was blocked by the content filter ({model.ModelId}).", model.Provider, model.ModelId);
+        LogFailover(logger, model.ModelAlias, error.Kind, error.Message);
+        if (reporter is not null)
+        {
+            var used = reporter.Success(route, properties, modelId, usage, TimeSpan.Zero, streaming);
+            used = ModelTransportObservation.AttributeCurrent(used, ModelTransportObservation.Read(properties));
+            await ReportAsync(used with { Model = model.ModelAlias, Provider = model.Provider, Operation = "abandoned", Success = false },
+                Budgets.LlmBudget.Resolve(options)).ConfigureAwait(false);
+        }
+
+        return error;
+    }
+
     private bool StopsOnBillingFailure(LlmException error) => error.ChatRecovery == ChatRecoveryMode.Default && route.StopOnBillingFailure && error.IsProviderBillingFailure;
 
     private bool CanFailover(LlmException error) => error.ChatRecovery == ChatRecoveryMode.Default && (error.Kind switch
@@ -824,7 +904,7 @@ public sealed class ModelHealth(FailoverOptions options, TimeProvider time)
             }
 
             var hard = error.Kind is LlmErrorKind.QuotaExhausted or LlmErrorKind.Unauthorized;
-            if (hard || state.Failures >= options.BreakAfterFailures)
+            if (hard || state.Opens > 0 || state.Failures >= options.BreakAfterFailures)
             {
                 var max = Math.Max(options.BreakSeconds, options.MaxBreakSeconds);
                 var seconds = hard ? max : Math.Min(max, options.BreakSeconds * Math.Pow(2, Math.Min(state.Opens, 20)));

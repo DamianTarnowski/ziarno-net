@@ -288,6 +288,20 @@ public sealed class UnionToolTests
     }
 
     [Fact]
+    public void Union_is_read_also_with_options_that_refuse_unknown_fields()
+    {
+        var strict = new JsonSerializerOptions(UnieJson.Default.Options) { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow };
+        var plan = UnionJson.ForStructuredOutput<PozycjaKosztorysu>(strict)!;
+        var info = (JsonTypeInfo<PozycjaKosztorysu>)plan.SerializerOptions.GetTypeInfo(typeof(PozycjaKosztorysu));
+
+        var read = JsonSerializer.Deserialize("""{"nazwa":"Kabel","ilosc":2,"zrodlo":{"case":"Zalozenie","opis":"x","minimum":1,"maksimum":3},"alternatywa":null}""", info)!;
+
+        Assert.IsType<Zalozenie>(read.Zrodlo.Value);
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize("""{"nazwa":"Kabel","ilosc":2,"zrodlo":{"case":"Zalozenie","opis":"x","minimum":1,"maksimum":3,"inne":1},"alternatywa":null}""", info));
+        Assert.DoesNotContain("\"case\"", JsonSerializer.Serialize(new Zalozenie("x", 1, 3), plan.SerializerOptions.GetTypeInfo(typeof(Zalozenie))), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Structured_output_of_a_union_with_a_dictionary_or_under_a_list_throws_a_described_exception_before_the_model_call()
     {
         var error = Assert.Throws<NotSupportedException>(() => UnionJson.ForStructuredOutput<RekordZeSlownikiem>(UnieJson.Default.Options));

@@ -241,4 +241,31 @@ public sealed class PiiRedactionAndAuditTests
         Assert.True(PolishIds.IsValidLuhn(number));
         Assert.Equal(expected, PolishIds.IsValidPaymentCard(number));
     }
+
+    [Theory]
+    [InlineData("tel. +48601 234 567", "tel. [phone]")]
+    [InlineData("tel. +48601-234-567.", "tel. [phone].")]
+    [InlineData("tel. +48601.234.567 rano", "tel. [phone] rano")]
+    [InlineData("tel. (+48)601 234 567", "tel. [phone]")]
+    [InlineData("tel. +4822 621 00 00", "tel. [phone]")]
+    [InlineData("tel. +4930 1234 5678", "tel. [phone]")]
+    [InlineData("tel. +48601 234 567 00-950 Warszawa", "tel. [phone] 00-950 Warszawa")]
+    [InlineData("tel. +48601 234 567 602 345 678", "tel. [phone] [phone]")]
+    [InlineData("termin +2026-12-24", "termin +2026-12-24")]
+    [InlineData("-jan.kowalski@firma.pl", "-[email]")]
+    [InlineData("_jan.kowalski@firma.pl_", "_[email]_")]
+    [InlineData("jan@firma.pl- pilne", "[email]- pilne")]
+    [InlineData("...jan@firma.pl-", "...[email]-")]
+    [InlineData("firma-jan@firma.pl", "[email]")]
+    [InlineData("jan@firma.pl-x.com", "[email]")]
+    [InlineData("jan@firma.pl.", "[email].")]
+    public void Phone_glued_to_its_country_code_and_email_next_to_punctuation_are_masked(string text, string expected) =>
+        Assert.Equal(expected, PiiMasker.Mask(text, PiiMaskOptions.PersonalData).RedactedText);
+
+    [Fact]
+    public void Masking_of_escaped_text_takes_linear_time()
+    {
+        LinearTime.Check("hyphens without an address", 5000, static n => string.Concat(Enumerable.Repeat("a-", n)), static text => PiiMasker.Audit(text, PiiMaskOptions.StrictPrivacy));
+        LinearTime.Check("quotation marks without a pair", 5000, static n => "\"" + string.Concat(Enumerable.Repeat("\\\"", n)), static text => PiiMasker.Audit(text, PiiMaskOptions.StrictPrivacy));
+    }
 }

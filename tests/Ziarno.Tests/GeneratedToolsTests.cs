@@ -310,11 +310,19 @@ public sealed class GeneratedToolsTests
     [InlineData("Some Name")]
     [InlineData("Nip2Kod")]
     [InlineData("_prywatne")]
+    [InlineData("NIP")]
+    [InlineData("credit_limit")]
+    [InlineData("order66items2Go")]
+    [InlineData("żółwŁapa")]
+    [InlineData("1st")]
     public void Naming_policies_match_System_Text_Json(string name)
     {
         Assert.Equal(JsonNamingPolicy.CamelCase.ConvertName(name), JsonContextInfo.CamelCase(name));
         Assert.Equal(JsonNamingPolicy.SnakeCaseLower.ConvertName(name), JsonContextInfo.Separated(name, '_', lowercase: true));
         Assert.Equal(JsonNamingPolicy.SnakeCaseUpper.ConvertName(name), JsonContextInfo.Separated(name, '_', lowercase: false));
         Assert.Equal(JsonNamingPolicy.KebabCaseLower.ConvertName(name), JsonContextInfo.Separated(name, '-', lowercase: true));
+#if NET11_0_OR_GREATER
+        Assert.Equal(JsonNamingPolicy.PascalCase.ConvertName(name), JsonContextInfo.PascalCase(name));
+#endif
     }
 }

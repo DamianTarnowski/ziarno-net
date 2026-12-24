@@ -595,14 +595,16 @@ public sealed class DurableAgentRunModelTurnTests
         using var host = Host(provider);
         var store = new InMemoryAgentRunStore();
         var client = new SlowClient(Client(host).Chat("default"), stop.Cancel);
+        var writes = 0;
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            new DurableAgentRunner(client, new TokenHonouringStore(store), new Toolbox()).StartOrResumeAsync(Request(), stop.Token));
+            new DurableAgentRunner(client, new TokenHonouringStore(store), new Toolbox().Write(WriteFunction(() => writes++), trusted: true)).StartOrResumeAsync(Request(), stop.Token));
 
         var run = Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct));
         Assert.Equal((AgentRunStatus.Running, null), (run.Status, run.LeaseOwner));
         Assert.Single(run.PendingToolCalls);
         Assert.True(run.TotalCost > 0m);
+        Assert.Equal((0, 1), (writes, provider.Requests.Count));
     }
 
     /// <summary>Recording the usage takes longer than the store has for saving; the time for saving starts only after it.</summary>

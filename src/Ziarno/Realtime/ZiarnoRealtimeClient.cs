@@ -182,7 +182,10 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
     private readonly IRealtimeClientSession _inner;
     private readonly RealtimeTaskRoute _route;
     private readonly RealtimeModelRoute _candidate;
-    private RealtimeSessionOptions? _codeOptions;
+    private const int MaxKeptUpdates = 16;
+
+    // Options from code: from the start, and then after every sent change that the provider did not refuse. The next change goes on top of the last one.
+    private readonly List<(string? Update, RealtimeSessionOptions? Code)> _codeOptions;
     private readonly UsageReporter _reporter;
     private readonly ILlmBudget? _budget;
     private readonly BudgetSubject? _payer;
@@ -224,7 +227,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         _inner = inner;
         _route = route;
         _candidate = candidate;
-        _codeOptions = codeOptions;
+        _codeOptions = [(null, codeOptions)];
         _reporter = reporter;
         _budget = budget;
         _payer = payer;
@@ -305,17 +308,51 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
             // Configuration change during the session: the same merge rule as when establishing it, so the voice, transcription model and limits
             // from configuration do not disappear when the application gives only new instructions.
             // The update gives only the changed fields: the other options from code (instructions, disabled VAD, audio format) stay as established.
-            var code = RealtimeCatalog.Overlay(_codeOptions, update.Options);
-            var merged = RealtimeCatalog.Merge(_route, _candidate, code);
-            _codeOptions = code;
-            message = new SessionUpdateRealtimeClientMessage(merged)
+            // The identifier comes back in the error of the provider (OpenAI, Azure) and tells which change was refused.
+            var id = update.MessageId is { Length: > 0 } given ? given : "ziarno_" + Guid.NewGuid().ToString("N");
+            RealtimeSessionOptions merged;
+            lock (_codeOptions)
             {
-                MessageId = update.MessageId,
-                RawRepresentation = update.RawRepresentation,
-            };
+                var code = RealtimeCatalog.Overlay(_codeOptions[^1].Code, update.Options);
+                merged = RealtimeCatalog.Merge(_route, _candidate, code);
+                _codeOptions.Add((id, code));
+                if (_codeOptions.Count > MaxKeptUpdates)
+                {
+                    _codeOptions.RemoveAt(0);
+                }
+            }
+
+            return UpdateAsync(
+                new SessionUpdateRealtimeClientMessage(merged) { MessageId = id, RawRepresentation = update.RawRepresentation }, id, cancellationToken);
         }
 
         return SendCoreAsync(message, cancellationToken);
+    }
+
+    private async Task UpdateAsync(SessionUpdateRealtimeClientMessage message, string id, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await SendCoreAsync(message, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            ForgetUpdate(id);
+            throw;
+        }
+    }
+
+    /// <summary>A refused change of the settings: the next one must not carry the field that the provider did not accept, or it would be refused too.</summary>
+    private void ForgetUpdate(string id)
+    {
+        lock (_codeOptions)
+        {
+            var index = _codeOptions.FindLastIndex(o => o.Update == id);
+            if (index >= 0 && _codeOptions.Count > 1)
+            {
+                _codeOptions.RemoveAt(index);
+            }
+        }
     }
 
     /// <summary>Sends to the provider and fills the model fields in errors (sending during a conversation can fail too).</summary>
@@ -401,6 +438,11 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
             }
 
             var message = enumerator.Current;
+            if (message is ErrorRealtimeServerMessage { OriginatingMessageId: { } refused })
+            {
+                ForgetUpdate(refused);
+            }
+
             if (!ReferenceEquals(message, _settled))
             {
                 var finished = FinishedResponse.In(message);

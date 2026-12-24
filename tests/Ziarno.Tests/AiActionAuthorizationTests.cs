@@ -11,8 +11,11 @@ public sealed class AiActionAuthorizationTests
     {
         public List<AiAuditEvent> Events { get; } = [];
 
+        public Action? OnRecord { get; set; }
+
         public ValueTask RecordAsync(AiAuditEvent auditEvent, CancellationToken cancellationToken)
         {
+            OnRecord?.Invoke();
             Events.Add(auditEvent);
             return ValueTask.CompletedTask;
         }
@@ -89,5 +92,40 @@ public sealed class AiActionAuthorizationTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => new AiActionAuthorization(new byte[32]).AuthorizeQueueAsync(
             action, new string('A', 20_000), new AiAuditContext("t1", "u1", "s1"), new Sink(), _ => ValueTask.FromResult(policy),
             (_, _) => ValueTask.FromResult(true), TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>The audit or the policy failed right before the action itself: nothing has started, so the same consent allows it again.</summary>
+    [Theory]
+    [InlineData("audit")]
+    [InlineData("policy")]
+    [InlineData("cancelled")]
+    public async Task Approved_action_that_did_not_start_runs_on_the_next_attempt(string broken)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (gate, action, policy, actor, token) = await ApprovedAsync(ct);
+        var (journal, effects, policyReads) = (new InMemoryToolExecutionJournal(), 0, 0);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var sink = new Sink
+        {
+            OnRecord = broken switch
+            {
+                "audit" => () => throw new IOException("The audit database is restarting."),
+                "cancelled" => stop.Cancel,
+                _ => null,
+            },
+        };
+        Task<ToolStoredResult> Run(CancellationToken token2) => gate.ExecuteAsync(action, token, journal, actor, sink,
+            _ => ++policyReads == 2 && broken == "policy" ? throw new TimeoutException("The policy database is restarting.") : ValueTask.FromResult(policy),
+            (_, _) => ValueTask.FromResult(true),
+            (_, _) => { effects++; return Task.FromResult(ToolStoredResult.FromValue("sent")); }, cancellationToken: token2);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => Run(stop.Token));
+        Assert.Equal(0, effects);
+        sink.OnRecord = null;
+        await Run(ct);
+        await Run(ct);   // the third attempt gets the saved result
+
+        Assert.Equal(1, effects);
+        Assert.Equal(ToolExecutionState.Succeeded, (await journal.GetAsync("t1", action.ExecutionId, ct))?.State);
     }
 }

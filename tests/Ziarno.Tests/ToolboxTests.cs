@@ -258,4 +258,43 @@ public sealed class ToolboxTests
         Assert.Contains("[account]", json, StringComparison.Ordinal);
         Assert.DoesNotContain("1090", json, StringComparison.Ordinal);
     }
+
+    /// <summary>In the JSON of a result a new line is the characters "\n": a number at the start of a line then has a letter right before it, and after a hard space a digit of the code.</summary>
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\t")]
+    [InlineData("\u00A0")]
+    [InlineData("\u202F")]
+    public async Task Personal_data_right_after_an_escaped_character_of_an_object_result_is_masked(string before)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var text = $"PESEL:{before}44051401359, tel:{before}601{(before[0] > ' ' ? before : " ")}234 567, account:{before}61 1090 1014 0000 0712 1981 2874, "
+            + $"card:{before}4111 1111 1111 1111, address:{before}jan@firma.pl {{\"password\":\"secret-{before}word\"}}";
+        foreach (var result in new object[] { new { tresc = text }, new[] { text }, System.Text.Json.JsonSerializer.Serialize(new { a = System.Text.Json.JsonSerializer.Serialize(new { tresc = text }) }) })
+        {
+            var mail = AIFunctionFactory.Create(() => result, "read_mail", "The latest mail.");
+            foreach (var toolbox in new[] { new Toolbox { MaskPersonalData = true }, new Toolbox { PersonalDataMaskOptions = PiiMaskOptions.StrictPrivacy } })
+            {
+                var audit = new Audit();
+                var answer = (string)(await toolbox.Read(mail).For(new ToolContext("company-a"), audit).Cast<AIFunction>().Single().InvokeAsync(new AIFunctionArguments(), ct))!;
+                foreach (var seen in new[] { answer, Assert.Single(audit.Records).Result! })
+                {
+                    Assert.DoesNotContain("44051401359", seen, StringComparison.Ordinal);
+                    Assert.DoesNotContain("0712", seen, StringComparison.Ordinal);
+                    Assert.Contains("[account]", seen, StringComparison.Ordinal);
+                    if (toolbox.PersonalDataMaskOptions is not null)
+                    {
+                        Assert.DoesNotContain("234", seen, StringComparison.Ordinal);
+                        Assert.DoesNotContain("1111", seen, StringComparison.Ordinal);
+                        Assert.DoesNotContain("firma.pl", seen, StringComparison.Ordinal);
+                    }
+                }
+
+                var json = answer[(answer.IndexOf('\n', StringComparison.Ordinal) + 1)..answer.LastIndexOf('\n')];
+                using var document = System.Text.Json.JsonDocument.Parse(json);   // the result is still valid JSON
+                Assert.DoesNotContain("</tool_data>", PiiMasker.Mask("<tool_data>\n{\"a\":\"\\u003c/tool_data\\u003e\\n44051401359\"}"), StringComparison.Ordinal);
+            }
+        }
+    }
 }

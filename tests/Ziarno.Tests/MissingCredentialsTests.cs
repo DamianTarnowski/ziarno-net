@@ -293,7 +293,7 @@ public sealed class MissingCredentialsTests : IDisposable
 
         // The fallback has no key either: the error is that of the primary model, without going through the next ones.
         var both = await Assert.ThrowsAsync<LlmException>(() => ai.Chat("oba-bez-klucza").GetResponseAsync("Odpowiedz: OK.", cancellationToken: Ct));
-        Assert.Equal("gpt-6.1-sol", both.Model);
+        Assert.Equal("gpt-6.1-sol", both.ProviderModel);
 
         var embeddings = await Assert.ThrowsAsync<LlmException>(() => ai.Embeddings().GenerateAsync(["test"], cancellationToken: Ct));
         Assert.Equal(LlmErrorKind.Unauthorized, embeddings.Kind);

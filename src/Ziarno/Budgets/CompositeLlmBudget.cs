@@ -13,6 +13,7 @@ using Ziarno.Tools;
 namespace Ziarno.Budgets;
 
 /// <summary>Enforcement mode of a single tier in <see cref="CompositeLlmBudget"/>.</summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public enum BudgetTierMode
 {
     /// <summary>Exceeding this tier's limit rejects the request before HTTP and rolls back the reservations of earlier tiers.</summary>
@@ -23,6 +24,7 @@ public enum BudgetTierMode
 }
 
 /// <summary>Event raised when the limit is exceeded in a tier running in <see cref="BudgetTierMode.Monitor"/> mode.</summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public sealed record BudgetTierMonitorEvent(
     string TierName,
     BudgetRequest OriginalRequest,
@@ -33,6 +35,7 @@ public sealed record BudgetTierMonitorEvent(
 /// A single budget tier in <see cref="CompositeLlmBudget"/> (for example a shared tenant/user budget, a case budget or
 /// an organization budget).
 /// </summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public sealed class BudgetTier
 {
     public const int MaxNameChars = 64;
@@ -223,6 +226,7 @@ public sealed class BudgetTier
 /// handles durable reservations (<c>ExportDurableState</c>/<c>RestoreDurableReservation</c>/<c>SettleDurableAsync</c>), bound by a SHA-256
 /// fingerprint of the payer and by the tier names, without reflection (Native AOT).
 /// </summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public sealed partial class CompositeLlmBudget : ILlmBudget
 {
     public const int MaxTiers = 16;
@@ -230,6 +234,8 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
     public const int MaxDurableStateChars = 64 * 1024;
 
     private static readonly AsyncLocal<ActiveChainNode?> ActiveChain = new();
+
+    private static readonly AsyncLocal<bool> InMonitorObserver = new();
 
     private readonly BudgetTier[] _tiers;
     private readonly ReadOnlyCollection<BudgetTier> _readOnlyTiers;
@@ -288,7 +294,7 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
             throw new ArgumentException("A reservation request must specify the payer (Subject).", nameof(request));
         }
 
-        var previousChain = EnterActiveGuard();
+        var chain = EnterActiveGuard();
         var reserved = new List<ReservedTierEntry>(_tiers.Length);
         List<(BudgetTier Tier, BudgetRequest Mapped, LlmException Exception)>? pendingMonitorEvents = null;
 
@@ -382,7 +388,7 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
         }
         finally
         {
-            ActiveChain.Value = previousChain;
+            Leave(chain);
         }
     }
 
@@ -396,7 +402,7 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
         }
 
         var normalizedActual = Math.Max(0m, actualCost);
-        var previousChain = EnterActiveGuard();
+        var chain = EnterActiveGuard();
         List<Exception>? failures = null;
 
         try
@@ -422,7 +428,7 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
         }
         finally
         {
-            ActiveChain.Value = previousChain;
+            Leave(chain);
         }
 
         ThrowIfAnyFailures(failures);
@@ -445,7 +451,7 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
             return null;
         }
 
-        var previousChain = EnterActiveGuard();
+        var chain = EnterActiveGuard();
         try
         {
             var wireEntries = new CompositeDurableEntry[state.Entries.Length];
@@ -483,7 +489,7 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
         }
         finally
         {
-            ActiveChain.Value = previousChain;
+            Leave(chain);
         }
     }
 
@@ -525,7 +531,7 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
             return null;
         }
 
-        var previousChain = EnterActiveGuard();
+        var chain = EnterActiveGuard();
         try
         {
             var restored = new ReservedTierEntry[wire.Entries.Length];
@@ -589,7 +595,7 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
         }
         finally
         {
-            ActiveChain.Value = previousChain;
+            Leave(chain);
         }
     }
 
@@ -606,7 +612,7 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
         }
 
         var normalizedActual = Math.Max(0m, actualCost);
-        var previousChain = EnterActiveGuard();
+        var chain = EnterActiveGuard();
         List<Exception>? failures = null;
 
         try
@@ -657,7 +663,7 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
         }
         finally
         {
-            ActiveChain.Value = previousChain;
+            Leave(chain);
         }
 
         ThrowIfAnyFailures(failures);
@@ -690,12 +696,18 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
         return state;
     }
 
-    private ActiveChainNode? EnterActiveGuard()
+    private ActiveChainNode EnterActiveGuard()
     {
         var previous = ActiveChain.Value;
         var depth = 0;
         for (var node = previous; node is not null; node = node.Parent)
         {
+            // Work started in the background by an observer inherits the chain, but the operation it comes from may have ended.
+            if (!node.Active)
+            {
+                continue;
+            }
+
             if (ReferenceEquals(node.Budget, this))
             {
                 throw new InvalidOperationException("Cyclic nesting of CompositeLlmBudget detected.");
@@ -708,9 +720,19 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
             }
         }
 
-        ActiveChain.Value = new ActiveChainNode(this, previous);
-        return previous;
+        var entered = new ActiveChainNode(this, previous);
+        ActiveChain.Value = entered;
+        return entered;
     }
+
+    private static void Leave(ActiveChainNode node)
+    {
+        node.Active = false;
+        ActiveChain.Value = node.Parent;
+    }
+
+    /// <summary>A budget observer runs outside the budget operation, so a model call it makes is not a cycle. Only in an async method, which restores the flow.</summary>
+    internal static void LeaveForObserver() => ActiveChain.Value = null;
 
     private static string ComputeSubjectFingerprint(BudgetSubject subject)
     {
@@ -763,11 +785,14 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
         LlmException exception,
         CancellationToken cancellationToken)
     {
-        if (tier.OnMonitorExceededAsync is not { } handler)
+        // A model call made by the observer is over the same limit; reporting it again would never end.
+        if (tier.OnMonitorExceededAsync is not { } handler || InMonitorObserver.Value)
         {
             return;
         }
 
+        InMonitorObserver.Value = true;
+        LeaveForObserver();
         try
         {
             await handler(new BudgetTierMonitorEvent(tier.Name, original, mapped, exception), cancellationToken).ConfigureAwait(false);
@@ -803,7 +828,14 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
     [LoggerMessage(Level = LogLevel.Warning, Message = "The Monitor mode observer of budget tier {Tier} ({Tenant}) threw an exception")]
     private static partial void LogMonitorCallbackFailed(ILogger logger, string tier, string tenant, LoggedException exception);
 
-    private sealed record ActiveChainNode(CompositeLlmBudget Budget, ActiveChainNode? Parent);
+    private sealed class ActiveChainNode(CompositeLlmBudget budget, ActiveChainNode? parent)
+    {
+        public CompositeLlmBudget Budget { get; } = budget;
+
+        public ActiveChainNode? Parent { get; } = parent;
+
+        public volatile bool Active = true;
+    }
 
     private readonly record struct ReservedTierEntry(int TierIndex, BudgetRequest MappedRequest, BudgetReservation Reservation);
 

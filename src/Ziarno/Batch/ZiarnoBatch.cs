@@ -145,7 +145,15 @@ internal sealed partial class ZiarnoBatch(
             .Select(r => new ProviderBatchRequest(r.CustomId, r.Messages, ModelDefaultsChatClient.Apply(r.Options, model)))
             .ToList();
 
-        var payer = LlmBudget.Subject ?? defaultPayer;
+        // A batch has one bill: the handle remembers the payer for the settlement of the results, which another process often collects.
+        var payers = list.Select(r => LlmBudget.Resolve(r.Options) ?? defaultPayer).Distinct().ToList();
+        if (payers.Count > 1)
+        {
+            throw new ArgumentException(
+                $"The batch of task '{route.Task}' has requests of different payers (WithBudget in the options). Send a separate batch for each payer.", nameof(requests));
+        }
+
+        var payer = payers[0];
         BudgetGuard.RequirePayer(payer, requirePayer, $"Batch {model.ModelAlias} (task {route.Task})");
         if (budget is not null && payer is not null && model.Pricing is { } pricing)
         {

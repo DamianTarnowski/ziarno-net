@@ -74,6 +74,18 @@ public sealed class TextToSpeechTaskOptions
     /// computed one (like the chat setting <c>Tasks:{t}:CheckTimeoutSeconds</c>). Not set — computed.
     /// </summary>
     public int? CheckTimeoutSeconds { get; set; }
+
+    /// <summary>
+    /// Required data residency of the task (for example <c>eu</c>; <c>any</c> is an exception from <see cref="ComplianceOptions.Residency"/>). It
+    /// applies to the primary and the fallback models. Not set: <see cref="ComplianceOptions.Residency"/>.
+    /// </summary>
+    public string? Residency { get; set; }
+
+    /// <summary>
+    /// Sensitive data: like <see cref="TaskOptions.Sensitive"/>, the task may use only <see cref="ModelOptions.Local"/> models, fallback models
+    /// included.
+    /// </summary>
+    public bool Sensitive { get; set; }
 }
 
 /// <summary>Transcription task: model, fallback models, language and hint.</summary>
@@ -98,4 +110,16 @@ public sealed class SpeechToTextTaskOptions
     /// computed one (like the chat setting <c>Tasks:{t}:CheckTimeoutSeconds</c>). Not set — computed.
     /// </summary>
     public int? CheckTimeoutSeconds { get; set; }
+
+    /// <summary>
+    /// Required data residency of the task (for example <c>eu</c>; <c>any</c> is an exception from <see cref="ComplianceOptions.Residency"/>). It
+    /// applies to the primary and the fallback models. Not set: <see cref="ComplianceOptions.Residency"/>.
+    /// </summary>
+    public string? Residency { get; set; }
+
+    /// <summary>
+    /// Sensitive data: like <see cref="TaskOptions.Sensitive"/>, the task may use only <see cref="ModelOptions.Local"/> models, fallback models
+    /// included.
+    /// </summary>
+    public bool Sensitive { get; set; }
 }

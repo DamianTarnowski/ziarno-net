@@ -122,7 +122,20 @@ internal sealed class AnthropicBatchProvider(AnthropicSettings settings, IHttpCl
             }
 
             using var document = JsonDocument.Parse(line);
-            yield return ParseResultElement(document.RootElement, provider, model);
+            yield return ParseResultLine(document.RootElement, provider, model);
+        }
+    }
+
+    /// <summary>One line of the results. A line that cannot be read is a failed item, so it does not take the other paid results away.</summary>
+    private static ProviderBatchResult ParseResultLine(JsonElement line, string provider, string model)
+    {
+        try
+        {
+            return ProviderHttp.ParseJson(line.GetRawText(), provider, model, root => ParseResultElement(root, provider, model));
+        }
+        catch (LlmException ex) when (Str(line, "custom_id") is { Length: > 0 } id)
+        {
+            return new ProviderBatchResult(id, BatchItemOutcome.Failed, null, ex) { Chargeability = BatchChargeability.PotentiallyBillable };
         }
     }
 
@@ -139,9 +152,11 @@ internal sealed class AnthropicBatchProvider(AnthropicSettings settings, IHttpCl
         switch (resultType)
         {
             case "succeeded" when result.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object:
+                AnthropicSegment? segment = null;
                 try
                 {
-                    var parsed = AnthropicChatClient.BuildResponse([AnthropicSegment.FromJson(message)], provider, model);
+                    segment = AnthropicSegment.FromMessage(message, provider, model);
+                    var parsed = AnthropicChatClient.BuildResponse([segment], provider, model);
                     ProviderBatchUsage.MarkRawMetrics(parsed, message, anthropic: true);
                     return new ProviderBatchResult(id, BatchItemOutcome.Succeeded, parsed, null)
                     {
@@ -150,7 +165,8 @@ internal sealed class AnthropicBatchProvider(AnthropicSettings settings, IHttpCl
                 }
                 catch (LlmException ex)
                 {
-                    return new ProviderBatchResult(id, BatchItemOutcome.Failed, null, ex)
+                    // An answer that cannot be used (for example cut off in a tool call) was generated and is charged for.
+                    return new ProviderBatchResult(id, BatchItemOutcome.Failed, null, BilledUsage.Attach(ex, segment is null ? null : AnthropicChatClient.SegmentUsage(segment)))
                     {
                         Chargeability = BatchChargeability.PotentiallyBillable,
                     };
@@ -230,7 +246,7 @@ internal sealed class AnthropicBatchProvider(AnthropicSettings settings, IHttpCl
                 topLevelValues: true,
                 limit.Token).ConfigureAwait(false))
             {
-                results.Add(ParseResultElement(element, settings.ProviderName, model));
+                results.Add(ParseResultLine(element, settings.ProviderName, model));
             }
 #else
             using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16 * 1024, leaveOpen: true);
@@ -242,7 +258,7 @@ internal sealed class AnthropicBatchProvider(AnthropicSettings settings, IHttpCl
                 }
 
                 using var document = JsonDocument.Parse(line);
-                results.Add(ParseResultElement(document.RootElement, settings.ProviderName, model));
+                results.Add(ParseResultLine(document.RootElement, settings.ProviderName, model));
             }
 #endif
         }

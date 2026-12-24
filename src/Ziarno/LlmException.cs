@@ -145,13 +145,6 @@ public sealed class LlmException : Exception
     /// </summary>
     public string? ProviderModel { get => _providerModel; init => _providerModel = value; }
 
-    /// <summary>
-    /// Legacy model field, kept for backward compatibility: <see cref="ProviderModel"/>, or <see cref="ModelAlias"/> when it is not set.
-    /// It used to hold sometimes the alias (budget, circuit breaker of decision models) and sometimes the provider's name; new code should
-    /// read the explicit fields.
-    /// </summary>
-    public string? Model => _providerModel ?? _modelAlias;
-
     public int? StatusCode { get; }
 
     /// <summary>The provider's error code (e.g. <c>rate_limit_exceeded</c>, <c>content_filter</c>).</summary>

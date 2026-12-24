@@ -33,6 +33,8 @@ namespace Ziarno.OpenAI;
 /// <item><c>ForwardCacheBreakpoints</c> (false) — sends the cache breakpoints marked by the application in messages,</item>
 /// <item><c>InlinePdfFiles</c> (false) — sends a PDF from <c>DataContent</c> as a part of the user message,</item>
 /// <item><c>ExtraBody</c> — JSON object merged into every request (e.g. <c>{"provider":{"order":["anthropic"]}}</c> with OpenRouter),</item>
+/// <item><c>LiteLlmErrors</c> (Header) — errors are read as errors of a LiteLLM gateway when the answer has its version header (an exhausted
+/// budget is then <see cref="LlmErrorKind.BudgetExceeded"/>); <c>Always</c> for an endpoint known to be a gateway, <c>Off</c> for never,</item>
 /// <item><c>PrivateNetwork</c> (<c>false</c>) — transport only within a private network, with DNS pinning and without redirects or proxies,</item>
 /// <item><c>HeadersTimeoutSeconds</c> (120), <c>StreamIdleTimeoutSeconds</c> (300) — stream timeouts.</item>
 /// </list>
@@ -269,7 +271,7 @@ internal sealed record ChatCompletionsSettings(
             ForwardCacheBreakpoints = context.Setting("ForwardCacheBreakpoints", false),
             InlinePdfFiles = context.Setting("InlinePdfFiles", false),
             ThinkingScope = ThinkingScopeFor(baseUri, options, context.Setting("ThinkingBlockRevision")),
-            ErrorMode = TryErrorMode(context.Setting("LiteLlmErrors") ?? "Off", out var errorMode) ? errorMode
+            ErrorMode = TryErrorMode(context.Setting("LiteLlmErrors") ?? "Header", out var errorMode) ? errorMode
                 : throw new InvalidOperationException("Settings:LiteLlmErrors accepts Off, Header or Always."),
         };
     }

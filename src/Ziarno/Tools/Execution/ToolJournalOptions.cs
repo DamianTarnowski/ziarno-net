@@ -12,6 +12,10 @@ public sealed record ToolJournalOptions
     public required string Version { get; init; }
     public required Func<ToolContext, AIFunctionArguments, string> ExecutionId { get; init; }
     public required TimeSpan ResultRetention { get; init; }
+    /// <summary>
+    /// For how long a started execution belongs to its process. After that another process may ask <c>Recover</c> what happened. In a durable agent run
+    /// keep it no longer than <c>AgentRunLimits.LeaseDuration</c>, so that a run taken over after a crash does not have to wait for it.
+    /// </summary>
     public TimeSpan Lease { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Only determines the result in the target system. Null means an unknown result, never permission to write again.</summary>

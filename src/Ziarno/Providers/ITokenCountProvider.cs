@@ -5,6 +5,7 @@ namespace Ziarno.Providers;
 /// <summary>Input tokens of a request from a provider's counting endpoint.</summary>
 /// <param name="Tokens">All input tokens of the request, together with <paramref name="EstimatedTokens"/>.</param>
 /// <param name="EstimatedTokens">The part of <paramref name="Tokens"/> that the endpoint does not count and the provider class estimated; 0 = an exact count.</param>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public readonly record struct ProviderTokenCount(long Tokens, long EstimatedTokens = 0);
 
 /// <summary>
@@ -15,6 +16,7 @@ public readonly record struct ProviderTokenCount(long Tokens, long EstimatedToke
 /// request, without retries (the endpoints have separate, low request limits); report an error as <see cref="LlmException"/>, and the counter
 /// then falls back to the estimate. No usage records: counting costs nothing.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public interface ITokenCountProvider
 {
     /// <summary>

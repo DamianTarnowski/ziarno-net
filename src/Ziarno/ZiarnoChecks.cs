@@ -123,6 +123,7 @@ public static class ZiarnoChecks
     }
 
     /// <summary>Text of the synthesis check: short (cost is counted in characters), but an ordinary sentence that every provider will read.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public const string SpeechCheckText = "Checking now.";
 
     /// <summary>
@@ -166,6 +167,7 @@ public static class ZiarnoChecks
     /// Timeout of an image task check: the task's <c>CheckTimeoutSeconds</c> → <paramref name="timeout"/> → 60 s or
     /// (request limit × number of models) + 15 s when longer, as for speech tasks.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static TimeSpan ImageCheckTimeout(ImageTaskRoute route, TimeSpan? timeout = null)
     {
         ArgumentNullException.ThrowIfNull(route);
@@ -263,6 +265,7 @@ public static class ZiarnoChecks
     /// Timeout of a speech task check: the task's <c>CheckTimeoutSeconds</c> → <paramref name="timeout"/> from the call →
     /// 60 s or (the task's own request limit × number of models) + 15 s when longer, which leaves time for the fallback after the primary times out.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static TimeSpan SpeechCheckTimeout(int? checkTimeoutSeconds, int? timeoutSeconds, int models, TimeSpan? timeout = null)
     {
         if (checkTimeoutSeconds is int explicitSeconds and > 0)
@@ -283,6 +286,7 @@ public static class ZiarnoChecks
     /// Timeout of a voice task check: the task's <c>CheckTimeoutSeconds</c> → <paramref name="timeout"/> → 60 s or
     /// <c>Realtime:ConnectTimeoutSeconds</c> × number of models + 15 s when longer (failover while connecting tries the models in turn).
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static TimeSpan RealtimeCheckTimeout(RealtimeTaskRoute route, TimeSpan? timeout = null)
     {
         ArgumentNullException.ThrowIfNull(route);
@@ -309,6 +313,7 @@ public static class ZiarnoChecks
     /// Recording for the transcription check: "Dzień dobry." (Julo, public domain), WAV PCM16 mono 16 kHz, 1.25 s. It is embedded in the
     /// package because the check runs in production without test files.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static byte[] CheckRecording()
     {
         using var stream = typeof(ZiarnoChecks).Assembly.GetManifestResourceStream("ziarno-check-dzien-dobry.wav")
@@ -323,6 +328,7 @@ public static class ZiarnoChecks
     /// <paramref name="timeout"/> from the call, and without them <see cref="DefaultTimeout"/> or, when the task has a longer limit of its own
     /// (<see cref="TaskRoute.TimeoutSeconds"/>, <see cref="TaskRoute.RoundTimeoutSeconds"/>), that limit + <see cref="TaskLimitMargin"/>.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static TimeSpan TaskCheckTimeout(TaskRoute route, TimeSpan? timeout = null)
     {
         ArgumentNullException.ThrowIfNull(route);
@@ -367,6 +373,7 @@ public static class ZiarnoChecks
     /// One check with a timeout and the payer <see cref="Payer"/>: a provider error, a configuration error or no answer in time
     /// gives a "not working" result with a description, never an exception (for decision models and the application's own checks).
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static async Task<ModelCheck> RunAsync(
         string kind, string name, TimeSpan timeout, Func<CancellationToken, Task<(string? AnsweredBy, decimal? Cost, string? Problem)>> check,
         CancellationToken cancellationToken = default)
@@ -389,7 +396,7 @@ public static class ZiarnoChecks
         {
             return new ModelCheck(kind, name, false, null, watch.Elapsed, null, $"no response within {timeout.TotalSeconds:0} s");
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or HttpRequestException or NotSupportedException)
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or HttpRequestException or NotSupportedException or FormatException)
         {
             return new ModelCheck(kind, name, false, null, watch.Elapsed, null, Shorten(ex.Message));
         }
@@ -415,6 +422,7 @@ public static class ZiarnoChecks
     }
 
     /// <summary>Cost of the calls in the scope; null when no record had pricing.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     public static decimal? CostOf(UsageScope scope)
     {
         ArgumentNullException.ThrowIfNull(scope);

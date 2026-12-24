@@ -7,10 +7,11 @@ namespace Ziarno.Compaction;
 /// <summary>
 /// Deterministic token estimate for conversation compaction, without the provider's tokenizer: the same text always gives the same result
 /// in every instance and with every provider, so the cut points do not depend on the model that happens to answer (failover, hedging). It
-/// counts the visible content: text, reasoning in text, tool calls (name + JSON arguments), tool results; an image or file counts as the
-/// constant <see cref="MediaTokens"/>. It skips provider state in <c>AdditionalProperties</c> (encrypted reasoning, signatures), because
+/// counts the visible content: text, reasoning in text, tool calls (name + JSON arguments), tool results, the text of text files; an image or another file
+/// counts as the constant <see cref="MediaTokens"/>. It skips provider state in <c>AdditionalProperties</c> (encrypted reasoning, signatures), because
 /// its length in characters says nothing about tokens. Claude's hidden reasoning is counted from the counter stored with the message
-/// (<see cref="ZiarnoKeys.ReasoningTokens"/>), because these models keep it in the context of all later turns. This is the only estimate
+/// (<see cref="ZiarnoKeys.ReasoningTokens"/>), because these models keep it in the context of all later turns, and so are the results of its
+/// web search (<see cref="ZiarnoKeys.ServerToolResultTokens"/>). This is the only estimate
 /// used in compaction (cut plan and description).
 /// <para>Text is counted with a fixed GPT profile of the token counter (tokens per English and Polish letter, Polish character, digit,
 /// punctuation, space; measured on o200k_base), not with a tokenizer or calibration, so the result does not depend on the model, on a
@@ -59,41 +60,56 @@ public static class CompactionTokens
                 case FunctionCallContent call:
                     tokens += Estimate(call.Name) + Estimate(ZiarnoJson.SerializeArguments(call.Arguments));
                     break;
-                case FunctionResultContent { Result: DataContent or UriContent }:
-                    media += MediaTokens;   // an image or file from a tool: do not count its base64 length
-                    break;
-                case FunctionResultContent { Result: IEnumerable<AIContent> parts }:
-                    foreach (var part in parts)
+                case FunctionResultContent result:
+                    // An image or file from a tool: do not count its base64 length.
+                    switch (ZiarnoJson.RestoreToolResult(result.Result))
                     {
-                        if (part is TextContent text)
-                        {
-                            tokens += Estimate(text.Text);
-                        }
-                        else
-                        {
-                            media += MediaTokens;
-                        }
+                        case AIContent part and not TextContent:
+                            media += File(part);
+                            break;
+                        case IEnumerable<AIContent> parts:
+                            foreach (var part in parts)
+                            {
+                                if (part is TextContent text)
+                                {
+                                    tokens += Estimate(text.Text);
+                                }
+                                else
+                                {
+                                    media += File(part);
+                                }
+                            }
+
+                            break;
+                        case var value:
+                            tokens += Estimate(ZiarnoJson.ToolResultToString(value));
+                            break;
                     }
 
                     break;
-                case FunctionResultContent result:
-                    tokens += Estimate(ZiarnoJson.ToolResultToString(result.Result));
-                    break;
                 case DataContent or UriContent or HostedFileContent:
-                    media += MediaTokens;
+                    media += File(content);
                     break;
             }
         }
 
-        return MessageOverheadTokens + tokens + media + Math.Max(reasoningText, KeptReasoning(message));
+        return MessageOverheadTokens + tokens + media + Math.Max(reasoningText, KeptReasoning(message)) + ServerToolResults(message);
+
+        // The provider inserts the whole text of a text file, so it is not a constant.
+        static long File(AIContent file) => file is DataContent data && ZiarnoJson.TextOf(data) is { } text ? Estimate(text) : MediaTokens;
     }
 
     /// <summary>
     /// Reasoning tokens that the provider keeps in the context of later turns, from the counter stored with the message
     /// (<see cref="ZiarnoKeys.ReasoningTokens"/>); 0 without a counter. Works also after the message was saved to JSON.
     /// </summary>
-    internal static long KeptReasoning(ChatMessage message) =>
-        message.AdditionalProperties?.TryGetValue(ZiarnoKeys.ReasoningTokens, out var value) != true ? 0 : value switch
+    internal static long KeptReasoning(ChatMessage message) => Counter(message, ZiarnoKeys.ReasoningTokens);
+
+    /// <summary>Estimated tokens of the results of the provider's own tools (web search) that go back with the message (<see cref="ZiarnoKeys.ServerToolResultTokens"/>).</summary>
+    internal static long ServerToolResults(ChatMessage message) => Counter(message, ZiarnoKeys.ServerToolResultTokens);
+
+    private static long Counter(ChatMessage message, string key) =>
+        message.AdditionalProperties?.TryGetValue(key, out var value) != true ? 0 : value switch
         {
             long count => Math.Max(0, count),
             int count => Math.Max(0, count),

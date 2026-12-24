@@ -1082,4 +1082,28 @@ public sealed class BatchTests : IDisposable
             }
         }
     }
+
+    /// <summary>The payer from the options of a request comes before the surrounding scope, as in chat.</summary>
+    [Fact]
+    public async Task Payer_given_in_the_request_options_pays_for_the_batch()
+    {
+        var server = Server((_, _, _) => Reply.NotFound);
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 0.000001m));
+        await using var host = OpenAIHost(server, services =>
+        {
+            services.AddSingleton<ILlmBudget>(budget);
+            services.AddSingleton(new BudgetOptions { RequireSubject = true });
+        });
+        var batch = host.GetRequiredService<IZiarno>().Batch("t");
+        BatchRequest For(string id, string tenant) => new(id, new string('x', 3000), new ChatOptions().WithBudget(new BudgetSubject(tenant)));
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => batch.SubmitAsync([For("a", "firma-a")], Ct));
+        Assert.Equal(LlmErrorKind.BudgetExceeded, error.Kind);
+        using (LlmBudget.For(new BudgetSubject("firma-b")))
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => batch.SubmitAsync([For("a", "firma-a"), new BatchRequest("b", "x")], Ct));
+        }
+
+        Assert.Empty(server.Requests);
+    }
 }

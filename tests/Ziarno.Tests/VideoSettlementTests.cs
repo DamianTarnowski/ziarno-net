@@ -741,11 +741,11 @@ public sealed class VideoSettlementTests
             {
                 Provider = "g",
                 Model = "veo-3.1-lite-generate-001",
-                Pricing = new ModelPricing { VideoPerSecond = 0m },   // an explicit 0 is allowed
+                Pricing = new ModelPricing { VideoPerSecond = 0m, VideoWithAudioPerSecond = 0m },   // an explicit 0 is allowed
             };
             o.Tasks["default"] = new TaskOptions { Model = "veo" };
             o.Video.Tasks["klip"] = new VideoTaskOptions { Model = "veo", Resolution = "720p", DurationSeconds = 4, Audio = false };
-            o.Video.Tasks["darmowy"] = new VideoTaskOptions { Model = "veo-free", Resolution = "1080p", DurationSeconds = 4, Audio = false };
+            o.Video.Tasks["darmowy"] = new VideoTaskOptions { Model = "veo-free", Resolution = "1080p", DurationSeconds = 4, Audio = true };
         }).AddGoogle();
         await using var sp = services.BuildServiceProvider();
         var ai = sp.GetRequiredService<IZiarno>();

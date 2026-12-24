@@ -493,4 +493,29 @@ public sealed class ComplianceTests : IDisposable
     [InlineData(false, null, "", true)]
     public void Public_residency_rule_reads_the_requirement_like_the_configuration(bool local, string? residency, string required, bool satisfied) =>
         Assert.Equal(satisfied, ComplianceRules.Satisfies(local, residency, required));
+
+    /// <summary>Recordings, photos and voice are as sensitive as text, so every kind of task can say it and can set its own region.</summary>
+    [Fact]
+    public void Every_kind_of_media_task_has_its_own_region_and_sensitive_data()
+    {
+        var options = Make(o =>
+        {
+            Configure(o);
+            o.Compliance.Residency = "eu";
+            o.Speech.SpeechToText["public"] = new() { Model = "luna", Residency = "any" };
+            o.Speech.SpeechToText["patients"] = new() { Model = "gemma", Fallback = ["luna-eu"], Sensitive = true };
+            o.Speech.TextToSpeech["reader"] = new() { Model = "luna-eu", Sensitive = true };
+            o.Images.Tasks["scans"] = new() { Model = "luna-eu", Sensitive = true };
+            o.Video.Tasks["clips"] = new() { Model = "luna-eu", Sensitive = true };
+            o.Realtime.Tasks["calls"] = new() { Model = "gemma", Sensitive = true, Transcription = new() { Model = "luna-eu" } };
+        });
+
+        Assert.Equal(
+            ["Images:Tasks:scans", "Realtime:Tasks:calls", "Speech:SpeechToText:patients", "Speech:TextToSpeech:reader", "Video:Tasks:clips"],
+            ZiarnoCompliance.Violations(options).Select(v =>
+            {
+                Assert.Equal((ComplianceViolationKind.Sensitive, "luna-eu"), (v.Kind, v.Model));
+                return v.Path;
+            }).Order(StringComparer.Ordinal));
+    }
 }

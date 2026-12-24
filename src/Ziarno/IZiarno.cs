@@ -68,7 +68,9 @@ public interface IZiarno
     ModelCapabilityProfile? GetModelCapabilities(string modelAlias)
     {
         ArgumentNullException.ThrowIfNull(modelAlias);
-        return null;
+        return ModelStatuses().Any(status => string.Equals(status.Model, modelAlias, StringComparison.OrdinalIgnoreCase))
+            ? null
+            : throw new InvalidOperationException($"Ziarno: there is no model '{modelAlias}' in the configuration (Ziarno:Models).");
     }
 
     /// <summary>
@@ -285,6 +287,8 @@ internal sealed partial class ZiarnoClient : IZiarno, IDisposable
         if (options.Value.Transport.LiteLlmOnlyEndpoint is not null && services.GetService(typeof(LiteLlmOnlyRegistry)) is null)
             throw LiteLlmOnlyPolicy.Refused("Creating a client without AddZiarno registration");
 
+        (services.GetService(typeof(Microsoft.Extensions.DependencyInjection.ProviderPolicySource)) as Microsoft.Extensions.DependencyInjection.ProviderPolicySource)?.Pin(options.Value);
+
         // Before the catalog: it copies the default empty turn nudge, whose text depends on the language.
         if (options.Value.Language is { } language)
         {
@@ -355,7 +359,9 @@ internal sealed partial class ZiarnoClient : IZiarno, IDisposable
                 : null);
         foreach (var warning in _catalog.Warnings.Concat(SpeechCatalog.CastWarnings(_catalog.Options)).Concat(imageWarnings)
                      .Concat(ModelRetirements.Warnings(_catalog.Options, _time.GetUtcNow()))
-                     .Concat(PricingDrift.Warnings(_catalog.Options, _time.GetUtcNow())))
+                     .Concat(PricingDrift.Warnings(_catalog.Options, _time.GetUtcNow()))
+                     .Concat(((IEnumerable<Microsoft.Extensions.DependencyInjection.BoundConfiguration>?)services.GetService(
+                         typeof(IEnumerable<Microsoft.Extensions.DependencyInjection.BoundConfiguration>)) ?? []).SelectMany(static c => c.Warnings())))
         {
             LogConfigWarning(_logger, warning);
         }
@@ -471,7 +477,10 @@ internal sealed partial class ZiarnoClient : IZiarno, IDisposable
             {
                 AllowConcurrentInvocation = options.Tools.Concurrent,
                 IncludeDetailedErrors = detailedErrors,
+                // For the MEAI loop the whole conversation is one request, so its limits would end a long conversation: after so many rounds, or at
+                // the fourth failing tool call, whatever was said in between. Time, cost and turn limits of the session end it instead.
                 MaximumIterationsPerRequest = int.MaxValue,
+                MaximumConsecutiveErrorsPerRequest = int.MaxValue,
 
                 FunctionInvoker = (context, cancellationToken) => RealtimeToolCalls.InvokeAsync(context, detailedErrors, cancellationToken),
             };
@@ -989,13 +998,11 @@ internal sealed partial class ZiarnoClient : IZiarno, IDisposable
         var requestTimeout = reliableRound is null ? route.TimeoutSeconds : longTimeout;
         var headersTimeout = reliableRound is null ? route.HeadersTimeoutSeconds : route.HeadersTimeoutSeconds ?? longTimeout;
         IChatClient client = requestTimeout is null && headersTimeout is null
-            ? _providerClients.Get(model.Provider, () =>
-                _providerTypes[provider.Type].CreateChatClient(new ProviderContext(model.Provider, provider, _services)))
+            ? _providerClients.Get(model.Provider, () => ChatClientOf(model.Provider, provider))
             // The task's own timeout: a separate provider client with a copy of the settings, the same provider name (HTTP client,
             // usage records) and different limits; tasks without their own timeout still share one client.
-            : _providerClients.Get(model.Provider, requestTimeout, headersTimeout, () =>
-                _providerTypes[provider.Type].CreateChatClient(new ProviderContext(
-                    model.Provider, provider.WithTimeouts(requestTimeout, headersTimeout), _services)));
+            : _providerClients.Get(model.Provider, requestTimeout, headersTimeout,
+                () => ChatClientOf(model.Provider, provider.WithTimeouts(requestTimeout, headersTimeout)));
 
         if (reliableRound is int liteLlmTimeout)
         {
@@ -1009,9 +1016,8 @@ internal sealed partial class ZiarnoClient : IZiarno, IDisposable
             // On a regular route the per-call timeout and the round timeout keep their existing behavior.
             client = new CallTimeoutChatClient(
                 client,
-                () => _providerClients.Get(model.Provider, longTimeout, headersTimeout, () =>
-                    _providerTypes[provider.Type].CreateChatClient(new ProviderContext(
-                        model.Provider, provider.WithTimeouts(longTimeout, headersTimeout), _services))),
+                () => _providerClients.Get(model.Provider, longTimeout, headersTimeout,
+                    () => ChatClientOf(model.Provider, provider.WithTimeouts(longTimeout, headersTimeout))),
                 model,
                 route.Task);
             if (route.RoundTimeoutSeconds is int roundTimeout)
@@ -1056,6 +1062,17 @@ internal sealed partial class ZiarnoClient : IZiarno, IDisposable
         };
         return new ModelDefaultsChatClient(client, model);
     }
+
+    /// <summary>The chat client of a provider; one that is not a part of Ziarno gets a layer that turns its exceptions into <see cref="LlmException"/>.</summary>
+    private IChatClient ChatClientOf(string name, ProviderOptions provider)
+    {
+        var client = _providerTypes[provider.Type].CreateChatClient(new ProviderContext(name, provider, _services));
+        return IsOwnType(_providerTypes[provider.Type]) ? new OwnProviderChatClient(client, name, provider.TimeoutSeconds) : client;
+    }
+
+    // By the assembly and not by the name of the type: an application may register its own class under any name.
+    private static bool IsOwnType(IZiarnoProvider provider) =>
+        provider.GetType().Assembly.GetName().Name is not ("Ziarno.OpenAI" or "Ziarno.Anthropic" or "Ziarno.Google" or "Ziarno.Ollama");
 
     /// <summary>The route as it runs: a provider under the gateway's reliability policy turns hedging off for the whole task.</summary>
     private TaskRoute WithEffectiveHedging(TaskRoute route) =>

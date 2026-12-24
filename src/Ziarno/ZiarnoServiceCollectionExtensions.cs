@@ -62,7 +62,14 @@ public static class ZiarnoServiceCollectionExtensions
         // The root itself is never bound: its "Ziarno" section may come from a source added later, and the root also holds unrelated
         // values, for example environment variables such as LANGUAGE.
         var nested = section.GetSection(ZiarnoOptions.SectionName);
-        services.AddOptions<ZiarnoOptions>().Bind(section is IConfigurationSection && !nested.Exists() ? section : nested);
+        var bound = section is IConfigurationSection && !nested.Exists() ? section : nested;
+        // Binding adds to the lists that are already there, so a module and the application registering the same configuration would double them.
+        if (!services.Any(item => item.ImplementationInstance is BoundConfiguration earlier && earlier.Same(bound)))
+        {
+            services.AddSingleton(new BoundConfiguration(bound));
+            services.AddOptions<ZiarnoOptions>().Bind(bound);
+        }
+
         return AddCore(services, validateOnStart);
     }
 
@@ -85,6 +92,8 @@ public static class ZiarnoServiceCollectionExtensions
         services.TryAddSingleton<LiteLlmAttributionRegistry>();
         services.TryAddSingleton<LiteLlmReliabilityRegistry>();
         services.TryAddSingleton<LiteLlmOnlyRegistry>();
+        services.TryAddSingleton<ProviderPolicySource>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<ZiarnoOptions>, ProviderValueCleanup>());
         // The first filter runs its code after the others and covers the client's actual transport.
         if (!services.Any(item => item.ServiceType == typeof(IHttpMessageHandlerBuilderFilter)
             && item.ImplementationType == typeof(LiteLlmOnlyFilter)))
@@ -157,7 +166,8 @@ public sealed class ZiarnoBuilder(IServiceCollection services)
 
     /// <summary>
     /// Usage sink that receives usage records (for example to write them to the application's cost table). It is a singleton and gets records
-    /// from many calls at the same time; a sink that needs a scoped service creates its own scope for a record.
+    /// from many calls at the same time; a sink that needs a scoped service creates its own scope for a record. It is registered only as <see cref="ILlmUsageSink"/>: to read
+    /// something from it elsewhere, keep that in a singleton of its own and inject it into both.
     /// </summary>
     public ZiarnoBuilder AddUsageSink<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TSink>()
         where TSink : class, ILlmUsageSink
@@ -252,9 +262,7 @@ internal sealed partial class ZiarnoOptionsValidator(IEnumerable<IZiarnoProvider
 
         if (errors.Count == 0)
         {
-            services.GetService<PrivateNetworkProviderRegistry>()?.Update(options);
-            services.GetService<LiteLlmAttributionRegistry>()?.Update(attribution);
-            services.GetService<LiteLlmReliabilityRegistry>()?.Update(liteLlmReliability);
+            services.GetService<ProviderPolicySource>()?.Update(options, attribution, liteLlmReliability);
         }
 
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
@@ -290,4 +298,125 @@ internal sealed partial class ZiarnoOptionsValidator(IEnumerable<IZiarnoProvider
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "Ziarno: relaxed compliance mode ({Source}): {Count} requirement violations (data residency, Sensitive) did not stop startup; in strict mode (production) this configuration will not start:{NewLine}{Violations}")]
     private static partial void LogComplianceRelaxed(ILogger logger, string source, int count, string newLine, string violations);
+}
+
+/// <summary>The configuration section already bound to the options of this application.</summary>
+internal sealed class BoundConfiguration(IConfiguration section)
+{
+    private readonly IConfiguration _section = section;
+
+    /// <summary>The same place in the same configuration; every <c>GetSection</c> gives a new object, but the reload token is shared.</summary>
+    public bool Same(IConfiguration other) => ReferenceEquals(_section, other)
+        || (_section is IConfigurationSection mine && other is IConfigurationSection theirs
+            && string.Equals(mine.Path, theirs.Path, StringComparison.OrdinalIgnoreCase)
+            && ReferenceEquals(mine.GetReloadToken(), theirs.GetReloadToken()));
+
+    private static readonly (string Section, string[] Names)[] Known =
+    [
+        (nameof(ZiarnoOptions.Providers), Names(typeof(ProviderOptions).GetProperties())),
+        (nameof(ZiarnoOptions.Models), Names(typeof(ModelOptions).GetProperties())),
+        (nameof(ZiarnoOptions.Tasks), Names(typeof(TaskOptions).GetProperties())),
+        (nameof(ZiarnoOptions.Embeddings), Names(typeof(EmbeddingModelOptions).GetProperties())),
+    ];
+
+    /// <summary>
+    /// Settings that Ziarno does not know. Binding skips them silently, so "Fallbacks" instead of "Fallback" leaves a task without a fallback model,
+    /// and that comes out only when the first model fails. They stop nothing, because an application may keep its own entries there.
+    /// Names that start with "_", "$" or "/" are comments.
+    /// </summary>
+    public IEnumerable<string> Warnings()
+    {
+        foreach (var (name, names) in Known)
+        {
+            foreach (var entry in _section.GetSection(name).GetChildren())
+            {
+                foreach (var key in entry.GetChildren().Select(static c => c.Key))
+                {
+                    if (key is ['_' or '$' or '/', ..] || names.Contains(key, StringComparer.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var close = names.Where(n => n.StartsWith(key, StringComparison.OrdinalIgnoreCase) || key.StartsWith(n, StringComparison.OrdinalIgnoreCase))
+                        .MaxBy(static n => n.Length);
+                    yield return $"{entry.Path}: Ziarno has no setting '{key}' and ignores it." + (close is null ? "" : $" Did you mean '{close}'?");
+                }
+            }
+        }
+    }
+
+    private static string[] Names(System.Reflection.PropertyInfo[] properties) => [.. properties.Select(static p => p.Name)];
+}
+
+/// <summary>
+/// Removes the white space around addresses and keys: a key read from a file usually ends with a line break, and an empty value from a
+/// deployment variable means that the setting is not given.
+/// </summary>
+internal sealed class ProviderValueCleanup : IPostConfigureOptions<ZiarnoOptions>
+{
+    public void PostConfigure(string? name, ZiarnoOptions options)
+    {
+        foreach (var provider in options.Providers.Values)
+        {
+            if (provider is null)
+            {
+                continue;
+            }
+
+            provider.ApiKey = provider.ApiKey?.Trim();
+            provider.Endpoint = provider.Endpoint?.Trim() is { Length: > 0 } endpoint ? endpoint : null;
+        }
+    }
+}
+
+/// <summary>
+/// The connection policies of the providers (private network, LiteLLM gateway). They come from the configuration that the client was built with:
+/// a later edit of the configuration file is validated as well, but it must not change the protection of connections that still use the old one.
+/// </summary>
+internal sealed class ProviderPolicySource(IServiceProvider services)
+{
+    private readonly Lock _gate = new();
+    private ZiarnoOptions? _current;
+    private bool _pinned;
+
+    public void Update(ZiarnoOptions options, LiteLlmAttributionPolicy? attribution, IReadOnlyDictionary<string, LiteLlmReliabilityPolicy> reliability)
+    {
+        lock (_gate)
+        {
+            if (!_pinned)
+            {
+                Apply(options, attribution, reliability);
+            }
+        }
+    }
+
+    /// <summary>Keeps the policies of these options for the life of the application.</summary>
+    public void Pin(ZiarnoOptions options)
+    {
+        lock (_gate)
+        {
+            if (!_pinned && !ReferenceEquals(_current, options))
+            {
+                var errors = new List<string>();
+                var attribution = LiteLlmAttributionPolicy.Read(options.Transport.LiteLlmAttribution, options.Providers, errors);
+                var reliability = LiteLlmReliabilityPolicy.Read(options, errors);
+                if (errors.Count > 0)
+                {
+                    throw new OptionsValidationException("", typeof(ZiarnoOptions), errors);
+                }
+
+                Apply(options, attribution, reliability);
+            }
+
+            _pinned = true;
+        }
+    }
+
+    private void Apply(ZiarnoOptions options, LiteLlmAttributionPolicy? attribution, IReadOnlyDictionary<string, LiteLlmReliabilityPolicy> reliability)
+    {
+        _current = options;
+        services.GetService<PrivateNetworkProviderRegistry>()?.Update(options);
+        services.GetService<LiteLlmAttributionRegistry>()?.Update(attribution);
+        services.GetService<LiteLlmReliabilityRegistry>()?.Update(reliability);
+    }
 }

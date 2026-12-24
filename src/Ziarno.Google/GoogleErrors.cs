@@ -32,7 +32,8 @@ internal static class GoogleErrors
         var retryAfter = headers is null ? null : ProviderHttp.RetryAfter(headers, time);
         DateTimeOffset? resetAt = null;
         var code = error.Reasons.FirstOrDefault() ?? error.RpcStatus;
-        if (error.Reasons.Contains("BILLING_DISABLED") || error.Message?.Contains("billing to be enabled", StringComparison.OrdinalIgnoreCase) == true)
+        if (error.Reasons.Contains("BILLING_DISABLED") || error.Message?.Contains("billing to be enabled", StringComparison.OrdinalIgnoreCase) == true
+            || (status == 429 && IsOutOfMoney(error.Message)))
         {
             kind = LlmErrorKind.QuotaExhausted;
         }
@@ -283,4 +284,9 @@ internal static class GoogleErrors
             : null;
 
     private static string? Str(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    /// <summary>A spending cap or used-up prepaid credit of the Gemini API: Google names it only in the message, and a retry does not help.</summary>
+    private static bool IsOutOfMoney(string? message) => message is not null
+        && (message.Contains("spending cap", StringComparison.OrdinalIgnoreCase)
+            || (message.Contains("prepay", StringComparison.OrdinalIgnoreCase) && message.Contains("credit", StringComparison.OrdinalIgnoreCase)));
 }

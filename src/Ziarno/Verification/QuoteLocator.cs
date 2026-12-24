@@ -7,17 +7,20 @@ namespace Ziarno.Verification;
 /// <summary>Result of re-verifying an anchored UTF-16 span on a document page (<see cref="AnswerVerifier.VerifySpan(string, int, int, string?, string?, bool)"/>).</summary>
 public enum SpanVerificationStatus
 {
+    /// <summary>No result, for example a stored check without this field. Never returned by a check.</summary>
+    Unknown = 0,
+
     /// <summary>The page hash (if given), the UTF-16 bounds and the expected text (if given) all match.</summary>
-    Verified,
+    Verified = 1,
 
     /// <summary>The SHA-256 hash of the page does not match the expected one: the page content has changed since the anchor was saved.</summary>
-    HashMismatch,
+    HashMismatch = 2,
 
     /// <summary>The offset or length goes beyond the page text, the page does not exist (or is ambiguous), or the span splits a UTF-16 surrogate pair.</summary>
-    OutOfBounds,
+    OutOfBounds = 3,
 
     /// <summary>The excerpt at the given UTF-16 span does not match the expected text.</summary>
-    TextMismatch,
+    TextMismatch = 4,
 }
 
 /// <summary>Detailed result of verifying an anchored UTF-16 span.</summary>
@@ -512,6 +515,13 @@ public static partial class AnswerVerifier
 
     private static bool NormalizedTextsMatch(string actual, string expected)
     {
+        // Locating a quote leaves out the punctuation at its ends, so the found place does not contain the full stop of the quote.
+        static (string Text, int[] Map) Normalize(string text, bool joinHyphens)
+        {
+            var (normalized, map) = AnswerVerifier.Normalize(text, joinHyphens);
+            return (normalized.Trim(' ', '.', ',', ';', ':'), map);
+        }
+
         // Consistent with FindQuote/LocateQuote: both variants are checked, with hyphenated words joined and with the hyphen kept (such as Kraków-Warszawa ↔ Kraków–Warszawa).
         var normExpectedJoined = Normalize(expected, joinHyphens: true).Text;
         if (normExpectedJoined.Length > 0

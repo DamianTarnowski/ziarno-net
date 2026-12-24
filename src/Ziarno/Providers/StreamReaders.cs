@@ -12,6 +12,7 @@ namespace Ziarno.Providers;
 /// </summary>
 /// <param name="MaxEventChars">Longest SSE event (the data of all <c>data:</c> lines) or NDJSON line.</param>
 /// <param name="MaxStreamChars">Longest whole stream of one call (including SSE fields that the parser skips).</param>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public sealed record StreamLimits(int MaxEventChars = StreamLimits.DefaultMaxEventChars, long MaxStreamChars = StreamLimits.DefaultMaxStreamChars)
 {
     /// <summary>8 Mi characters — a 1024×1024 image in base64 is about 2–3 million.</summary>
@@ -24,6 +25,7 @@ public sealed record StreamLimits(int MaxEventChars = StreamLimits.DefaultMaxEve
 }
 
 /// <summary>Reads response streams: Server-Sent Events (OpenAI, Anthropic, Vertex) and NDJSON (Ollama), with idle and size limits.</summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public static class StreamReaders
 {
     /// <summary>
@@ -31,6 +33,7 @@ public static class StreamReaders
     /// fields and comments are skipped — each supported API also gives the event type in the data. Silence longer than
     /// <paramref name="idle"/> ends the read with a <see cref="LlmErrorKind.Timeout"/> error; an event or stream above
     /// <see cref="StreamLimits.Default"/> ends it with <see cref="LlmErrorKind.ServerError"/> (without the content in the message).
+    /// A plain JSON object at the end of the stream (an error reported without the <c>data:</c> prefix) is returned like an event.
     /// </summary>
     public static IAsyncEnumerable<string> ReadServerSentEventsAsync(
         Stream stream, TimeSpan idle, string provider, string? model, CancellationToken cancellationToken) =>
@@ -47,6 +50,8 @@ public static class StreamReaders
     {
         using var reader = new LineReader(stream, idle, provider, model, limits, cancellationToken);
         var data = new StringBuilder();
+        var plain = new StringBuilder();
+        var events = false;
         while (true)
         {
             var line = await reader.ReadLineAsync().ConfigureAwait(false);
@@ -66,8 +71,20 @@ public static class StreamReaders
                 continue;
             }
 
+            if (plain.Length > 0 || line.StartsWith('{'))
+            {
+                // Gemini and some gateways report an error as plain JSON, without the prefix of an event.
+                plain.Append(line).Append('\n');
+                if (plain.Length > limits.MaxEventChars)
+                {
+                    throw reader.TooLarge("event", limits.MaxEventChars);
+                }
+            }
+
             if (line.StartsWith("data:", StringComparison.Ordinal))
             {
+                events = true;
+                plain.Clear();
                 if (data.Length > 0)
                 {
                     data.Append('\n');
@@ -84,6 +101,11 @@ public static class StreamReaders
         if (data.Length > 0)
         {
             yield return ZiarnoJson.ReplaceUnpairedSurrogates(data.ToString());
+        }
+
+        if (plain.Length > 0 && plain.ToString().TrimEnd() is var body && body.EndsWith('}') && (!events || body.Contains("\"error\"", StringComparison.Ordinal)))
+        {
+            yield return ZiarnoJson.ReplaceUnpairedSurrogates(body);
         }
     }
 

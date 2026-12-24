@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Options;
+using Ziarno.Anthropic;
 using Ziarno.Providers;
 using Ziarno.Testing;
 
@@ -15,6 +17,49 @@ namespace Ziarno.Tests;
 public sealed class ProviderConnectionsTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Redirect_is_not_followed_because_the_key_would_go_along()
+    {
+        using var stranger = new HttpListener();
+        var port = FreePort();
+        stranger.Prefixes.Add($"http://127.0.0.1:{port}/");
+        stranger.Start();
+        var reached = stranger.GetContextAsync();
+        using var gateway = new HttpListener();
+        var gatewayPort = FreePort();
+        gateway.Prefixes.Add($"http://127.0.0.1:{gatewayPort}/");
+        gateway.Start();
+        var answer = Task.Run(async () =>
+        {
+            var context = await gateway.GetContextAsync();
+            context.Response.StatusCode = 307;
+            context.Response.RedirectLocation = $"http://127.0.0.1:{port}/v1/messages";
+            context.Response.Close();
+        }, Ct);
+        var services = new ServiceCollection();
+        services.AddZiarno(o =>
+        {
+            o.Retry.MaxRetries = 0;
+            o.Providers["p"] = new() { Type = "Anthropic", Endpoint = $"http://127.0.0.1:{gatewayPort}", ApiKey = "offline-fixture" };
+            o.Models["m"] = new() { Provider = "p", Model = "claude-haiku-5-5" };
+            o.Tasks["default"] = new() { Model = "m" };
+        }).AddAnthropic();
+        await using var host = services.BuildServiceProvider();
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => host.GetRequiredService<IZiarno>().Chat().GetResponseAsync("x", cancellationToken: Ct));
+
+        await answer;
+        Assert.Contains($"redirects to http://127.0.0.1:{port}", error.Message, StringComparison.Ordinal);
+        Assert.False(reached.IsCompleted);
+    }
+
+    private static int FreePort()
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        return ((IPEndPoint)probe.LocalEndpoint).Port;
+    }
 
     private static ServiceProvider Build(int? keepAliveSeconds = null, Action<IServiceCollection>? app = null, bool appFirst = false)
     {

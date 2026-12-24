@@ -32,49 +32,292 @@ internal static class StructuredOutputs
     }
 
     /// <summary>
-    /// Required fields of the schema root when the response has <b>none</b> of them: this is a different object than requested (with a format
-    /// enforced by instruction, a model may return the schema itself), which deserialization accepts with empty fields. Missing only some
-    /// of the fields is not an error here (they get default values and the application validator judges them). Null when the object has some
-    /// required field or this cannot be determined (the schema root is not an object, the text is not JSON, also inside a ```json code block).
+    /// Reads the result as <see cref="ChatResponse{T}.TryGetResult"/> does, and also from a response that is one ```json code block: models
+    /// without an enforced schema often add it despite the instruction.
     /// </summary>
-    public static string? MissingRequired<T>(ChatResponse response, JsonSerializerOptions options, Tools.StructuredUnionOutput? unions)
+    public static bool TryRead<T>(ChatResponse<T> response, JsonSerializerOptions options, Tools.StructuredUnionOutput? unions, out T? value)
     {
-        var text = response.Text?.Trim();
-        if (text is not null && text.StartsWith("```", StringComparison.Ordinal) && text.IndexOf('\n') is > 0 and var firstLine
-            && text.LastIndexOf("```", StringComparison.Ordinal) is var fence && fence > firstLine)
+        if (response.TryGetResult(out value))
         {
-            text = text[(firstLine + 1)..fence].Trim();
+            return true;
         }
 
-        if (string.IsNullOrEmpty(text) || text[0] != '{')
+        if (response.Text?.Trim() is not { } text || Unfenced(text) is not { } json)
+        {
+            return false;
+        }
+
+        try
+        {
+            value = (T?)JsonSerializer.Deserialize(json, (unions?.SerializerOptions ?? options).GetTypeInfo(typeof(T)));
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException or FormatException or OverflowException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The inside of a text that is one code block; null for other texts.</summary>
+    private static string? Unfenced(string text) =>
+        text.StartsWith("```", StringComparison.Ordinal) && text.IndexOf('\n') is > 0 and var firstLine
+        && text.EndsWith("```", StringComparison.Ordinal) && text.Length - 3 > firstLine
+            ? text[(firstLine + 1)..^3].Trim()
+            : null;
+
+    /// <summary>
+    /// Fields where the response does not match the schema although it can be read: a required field that is missing or null while the schema
+    /// does not allow null, and a value outside an enumeration of names (System.Text.Json reads any number as an enum). Without this check the
+    /// application would get 0 for an amount that the model did not give. Null when everything matches or it cannot be determined.
+    /// </summary>
+    public static string? Mismatch<T>(ChatResponse response, JsonSerializerOptions options, Tools.StructuredUnionOutput? unions)
+    {
+        var text = response.Text?.Trim() ?? "";
+        text = Unfenced(text) ?? text;
+        if (text is not ['{' or '[', ..])
         {
             return null;
         }
 
         try
         {
-            var schema = unions?.Format.Schema ?? ChatResponseFormat.ForJsonSchema<T>(options).Schema;
-            if (schema is not { ValueKind: JsonValueKind.Object } root || !root.TryGetProperty("required", out var required)
-                || required.ValueKind != JsonValueKind.Array)
+            if ((unions?.Format.Schema ?? ChatResponseFormat.ForJsonSchema<T>(options).Schema) is not { } schema)
             {
                 return null;
             }
 
-            using var document = JsonDocument.Parse(text);
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            // Only the first value, as the reader does: text after it must not switch the check off.
+            var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(text));
+            using var document = JsonDocument.ParseValue(ref reader);
+            var root = document.RootElement;
+
+            // MEAI wraps a result that is not an object in {"data": …}.
+            if (unions is null && root.ValueKind == JsonValueKind.Object && schema.ValueKind == JsonValueKind.Object
+                && !(schema.TryGetProperty("type", out var type) && Allows(type, "object")) && root.TryGetProperty("data", out var data))
             {
-                return null;
+                root = data;
             }
 
-            var names = new HashSet<string>(document.RootElement.EnumerateObject().Select(p => p.Name),
-                options.PropertyNameCaseInsensitive ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            var requiredNames = required.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToList();
-            return requiredNames.Count > 0 && !requiredNames.Any(names.Contains) ? string.Join(", ", requiredNames) : null;
+            var found = new List<string>();
+            Compare(root, schema, new Check(schema, options.PropertyNameCaseInsensitive, found), "", 0);
+            return found.Count == 0 ? null : string.Join(", ", found);
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException)
         {
             return null;
         }
+    }
+
+    private const int MaxReported = 10;
+
+    private sealed record Check(JsonElement Root, bool IgnoreCase, List<string> Found);
+
+    private static void Compare(JsonElement value, JsonElement schema, Check check, string path, int depth)
+    {
+        schema = Resolve(schema, check.Root);
+        if (schema.ValueKind != JsonValueKind.Object || depth > 64 || check.Found.Count >= MaxReported)
+        {
+            return;
+        }
+
+        if (value.ValueKind == JsonValueKind.Null)
+        {
+            if (!AllowsNull(schema, check.Root, explicitly: false))
+            {
+                check.Found.Add(path + " is null");
+            }
+
+            return;
+        }
+
+        if (value.ValueKind is JsonValueKind.String or JsonValueKind.Number && schema.TryGetProperty("enum", out var names)
+            && names.ValueKind == JsonValueKind.Array && names.EnumerateArray().All(n => n.ValueKind is JsonValueKind.String or JsonValueKind.Null)
+            && (value.ValueKind == JsonValueKind.Number || long.TryParse(value.GetString(), out _))
+            && !names.EnumerateArray().Any(n => JsonElement.DeepEquals(n, value)))
+        {
+            check.Found.Add(path + " is not one of the allowed values");
+            return;
+        }
+
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            if (schema.TryGetProperty("items", out var items))
+            {
+                var index = 0;
+                foreach (var item in value.EnumerateArray())
+                {
+                    Compare(item, items, check, $"{path}[{(index++).ToString(CultureInfo.InvariantCulture)}]", depth + 1);
+                }
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.Object)
+        {
+            CompareFields(value, schema, check, path, depth);
+        }
+
+        foreach (var keyword in (ReadOnlySpan<string>)["anyOf", "oneOf"])
+        {
+            // With several alternatives of the same kind it is not known which one the model meant, so only an unambiguous one is compared.
+            if (schema.TryGetProperty(keyword, out var alternatives) && alternatives.ValueKind == JsonValueKind.Array)
+            {
+                var possible = alternatives.EnumerateArray().Select(a => Resolve(a, check.Root)).Where(a => MayDescribe(a, value, check.Root)).Take(2).ToList();
+                if (possible is [var only])
+                {
+                    Compare(value, only, check, path, depth + 1);
+                }
+            }
+        }
+    }
+
+    private static void CompareFields(JsonElement value, JsonElement schema, Check check, string path, int depth)
+    {
+        var prefix = path.Length == 0 ? "" : path + ".";
+        var hasProperties = schema.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object;
+        if (schema.TryGetProperty("required", out var required) && required.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in required.EnumerateArray())
+            {
+                // A missing field that may be null is read as null, which says the same.
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } name && !TryGet(value, name, check.IgnoreCase, out _)
+                    && !(hasProperties && properties.TryGetProperty(name, out var declared) && AllowsNull(Resolve(declared, check.Root), check.Root, explicitly: true)))
+                {
+                    check.Found.Add(prefix + name + " is missing");
+                }
+            }
+        }
+
+        if (hasProperties)
+        {
+            foreach (var property in properties.EnumerateObject())
+            {
+                if (TryGet(value, property.Name, check.IgnoreCase, out var field))
+                {
+                    Compare(field, property.Value, check, prefix + property.Name, depth + 1);
+                }
+            }
+        }
+        else if (schema.TryGetProperty("additionalProperties", out var additional) && additional.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var field in value.EnumerateObject())
+            {
+                Compare(field.Value, additional, check, prefix + field.Name, depth + 1);
+            }
+        }
+    }
+
+    private static bool TryGet(JsonElement value, string name, bool ignoreCase, out JsonElement field)
+    {
+        if (value.TryGetProperty(name, out field))
+        {
+            return true;
+        }
+
+        if (ignoreCase)
+        {
+            foreach (var property in value.EnumerateObject())
+            {
+                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    field = property.Value;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether a schema allows null; <paramref name="explicitly"/> = only when it says so (a schema without a type allows anything).</summary>
+    private static bool AllowsNull(JsonElement schema, JsonElement root, bool explicitly, int hops = 0)
+    {
+        if (schema.ValueKind != JsonValueKind.Object || hops > 16)
+        {
+            return !explicitly;
+        }
+
+        if (schema.TryGetProperty("type", out var type))
+        {
+            return Allows(type, "null");
+        }
+
+        foreach (var keyword in (ReadOnlySpan<string>)["anyOf", "oneOf"])
+        {
+            if (schema.TryGetProperty(keyword, out var alternatives) && alternatives.ValueKind == JsonValueKind.Array)
+            {
+                return alternatives.EnumerateArray().Any(a => AllowsNull(Resolve(a, root), root, explicitly, hops + 1));
+            }
+        }
+
+        return schema.TryGetProperty("enum", out var values) && values.ValueKind == JsonValueKind.Array
+            ? values.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.Null)
+            : !explicitly;
+    }
+
+    private static bool Allows(JsonElement type, string name) =>
+        type.ValueKind == JsonValueKind.Array ? type.EnumerateArray().Any(t => t.ValueEquals(name)) : type.ValueKind == JsonValueKind.String && type.ValueEquals(name);
+
+    /// <summary>Whether an alternative may be the one that the value stands for: the same kind of value, and the same constants („case”, a type discriminator).</summary>
+    private static bool MayDescribe(JsonElement alternative, JsonElement value, JsonElement root)
+    {
+        if (alternative.ValueKind != JsonValueKind.Object)
+        {
+            return alternative.ValueKind != JsonValueKind.False;
+        }
+
+        if (alternative.TryGetProperty("type", out var type) && !(value.ValueKind switch
+            {
+                JsonValueKind.Object => Allows(type, "object"),
+                JsonValueKind.Array => Allows(type, "array"),
+                JsonValueKind.String => Allows(type, "string"),
+                JsonValueKind.Number => Allows(type, "number") || Allows(type, "integer"),
+                _ => Allows(type, "boolean"),
+            }))
+        {
+            return false;
+        }
+
+        if (value.ValueKind == JsonValueKind.Object && alternative.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in properties.EnumerateObject())
+            {
+                var declared = Resolve(property.Value, root);
+                if (declared.ValueKind == JsonValueKind.Object && value.TryGetProperty(property.Name, out var field)
+                    && (declared.TryGetProperty("const", out var constant)
+                        || (declared.TryGetProperty("enum", out var values) && values.ValueKind == JsonValueKind.Array && values.GetArrayLength() == 1
+                            && (constant = values[0]).ValueKind != JsonValueKind.Undefined))
+                    && !JsonElement.DeepEquals(constant, field))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>The target of a local <c>$ref</c> („#/$defs/Line”, „#/properties/items/items”).</summary>
+    private static JsonElement Resolve(JsonElement schema, JsonElement root)
+    {
+        for (var hops = 0; hops < 16 && schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("$ref", out var reference)
+            && reference.ValueKind == JsonValueKind.String && reference.GetString() is ['#', ..] pointer; hops++)
+        {
+            var target = root;
+            foreach (var part in pointer.Split('/').Skip(1).Select(p => Uri.UnescapeDataString(p).Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal)))
+            {
+                if (!(target.ValueKind == JsonValueKind.Object ? target.TryGetProperty(part, out var next)
+                    : target.ValueKind == JsonValueKind.Array & int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+                        && index < target.GetArrayLength() && (next = target[index]).ValueKind != JsonValueKind.Undefined))
+                {
+                    return schema;
+                }
+
+                target = next;
+            }
+
+            schema = target;
+        }
+
+        return schema;
     }
 
     /// <summary>The response was truncated by the output token limit.</summary>

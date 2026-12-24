@@ -14,14 +14,17 @@ public enum CrossCheckSeverity
 /// <summary>Fail-closed cross-validation result (no rules or no input data never gives <see cref="Pass"/>).</summary>
 public enum CrossCheckStatus
 {
+    /// <summary>Not checked, for example a stored report without this field. Never returned by a check.</summary>
+    Unknown = 0,
+
     /// <summary>All rules were evaluated on complete data and found no errors.</summary>
-    Pass,
+    Pass = 1,
 
     /// <summary>At least one rule found a factual or arithmetic contradiction (for example net + VAT != gross).</summary>
-    Fail,
+    Fail = 2,
 
     /// <summary>The object, the rules or required input data are missing; the result must not be marked as consistent.</summary>
-    InsufficientData,
+    InsufficientData = 3,
 }
 
 /// <summary>A single cross-validation issue.</summary>
@@ -37,7 +40,7 @@ public sealed record CrossCheckReport
 {
     public CrossCheckReport(CrossCheckStatus status, int rulesEvaluated, IReadOnlyList<CrossCheckIssue> issues)
     {
-        if (!Enum.IsDefined(status))
+        if (status == CrossCheckStatus.Unknown || !Enum.IsDefined(status))
         {
             throw new ArgumentOutOfRangeException(nameof(status), status, "Unknown CrossCheckStatus value.");
         }

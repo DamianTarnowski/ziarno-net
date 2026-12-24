@@ -108,7 +108,8 @@ public sealed class ToolGenerator : IIncrementalGenerator
         code.Line("// Ziarno.Generators: [ZiarnoTool] tools without reflection; the schema is built at compile time, arguments are read with System.Text.Json.");
         code.Line("#nullable enable");
         // CS0108/CS0114: the members of a derived class hide those of a base class that has tools too. CS0612/CS0618: a tool may be [Obsolete].
-        code.Line("#pragma warning disable CS1591, CS0108, CS0114, CS0612, CS0618");
+        // CS8619/CS8620: the type of a JsonTypeInfo is written without the nullable annotations of its type arguments (Dictionary<string, string?>).
+        code.Line("#pragma warning disable CS1591, CS0108, CS0114, CS0612, CS0618, CS8619, CS8620");
         if (first.Namespace is not null)
         {
             code.Line("namespace " + first.Namespace);

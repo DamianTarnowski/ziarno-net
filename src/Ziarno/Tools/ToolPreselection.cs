@@ -51,7 +51,8 @@ public static class ChatTurns
 
     /// <summary>
     /// Whether the message is a real user utterance (<see cref="ChatRole.User"/> role, non-empty content, no tool results,
-    /// approval responses or synthetic messages added by Ziarno, such as memory, screen, summaries and the final round note).
+    /// synthetic messages added by Ziarno, such as memory, screen, summaries and the final round note). An approval response alone is not
+    /// an utterance, but one with the user's text is.
     /// </summary>
     public static bool IsUserTurn(ChatMessage? message)
     {
@@ -64,7 +65,7 @@ public static class ChatTurns
         for (var i = 0; i < message.Contents.Count; i++)
         {
             var content = message.Contents[i];
-            if (content is FunctionResultContent or ToolApprovalResponseContent)
+            if (content is FunctionResultContent)
             {
                 return false;
             }
@@ -108,7 +109,7 @@ public static class ChatTurns
         return files.Count == 0 ? text : $"{text}{(text.Length > 0 ? " " : "")}({(ZiarnoTexts.Polish ? "plik" : "file")}: {string.Join(", ", files)})";
     }
 
-    private static bool IsContent(AIContent content) =>
+    internal static bool IsContent(AIContent content) =>
         content is DataContent or UriContent or HostedFileContent || (content is TextContent text && !string.IsNullOrWhiteSpace(text.Text));
 
     private static bool HasTruthyProperty(AdditionalPropertiesDictionary? properties, string key) =>
@@ -207,7 +208,9 @@ public sealed partial class ToolPreselectionChatClient : DelegatingChatClient
             || selection.Signature != signature || selection.Context != context)
         {
             // A further call of the same turn after the conversation was saved and restored (for example after a tool approval): the selection is stored with the question.
+            // A record with other names comes from another task that got the same question, and it says nothing about this catalog.
             var (names, failed) = Stable && selection is null && StableToolSet.Read(messages[turn]) is { } recorded
+                && recorded.All(name => functions.Exists(f => f.Name == name))
                 ? (recorded, false)
                 : await SelectNamesAsync(messages, tools, functions, cancellationToken).ConfigureAwait(false);
             selection = new Selection(turn, functions.Count, signature, context, names, failed);

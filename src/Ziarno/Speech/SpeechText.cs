@@ -395,14 +395,25 @@ public static partial class SpeechText
         }
 
         var wordEnd = -1;
+        var insideNumber = -1;
         for (var i = bodyLimit; i >= 1; i--)
         {
-            if (i < text.Length && char.IsWhiteSpace(text[i]))
+            if (i >= text.Length || !char.IsWhiteSpace(text[i]))
             {
-                wordEnd = i;
-                break;
+                continue;
             }
+
+            if (i + 1 < text.Length && char.IsDigit(text[i - 1]) && char.IsDigit(text[i + 1]))
+            {
+                insideNumber = Math.Max(insideNumber, i);   // "12 500 zł" cut here would be read as "12"
+                continue;
+            }
+
+            wordEnd = i;
+            break;
         }
+
+        wordEnd = wordEnd > 0 ? wordEnd : insideNumber;
 
         if (wordEnd > 0)
         {

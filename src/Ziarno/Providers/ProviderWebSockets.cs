@@ -14,6 +14,7 @@ namespace Ziarno.Providers;
 /// is still running (or immediately if it failed), further rounds follow after 1, 2 and 4 s instead of system SYN retries, and an address
 /// that refused (RST) is not retried. The first established connection wins; the others are closed.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public static class ProviderWebSockets
 {
     /// <summary>Delay before trying the next address while the previous attempt is still running (RFC 8305: 250 ms).</summary>

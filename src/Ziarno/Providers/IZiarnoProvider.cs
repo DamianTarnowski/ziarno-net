@@ -7,6 +7,7 @@ namespace Ziarno.Providers;
 /// its own provider the same way. A provider returns a plain <see cref="IChatClient"/> — Ziarno selects the model through
 /// <see cref="ChatOptions.ModelId"/>, and the core adds retries, cost tracking and failover.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public interface IZiarnoProvider
 {
     /// <summary>Supported values of <see cref="ProviderOptions.Type"/> (for example <c>AzureOpenAI</c>, <c>OpenAI</c>).</summary>
@@ -30,6 +31,17 @@ public interface IZiarnoProvider
     /// Chat client of the provider. Ziarno creates one per provider and timeout setting, shares it between tasks and owns it: it is disposed with
     /// the application's container, like every client from the other <c>Create…</c> methods that implements <see cref="IDisposable"/>. Do not
     /// return an object that something else disposes.
+    /// <para>
+    /// Retries, the fallback model, the state of the model and the records of failures work only with <see cref="LlmException"/>: throw it with the kind
+    /// that fits (<see cref="LlmErrorKind.RateLimited"/> with <see cref="LlmException.RetryAfter"/>, <see cref="LlmErrorKind.Unauthorized"/> and so on).
+    /// Exceptions of <see cref="HttpClient"/>, of a JSON reader and a timeout are translated for you by their type and HTTP status. A stream that ends
+    /// before the answer is complete has to throw too, because an ordinary end means a complete answer.
+    /// </para>
+    /// <para>
+    /// Report tokens in <see cref="ChatResponse.Usage"/>, and in a stream in <see cref="UsageContent"/>: costs and budgets come from them. Without them
+    /// the cost of a model with prices is an estimate from the length of the texts. <see cref="ProviderOptions.TimeoutSeconds"/> is enforced for a whole
+    /// answer; limits for a stream are up to the client.
+    /// </para>
     /// </summary>
     IChatClient CreateChatClient(ProviderContext context);
 
@@ -221,6 +233,7 @@ public sealed record RealtimeBrowserRequest(
 }
 
 /// <summary>Everything a provider needs to build a client.</summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public sealed record ProviderContext(string Name, ProviderOptions Options, IServiceProvider Services)
 {
     /// <summary>Text setting from <see cref="ProviderOptions.Settings"/>.</summary>

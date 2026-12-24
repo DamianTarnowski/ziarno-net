@@ -26,6 +26,11 @@ internal sealed partial class AnthropicChatClient(
     private readonly ConcurrentDictionary<string, byte> _fallbackRejectedModels = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _speedRejectedModels = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _speedWarnedModels = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _optionsWarned = new(StringComparer.OrdinalIgnoreCase);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Provider} ({Model}): {Omitted} set by the application are not sent, because the Claude API refuses or does not have them.")]
+    private static partial void LogOptionsOmitted(ILogger logger, string provider, string model, string omitted);
+
     private readonly ConcurrentDictionary<string, byte> _strictLimitWarned = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _bindingWarned = new(StringComparer.Ordinal);
 
@@ -52,26 +57,9 @@ internal sealed partial class AnthropicChatClient(
             var received = await SendAsync(body, binding, model, stream: false, progress, acceptedViaLiteLlm, cancellationToken).ConfigureAwait(false);
             using var response = received.Response;
             binding.Diagnosis = AnthropicThinkingBinding.Diagnosis(response.Headers) ?? binding.Diagnosis;
-            AnthropicSegment segment;
             var liteLlm = AnthropicLiteLlm.Enabled(settings.LiteLlmErrors, response);
             acceptedViaLiteLlm |= liteLlm;
-            try
-            {
-                var payload = await ProviderHttp.ReadStringAsync(response, settings.RequestTimeout, settings.ProviderName, model, cancellationToken)
-                    .ConfigureAwait(false);
-                segment = ProviderHttp.ParseJson(payload, settings.ProviderName, model, root =>
-                {
-                    // A gateway may answer 200 with an error object in the body; read as a message it would be an empty successful response.
-                    if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
-                        throw (liteLlm ? AnthropicLiteLlm.Map(null, response.Headers, payload, settings.ProviderName, model) : null)
-                            ?? AnthropicErrors.FromResponseError(liteLlm ? default : error, settings.ProviderName, model);
-                    return AnthropicSegment.FromJson(root);
-                });
-            }
-            catch (LlmException e) when (liteLlm && e.ChatRecovery != ChatRecoveryMode.Stop)
-            {
-                throw e.WithoutRecovery();
-            }
+            var segment = await ReadMessageAsync(response, liteLlm, model, cancellationToken).ConfigureAwait(false);
             received.Progress?.Update(SegmentUsage(segment), segment.Model, completed: true);
             segments.Add(segment);
             if (!Continue(segments, body, ref paused))
@@ -103,9 +91,32 @@ internal sealed partial class AnthropicChatClient(
             var received = await SendAsync(body, binding, model, stream: true, progress, acceptedViaLiteLlm, cancellationToken).ConfigureAwait(false);
             using var response = received.Response;
             binding.Diagnosis = AnthropicThinkingBinding.Diagnosis(response.Headers) ?? binding.Diagnosis;
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             var liteLlm = AnthropicLiteLlm.Enabled(settings.LiteLlmErrors, response);
             acceptedViaLiteLlm |= liteLlm;
+            if (string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+            {
+                // A gateway answered a streaming request with plain JSON (an error or a whole message), which the SSE reader would skip.
+                var whole = await ReadMessageAsync(response, liteLlm, model, cancellationToken).ConfigureAwait(false);
+                received.Progress?.Update(SegmentUsage(whole), whole.Model, completed: true);
+                segments.Add(whole);
+                messageId ??= whole.Id;
+                foreach (var content in whole.Blocks.Select(AnthropicParser.Content))
+                {
+                    if (content is not (null or FunctionCallContent))
+                    {
+                        yield return new ChatResponseUpdate(ChatRole.Assistant, [content]) { ResponseId = whole.Id, MessageId = messageId, ModelId = whole.Model };
+                    }
+                }
+
+                if (!Continue(segments, body, ref paused))
+                {
+                    break;
+                }
+
+                continue;
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             AnthropicStreamState? state = null;
             state = new AnthropicStreamState(settings.ProviderName, model,
                 () => messageId ??= state!.Segment.Id ?? "msg-" + Guid.NewGuid().ToString("N"), liteLlm);
@@ -176,6 +187,27 @@ internal sealed partial class AnthropicChatClient(
             AdditionalProperties = final.Messages[0].AdditionalProperties,
         };
         yield return update;
+    }
+
+    /// <summary>A whole message from a 200 response; a gateway may put an error object there, and read as a message it would be an empty success.</summary>
+    private async Task<AnthropicSegment> ReadMessageAsync(HttpResponseMessage response, bool liteLlm, string model, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var payload = await ProviderHttp.ReadStringAsync(response, settings.RequestTimeout, settings.ProviderName, model, cancellationToken)
+                .ConfigureAwait(false);
+            return ProviderHttp.ParseJson(payload, settings.ProviderName, model, root =>
+            {
+                if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
+                    throw (liteLlm ? AnthropicLiteLlm.Map(null, response.Headers, payload, settings.ProviderName, model) : null)
+                        ?? AnthropicErrors.FromResponseError(liteLlm ? default : error, settings.ProviderName, model);
+                return AnthropicSegment.FromMessage(root, settings.ProviderName, model);
+            });
+        }
+        catch (LlmException e) when (liteLlm && e.ChatRecovery != ChatRecoveryMode.Stop)
+        {
+            throw e.WithoutRecovery();
+        }
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null) =>
@@ -288,6 +320,13 @@ internal sealed partial class AnthropicChatClient(
         {
             // Hidden thinking comes back as input in the next turns, so the compaction threshold and the budget reservation have to see it.
             properties[ZiarnoKeys.ReasoningTokens] = thinking.Value;
+        }
+
+        // About 3 characters of the JSON per token: a search in the recordings takes some 22,000 characters and 8,000 input tokens.
+        if (turnBlocks.Where(b => AnthropicParser.Str(b["type"])?.EndsWith("_tool_result", StringComparison.Ordinal) == true)
+            .Sum(b => (long)b.ToJsonString().Length) is > 0 and var searched)
+        {
+            properties[ZiarnoKeys.ServerToolResultTokens] = searched / 3;
         }
 
         if (anyFast && !allFast)
@@ -485,6 +524,20 @@ internal sealed partial class AnthropicChatClient(
             var limit = AnthropicRequest.MaxStrictToolsFor(options ?? new ChatOptions(), settings.StrictLimits(model).Tools);
             LogStrictToolsLimited(_logger, settings.ProviderName, model, limit, demoted.Count, string.Join(", ", demoted));
         }
+        string[] missing = options is null ? [] :
+        [
+            .. options.Temperature is not null && !body.ContainsKey("temperature") ? ["Temperature"] : Array.Empty<string>(),
+            .. options.TopP is not null && !body.ContainsKey("top_p") ? ["TopP"] : Array.Empty<string>(),
+            .. options.TopK is not null && !body.ContainsKey("top_k") ? ["TopK"] : Array.Empty<string>(),
+            .. options.Seed is not null ? ["Seed"] : Array.Empty<string>(),
+            .. options.FrequencyPenalty is not null ? ["FrequencyPenalty"] : Array.Empty<string>(),
+            .. options.PresencePenalty is not null ? ["PresencePenalty"] : Array.Empty<string>(),
+        ];
+        if (missing.Length > 0 && _optionsWarned.TryAdd(model, 0))
+        {
+            LogOptionsOmitted(_logger, settings.ProviderName, model, string.Join(", ", missing));
+        }
+
         if (!speedRejected && !body.ContainsKey("speed") && AnthropicRequest.RequestsFastSpeed(options) && _speedWarnedModels.TryAdd(model, 0))
         {
             LogFastModeUnavailable(_logger, settings.ProviderName, model);
@@ -603,7 +656,7 @@ internal sealed partial class AnthropicChatClient(
                 : "format",
             string.Join(",", report.DemotedTools));
 
-    private static UsageDetails SegmentUsage(AnthropicSegment segment) => AnthropicParser.Usage(
+    internal static UsageDetails SegmentUsage(AnthropicSegment segment) => AnthropicParser.Usage(
         segment.Input, segment.CacheRead, segment.CacheWrite, segment.Output,
         segment.KnownInput, segment.KnownOutput, segment.KnownWrite, segment.KnownRead,
         segment.ThinkingTokens, string.Equals(segment.Speed, "fast", StringComparison.OrdinalIgnoreCase),

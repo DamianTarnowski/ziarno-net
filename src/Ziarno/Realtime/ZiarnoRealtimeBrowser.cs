@@ -72,10 +72,29 @@ internal sealed partial class ZiarnoRealtimeBrowser(
             cancellationToken);
     }
 
-    public Task<IRealtimeClientSession> AttachAsync(RealtimeCallAnswer call, RealtimeSessionOptions? options = null, CancellationToken cancellationToken = default)
+    public async Task<IRealtimeClientSession> AttachAsync(RealtimeCallAnswer call, RealtimeSessionOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(call);
-        return realtime.CreateSessionAsync(RealtimeCatalog.WithCall(options, call.CallId, call.ModelAlias), cancellationToken);
+        try
+        {
+            return await realtime.CreateSessionAsync(RealtimeCatalog.WithCall(options, call.CallId, call.ModelAlias), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not LlmException { Kind: not LlmErrorKind.BudgetExceeded })
+        {
+            // Refused before the side channel was opened (budget, missing payer), so nothing hangs up the call that the browser already has:
+            // it would go on without tools, cost tracking and limits. A connection error is handled by the closing session itself.
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                await HangupAsync(call, limit.Token).ConfigureAwait(false);
+            }
+            catch (Exception failure) when (failure is LlmException or OperationCanceledException or HttpRequestException or InvalidOperationException)
+            {
+                LogHangupFailed(logger, route.Task, call.ModelAlias, failure.GetType().Name);
+            }
+
+            throw;
+        }
     }
 
     public async Task HangupAsync(RealtimeCallAnswer call, CancellationToken cancellationToken = default)
@@ -302,6 +321,9 @@ internal sealed partial class ZiarnoRealtimeBrowser(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Realtime {Task} → {Model}: call {CallId} hung up by the application")]
     private static partial void LogHangup(ILogger logger, string task, string model, string callId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Realtime {Task} → {Model}: the call without a side channel could not be hung up ({Error})")]
+    private static partial void LogHangupFailed(ILogger logger, string task, string model, string error);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Realtime {Task}: the browser forwarded a call to unknown tool '{Tool}' — rejected")]
     private static partial void LogToolRejected(ILogger logger, string task, string tool);

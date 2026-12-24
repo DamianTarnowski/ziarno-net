@@ -301,6 +301,13 @@ public static class ZiarnoKeys
     public const string FastSpeed = "fast_speed";
 
     /// <summary>
+    /// Marks a call that OpenAI handled in the <c>flex</c> service tier (<c>UsageDetails.AdditionalCounts</c>: 1); pricing then multiplies the
+    /// rate by <see cref="ModelPricing.BatchRate"/>, because flex costs as much as a batch. The <c>fast</c> and <c>priority</c> tiers are marked with
+    /// <see cref="FastSpeed"/>.
+    /// </summary>
+    public const string FlexTier = "flex_tier";
+
+    /// <summary>
     /// Input tokens written to the prompt cache (<c>UsageDetails.AdditionalCounts</c>; named as in the Anthropic API): a part of
     /// <c>InputTokenCount</c>, more expensive than regular input (<see cref="ModelPricing.CacheWriteInputPerMillion"/>).
     /// </summary>
@@ -352,6 +359,12 @@ public static class ZiarnoKeys
     /// <c>int</c> in <c>TextToSpeechResponseUpdate.AdditionalProperties</c>).
     /// </summary>
     public const string SpeechChunkCount = "ziarno.speech.chunk_count";
+
+    /// <summary>
+    /// Silence that Ziarno added between the lines of a dialog, in milliseconds (<c>long</c> in <c>TextToSpeechResponse.AdditionalProperties</c>).
+    /// Lines that the provider read in one request have none, because it sets their rhythm itself.
+    /// </summary>
+    public const string SpeechPausesMs = "ziarno.speech.pauses_ms";
 
     /// <summary>
     /// Image output tokens (<c>AdditionalCounts</c>): a part of <c>OutputTokenCount</c>, billed at
@@ -433,6 +446,12 @@ public static class ZiarnoKeys
     /// empty or shortened but counts all of it as input in the following turns; without this number the conversation estimate would be too low.
     /// </summary>
     public const string ReasoningTokens = "ziarno.reasoning_tokens";
+
+    /// <summary>
+    /// How many tokens the results of tools that ran at the provider (Claude's web search) take in the following turns, as an estimate from their
+    /// length (<c>ChatMessage.AdditionalProperties</c>, a number). They are not in the visible contents, but they go back with the message.
+    /// </summary>
+    public const string ServerToolResultTokens = "ziarno.server_tool_result_tokens";
 
     /// <summary>Default task when the code gives no name.</summary>
     public const string DefaultTask = "default";

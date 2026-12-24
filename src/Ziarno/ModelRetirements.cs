@@ -4,7 +4,7 @@ namespace Ziarno;
 
 /// <summary>
 /// Model shutdown dates announced by the providers: the application start logs a warning when a configured model disappears within
-/// 90 days or has already disappeared. Sources read on 2026-12-22: developers.openai.com/api/docs/deprecations,
+/// 90 days or has already disappeared. Sources read on 2026-12-24: developers.openai.com/api/docs/deprecations,
 /// learn.microsoft.com/azure/foundry/openai/concepts/model-retirement-schedule, aistudio.google.com/docs/deprecations,
 /// docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions, platform.claude.com/docs/en/about-claude/model-deprecations.
 /// </summary>
@@ -26,12 +26,19 @@ internal static class ModelRetirements
         new("OpenAI", "gpt-4.1-mini", new(2027, 1, 14), "gpt-6-luna"),
         new("OpenAI", "gpt-realtime", new(2027, 1, 20), "gpt-realtime-2.1"),
         new("OpenAI", "gpt-realtime-mini", new(2027, 1, 20), "gpt-realtime-2.1-mini"),
+        new("OpenAI", "gpt-audio", new(2027, 1, 20), "gpt-realtime-2.1"),
+        new("OpenAI", "gpt-4o-mini-transcribe-2025-03-20", new(2027, 1, 20), "gpt-transcribe"),
         new("OpenAI", "gpt-image-2", new(2027, 2, 10), "gpt-image-2.6-flare"),
         new("OpenAI", "whisper-1", new(2027, 2, 26), "gpt-transcribe"),
         new("OpenAI", "gpt-4o-transcribe", new(2027, 2, 26), "gpt-transcribe"),
         new("OpenAI", "gpt-4o-mini-transcribe", new(2027, 2, 26), "gpt-transcribe"),
+        new("OpenAI", "gpt-4o-transcribe-diarize", new(2027, 2, 26), "gpt-transcribe"),
         new("OpenAI", "gpt-realtime-2", new(2027, 6, 1), "gpt-realtime-2.1"),
         new("OpenAI", "gpt-live-1", new(2027, 6, 1), "gpt-live-1.1"),
+        new("AzureOpenAI", "gpt-4o", new(2027, 1, 14), "gpt-6-luna"),
+        new("AzureOpenAI", "gpt-5", new(2027, 2, 9), "gpt-6-luna"),
+        new("AzureOpenAI", "gpt-5-nano", new(2027, 2, 9), "gpt-6-luna"),
+        new("AzureOpenAI", "gpt-5-codex", new(2027, 3, 17), "gpt-6.1-sol"),
         new("AzureOpenAI", "tts", new(2027, 1, 20), "Azure Speech"),
         new("AzureOpenAI", "tts-hd", new(2027, 1, 20), "Azure Speech"),
         new("AzureOpenAI", "gpt-4o-mini-tts", new(2027, 1, 20), "Azure Speech"),
@@ -41,7 +48,12 @@ internal static class ModelRetirements
         new("AzureOpenAI", "gpt-4o-transcribe", new(2027, 2, 26), "gpt-transcribe"),
         new("AzureOpenAI", "gpt-image-1.5", new(2027, 3, 1), "gpt-image-2.6-flare"),
         new("AzureOpenAI", "gpt-image-2", new(2027, 3, 1), "gpt-image-2.6-flare"),
+        new("AzureOpenAI", "gpt-image-1-mini", new(2027, 3, 1), "gpt-image-2.6-flare"),
         new("AzureOpenAI", "gpt-realtime", new(2027, 3, 2), "gpt-realtime-2.1"),
+        new("AzureOpenAI", "gpt-audio", new(2027, 3, 2), "gpt-realtime-2.1"),
+        new("Vertex", "gemini-2.5-pro", new(2026, 10, 20), "gemini-4-hydrogen"),
+        new("Vertex", "gemini-2.5-flash", new(2026, 10, 20), "gemini-3.8-flash"),
+        new("Vertex", "gemini-2.5-flash-lite", new(2026, 10, 20), "gemini-3.8-flash"),
         new("Vertex", "gemini-3.6-flash", new(2027, 1, 28), "gemini-helium or gpt-6-luna"),
         new("Vertex", "gemini-3.7-flash", new(2027, 1, 28), "gemini-3.8-flash or gemini-4-hydrogen"),
         new("Vertex", "gemini-2.5-flash-image", new(2027, 3, 15), "gemini-3.1-flash-lite-image"),
@@ -51,6 +63,8 @@ internal static class ModelRetirements
         new("GeminiApi", "gemini-2.5-pro-preview-tts", new(2027, 1, 30), "gemini-3.8-flash-tts"),
         new("GeminiApi", "gemini-3.1-flash-tts-preview", new(2027, 1, 30), "gemini-3.8-flash-lite-tts"),
         new("GeminiApi", "gemini-2.5-flash-image", new(2027, 3, 15), "gemini-3.1-flash-lite-image"),
+        new("Anthropic", "claude-opus-4-1", new(2026, 8, 5), "claude-opus-5-6"),
+        new("Anthropic", "claude-sonnet-4-5", new(2026, 11, 30), "claude-sonnet-5-6"),
         new("Anthropic", "claude-opus-4-5", new(2027, 1, 22), "claude-opus-5-6"),
     ];
 
@@ -82,8 +96,10 @@ internal static class ModelRetirements
 
     private static Entry? Find(string? providerType, string model)
     {
-        var name = KnownModelPricing.NormalizeModelId(model).BaseModelId;
-        return Entries.FirstOrDefault(e => string.Equals(e.ProviderType, providerType?.Trim(), StringComparison.OrdinalIgnoreCase)
+        // A dated version can have its own date, earlier than the one of the model.
+        return Named(model.Trim().ToLowerInvariant()) ?? Named(KnownModelPricing.NormalizeModelId(model).BaseModelId);
+
+        Entry? Named(string name) => Entries.FirstOrDefault(e => string.Equals(e.ProviderType, providerType?.Trim(), StringComparison.OrdinalIgnoreCase)
             && string.Equals(e.Model, name, StringComparison.Ordinal));
     }
 }

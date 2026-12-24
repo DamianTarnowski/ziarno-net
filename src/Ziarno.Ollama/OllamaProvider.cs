@@ -47,15 +47,6 @@ public sealed class OllamaProvider : IZiarnoProvider
         {
             yield return "TimeoutSeconds must be in the range 1–86400 s.";
         }
-
-        foreach (var settingName in new[] { "HeadersTimeoutSeconds", "StreamIdleTimeoutSeconds" })
-        {
-            if (options.Settings.TryGetValue(settingName, out var raw) && !string.IsNullOrWhiteSpace(raw)
-                && (!int.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture, out var parsed) || parsed <= 0 || parsed > 86_400))
-            {
-                yield return $"{settingName} must be an integer in the range 1–86400 s.";
-            }
-        }
     }
 
     private static bool IsHttpUri(string? endpoint) =>

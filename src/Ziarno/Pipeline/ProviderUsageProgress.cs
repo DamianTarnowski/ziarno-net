@@ -145,6 +145,23 @@ public sealed class ProviderUsageProgress
         return result;
     }
 
+    /// <summary>
+    /// Cost of a returned response that took several requests (a turn continued after <c>pause_turn</c>), priced request by request: the
+    /// long-context threshold applies to one request, so their sum must not be compared with it. Null for a single request.
+    /// </summary>
+    internal decimal? ReturnedCost(ModelRoute route, bool useConfiguredPricing)
+    {
+        List<UsageDetails> requests;
+        lock (_gate)
+        {
+            requests = [.. (_invocations.LastOrDefault(value => value.Returned)?.Requests ?? [])
+                .Where(value => value is { Rejected: false, Usage: not null }).Select(value => ChatUsageAccounting.Copy(value.Usage))];
+        }
+
+        return requests.Count < 2 ? null : requests.Aggregate((decimal?)0m,
+            (sum, usage) => sum + ChatUsageAccounting.Resolve(route, usage, 0, 0, useConfiguredPricing).Cost);
+    }
+
     internal static ChatAccounting Combine(ChatAccounting left, ChatAccounting right)
     {
         var input = Sum(left.Input, right.Input);

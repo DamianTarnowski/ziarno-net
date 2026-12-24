@@ -102,16 +102,19 @@ public sealed record BatchJob
 /// <summary>Outcome of a single batch request.</summary>
 public enum BatchItemOutcome
 {
-    Succeeded,
+    /// <summary>No outcome, for example a stored result without this field. Never returned by a batch.</summary>
+    Unknown = 0,
+
+    Succeeded = 1,
 
     /// <summary>The request failed or its response could not be read. See <see cref="BatchItemResult.Error"/>; chargeability is reported separately.</summary>
-    Failed,
+    Failed = 2,
 
     /// <summary>The batch was canceled before the request reached the model; no charge.</summary>
-    Cancelled,
+    Cancelled = 3,
 
     /// <summary>The 24 h window passed before the request reached the model; no charge.</summary>
-    Expired,
+    Expired = 4,
 }
 
 /// <summary>

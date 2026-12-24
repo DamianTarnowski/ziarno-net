@@ -1,7 +1,10 @@
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
@@ -280,7 +283,7 @@ public abstract partial class GeneratedAIFunction : AIFunction
 
     /// <summary>Enum member from its name or its number. The name may differ in case when that leaves one value to choose.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
-    protected static TEnum ReadEnum<TEnum>(JsonElement value, string name)
+    protected static TEnum ReadEnum<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields)] TEnum>(JsonElement value, string name)
         where TEnum : struct, Enum
     {
         // Compared with the members, because Enum.TryParse also accepts "999" and "Red, Green", and Enum.ToObject cuts a number to the size of the enum.
@@ -294,15 +297,21 @@ public abstract partial class GeneratedAIFunction : AIFunction
             {
                 return members[0];
             }
+
+            // The name that the model saw in a result or in a field of a record.
+            if (Array.Find(names, n => typeof(TEnum).GetField(n)?.GetCustomAttribute<JsonStringEnumMemberNameAttribute>()?.Name == text) is { } member)
+            {
+                return Enum.Parse<TEnum>(member);
+            }
         }
         else if (value.ValueKind == JsonValueKind.Number)
         {
             decimal? number = TryInt64(value) is { } signed ? signed : TryUInt64(value);
-            foreach (var member in Enum.GetValues<TEnum>())
+            foreach (var defined in Enum.GetValues<TEnum>())
             {
-                if (((IConvertible)member).ToDecimal(CultureInfo.InvariantCulture) == number)
+                if (((IConvertible)defined).ToDecimal(CultureInfo.InvariantCulture) == number)
                 {
-                    return member;
+                    return defined;
                 }
             }
         }

@@ -58,7 +58,7 @@ internal static partial class AnthropicRequest
         var promptCaching = settings.PromptCaching && !IsPromptCacheOff(options);
         var turns = new JsonArray();
         var toolChanges = ToolChanges.For(options, model);
-        foreach (var message in messages)
+        foreach (var message in ToolResultTurns.Separate(messages))
         {
             if (message.Role == ChatRole.System || message.Role.Value == "developer")
             {
@@ -93,6 +93,7 @@ internal static partial class AnthropicRequest
         }
 
         toolChanges?.Flush(turns);
+        RemoveUnfinished(turns);
 
         if (ShouldCacheConversationPrefix(options))
         {
@@ -135,7 +136,8 @@ internal static partial class AnthropicRequest
         if (options is not null)
         {
             ApplyTools(options, body, model, settings, strictDemoted, budget, strictReport, output["format"]?["schema"], strictWeightBudget, toolChanges);
-            if (options.Reasoning?.Output is ReasoningOutput.Summary or ReasoningOutput.Full)
+            // Thinking works only with tool_choice "auto" or "none", and the forced tool matters more than the summary.
+            if (options.Reasoning?.Output is ReasoningOutput.Summary or ReasoningOutput.Full && Str(body["tool_choice"]?["type"]) is not ("any" or "tool"))
             {
                 body["thinking"] = new JsonObject { ["type"] = "adaptive", ["display"] = "summarized" };
             }
@@ -256,6 +258,50 @@ internal static partial class AnthropicRequest
         turns.AddNode(new JsonObject { ["role"] = role, ["content"] = blocks });
     }
 
+    /// <summary>
+    /// A search cut off before its result (<c>server_tool_use</c> without a result block) may only be the last turn, which the provider then
+    /// continues; before another message the API refuses it.
+    /// </summary>
+    private static void RemoveUnfinished(JsonArray turns)
+    {
+        for (var i = turns.Count - 2; i >= 0; i--)
+        {
+            if (turns[i] is not JsonObject turn || Str(turn["role"]) != "assistant" || turn["content"] is not JsonArray content)
+            {
+                continue;
+            }
+
+            var answered = content.Select(b => Str(b?["tool_use_id"])).ToHashSet(StringComparer.Ordinal);
+            var unfinished = content.Where(b => Str(b?["type"]) == "server_tool_use" && !answered.Contains(Str(b?["id"]))).ToList();
+            if (unfinished.Count == 0)
+            {
+                continue;
+            }
+
+            unfinished.ForEach(b => content.Remove(b));
+            while (content.Count > 0 && Str(content[^1]?["type"]) is "thinking" or "redacted_thinking")
+            {
+                content.RemoveAt(content.Count - 1);
+            }
+
+            if (content.Count > 0)
+            {
+                continue;
+            }
+
+            turns.RemoveAt(i);
+            if (i > 0 && turns[i - 1]?["content"] is JsonArray before && turns[i]?["content"] is JsonArray after)
+            {
+                foreach (var block in after)
+                {
+                    before.AddNode(block?.DeepClone());   // two user turns in a row are one
+                }
+
+                turns.RemoveAt(i);
+            }
+        }
+    }
+
     private static JsonArray AssistantBlocks(ChatMessage message, string provider)
     {
         if (TryGetRecorded(message, provider, out var recorded))
@@ -301,6 +347,13 @@ internal static partial class AnthropicRequest
             if (JsonNode.Parse(json) is not JsonArray array || !MatchesContents(array, message))
             {
                 return false;
+            }
+
+            // A turn cut off while thinking ends with a thinking block, which the API refuses in every later request.
+            while (array.Count > 0 && array[^1] is JsonObject tail && (Str(tail["type"]) is "thinking" or "redacted_thinking"
+                || (Str(tail["type"]) == "text" && string.IsNullOrWhiteSpace(Str(tail["text"])))))
+            {
+                array.RemoveAt(array.Count - 1);
             }
 
             // A turn of whitespace only (e.g. "\n") would be refused with a 400 in every later request, so it is left out.
@@ -426,26 +479,34 @@ internal static partial class AnthropicRequest
     private static JsonObject ToolResult(FunctionResultContent result)
     {
         var block = new JsonObject { ["type"] = "tool_result", ["tool_use_id"] = ToolId(result.CallId) };
-        IEnumerable<AIContent>? files = result.Result switch
+        var value = ZiarnoJson.RestoreToolResult(result.Result);
+        IEnumerable<AIContent>? files = value switch
         {
-            DataContent or UriContent => [(AIContent)result.Result],
+            DataContent or UriContent => [(AIContent)value],
             IEnumerable<AIContent> list => list,
             _ => null,
         };
 
         if (files is null)
         {
-            block["content"] = ZiarnoJson.ToolResultToString(result.Result);
+            block["content"] = ZiarnoJson.ToolResultToString(value);
         }
         else
         {
             var parts = new JsonArray();
             foreach (var item in files)
             {
-                parts.AddNode(item is TextContent text ? new JsonObject { ["type"] = "text", ["text"] = text.Text } : Media(item));
+                if (item is DataContent or UriContent)
+                {
+                    parts.AddNode(Media(item));
+                }
+                else if (ZiarnoJson.ToolResultToString(new[] { item }) is var text && !string.IsNullOrWhiteSpace(text))   // blank text: refused with a 400, and the result stays in the history for good
+                {
+                    parts.AddNode(new JsonObject { ["type"] = "text", ["text"] = text });
+                }
             }
 
-            block["content"] = parts;
+            block["content"] = parts.Count > 0 ? parts : "";
         }
 
         if (result.Exception is not null)

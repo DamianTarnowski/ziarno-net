@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.AI;
 using Ziarno.Providers;
@@ -83,6 +84,23 @@ internal static class UnionJson
         if (info.Kind == JsonTypeInfoKind.Union && info.TypeClassifier is null)
         {
             info.TypeClassifier = UnionCaseClassifier.Create([.. info.UnionCases.Select(c => c.CaseType)], info.Options);
+        }
+
+        // Strict options refuse unknown fields, and "case" is one for the type of the case: the schema requires it, so reading ignores it.
+        if (info.Kind == JsonTypeInfoKind.Object
+            && (info.UnmappedMemberHandling ?? info.Options.UnmappedMemberHandling) == JsonUnmappedMemberHandling.Disallow
+            && !info.Properties.Any(p => string.Equals(p.Name, GeneratedAIFunction.UnionCaseProperty, StringComparison.OrdinalIgnoreCase)))
+        {
+            info.Properties.Add(JsonMetadataServices.CreatePropertyInfo(info.Options, new JsonPropertyInfoValues<string>
+            {
+                IsProperty = true,
+                IsPublic = true,
+                DeclaringType = info.Type,
+                PropertyName = "ZiarnoUnionCase",
+                JsonPropertyName = GeneratedAIFunction.UnionCaseProperty,
+                PropertyTypeInfo = JsonMetadataServices.CreateValueInfo<string>(info.Options, JsonMetadataServices.StringConverter),
+                Setter = static (_, _) => { },
+            }));
         }
     }
 

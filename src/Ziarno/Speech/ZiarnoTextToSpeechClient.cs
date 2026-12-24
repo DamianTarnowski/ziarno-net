@@ -49,7 +49,13 @@ internal sealed partial class ZiarnoTextToSpeechClient(
                 var record = await runner.SuccessAsync(model, progress.Usage, (long)audio.Duration.TotalMilliseconds, time.GetElapsedTime(started), activity)
                     .ConfigureAwait(false);
                 settled = record.Cost ?? 0;
-                return Response(model, audio, progress.Usage, record);
+                var result = Response(model, audio, progress.Usage, record);
+                if (progress.Pauses > TimeSpan.Zero)
+                {
+                    result.AdditionalProperties![ZiarnoKeys.SpeechPausesMs] = (long)progress.Pauses.TotalMilliseconds;
+                }
+
+                return result;
             }
             catch (LlmException ex)
             {
@@ -327,6 +333,7 @@ internal sealed partial class ZiarnoTextToSpeechClient(
             }
         }
 
+        progress.Pauses += request.Pause * (parts.Count - 1);
         return Audio.FromPcm(SpeechAudio.Concat(parts, request.Pause), request.Format);
     }
 
@@ -374,6 +381,7 @@ internal sealed partial class ZiarnoTextToSpeechClient(
             parts.Add(SpeechAudio.ToPcm(data.Data.Span, data.MediaType));
         }
 
+        progress.Pauses += request.Pause * (parts.Count - 1);
         return parts.Count == 1 ? parts[0] : SpeechAudio.Concat(parts, request.Pause);
     }
 
@@ -547,6 +555,9 @@ internal sealed partial class ZiarnoTextToSpeechClient(
         public bool HasCompletedChunk { get; private set; }
 
         public UsageDetails? Usage { get; private set; }
+
+        /// <summary>Silence added between the lines of a dialog; lines sent in one request get none.</summary>
+        public TimeSpan Pauses { get; set; }
 
         public void Add(UsageDetails? usage)
         {

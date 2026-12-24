@@ -1,10 +1,14 @@
+using System.Globalization;
 using Microsoft.Extensions.AI;
 using Ziarno.Pipeline;
 using Ziarno.Providers;
 
 namespace Ziarno;
 
-/// <summary>The model a task call goes to, after the task settings are merged with the model settings.</summary>
+/// <summary>
+/// The model a task call goes to, after the task settings are merged with the model settings. For reading only: the objects inside, such as
+/// <see cref="Pricing"/>, belong to the running configuration, and changing them is not a supported way to change settings.
+/// </summary>
 public sealed record ModelRoute(
     string ModelAlias,
     string Provider,
@@ -100,7 +104,7 @@ public sealed record TaskRoute(string Task, IReadOnlyList<ModelRoute> Candidates
     public int? MaxRetries { get; init; }
 }
 
-/// <summary>Route of an embedding model.</summary>
+/// <summary>Route of an embedding model, for reading only (see <see cref="ModelRoute"/>).</summary>
 public sealed record EmbeddingRoute(
     string Name,
     string Provider,
@@ -209,6 +213,12 @@ internal sealed class ZiarnoCatalog
         }
 
         var warnings = new List<string>();
+        if (options is { Providers.Count: 0, Models.Count: 0, Tasks.Count: 0, Embeddings.Count: 0 })
+        {
+            warnings.Add("Ziarno: the configuration has no providers, models or tasks. If you expected some, check that the section Ziarno exists, "
+                + "that appsettings.json is copied to the output and that the content root of the application is right.");
+        }
+
         var pricing = new Dictionary<string, ModelPricing?>(StringComparer.OrdinalIgnoreCase);
         foreach (var (alias, model) in options.Models)
         {
@@ -219,7 +229,9 @@ internal sealed class ZiarnoCatalog
         foreach (var (name, task) in options.Tasks)
         {
             var candidates = new List<ModelRoute> { BuildModelRoute(options, name, task.Model, task, pricing, warnings) };
-            candidates.AddRange(task.Fallback.Select(f => BuildModelRoute(options, name, f, task, pricing, warnings)));
+            // A model that is already in the route would only be asked again right after it failed.
+            candidates.AddRange(task.Fallback.Distinct(StringComparer.OrdinalIgnoreCase).Where(f => !string.Equals(f, task.Model, StringComparison.OrdinalIgnoreCase))
+                .Select(f => BuildModelRoute(options, name, f, task, pricing, warnings)));
             tasks[name] = new TaskRoute(name, candidates, task.Sensitive, task.MaxToolRounds ?? options.Tools.MaxRounds)
             {
                 ToolPreselection = task.ToolPreselection,
@@ -300,6 +312,24 @@ internal sealed class ZiarnoCatalog
             }
 
             Providers.PrivateNetworkHttp.ValidateProvider(name, provider, referenced.Contains(name), errors);
+            if (provider.TimeoutSeconds is <= 0 or > TimerLimits.MaxSeconds)
+            {
+                errors.Add($"Providers:{name}: TimeoutSeconds must be from 1 to {TimerLimits.MaxSeconds} (omit it for the default).");
+            }
+
+            foreach (var setting in (string[])["HeadersTimeoutSeconds", "StreamIdleTimeoutSeconds"])
+            {
+                if (provider.Settings.TryGetValue(setting, out var raw) && !string.IsNullOrWhiteSpace(raw)
+                    && !(int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds) && seconds is > 0 and <= TimerLimits.MaxSeconds))
+                {
+                    errors.Add($"Providers:{name}:Settings:{setting}: '{raw}' must be a whole number from 1 to {TimerLimits.MaxSeconds} (omit it for the default).");
+                }
+            }
+
+            if (provider.ApiKey?.Any(c => c is < ' ' or > '~') == true)
+            {
+                errors.Add($"Providers:{name}: ApiKey contains a character that cannot be sent in a header (a line break inside, a non-ASCII letter).");
+            }
         }
 
         foreach (var (name, model) in options.Models)
@@ -500,6 +530,21 @@ internal sealed class ZiarnoCatalog
         if (options.Retry.BaseDelayMs < 0 || options.Retry.MaxDelayMs < 0)
         {
             errors.Add("Retry:BaseDelayMs and Retry:MaxDelayMs must not be negative (0 — retry without waiting).");
+        }
+
+        if (options.Failover.BreakAfterFailures < 1)
+        {
+            errors.Add("Failover:BreakAfterFailures must be at least 1.");
+        }
+
+        if (options.Failover.BreakSeconds < 0 || options.Failover.MaxBreakSeconds < 0)
+        {
+            errors.Add("Failover:BreakSeconds and Failover:MaxBreakSeconds must not be negative (0 — do not skip a failing model).");
+        }
+
+        if (options.Failover.HedgeAfterSeconds is < 0 or double.NaN)
+        {
+            errors.Add("Failover:HedgeAfterSeconds must not be negative (empty or 0 — no hedging).");
         }
 
         if (options.Retry.MaxRetries < 0)
@@ -717,7 +762,8 @@ internal sealed class ZiarnoCatalog
 
     /// <summary>
     /// For a Vertex provider with a regional <c>Settings:Location</c> (other than <c>global</c>), returns that location as the residency even
-    /// when <c>ModelOptions.Residency</c> is empty, so that global pricing is not applied to a regional endpoint.
+    /// when <c>ModelOptions.Residency</c> is empty, so that global pricing is not applied to a regional endpoint; the same for a regional
+    /// OpenAI host.
     /// </summary>
     internal static string? EffectivePricingResidency(ProviderOptions provider, string? declaredResidency)
     {
@@ -732,6 +778,14 @@ internal sealed class ZiarnoCatalog
             && !string.Equals(location.Trim(), "global", StringComparison.OrdinalIgnoreCase))
         {
             return location.Trim();
+        }
+
+        // eu.api.openai.com, us.api.openai.com: data residency costs more than the global price.
+        if (string.Equals(provider.Type, "OpenAI", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(provider.Endpoint, UriKind.Absolute, out var endpoint)
+            && endpoint.Host.EndsWith(".api.openai.com", StringComparison.OrdinalIgnoreCase))
+        {
+            return endpoint.Host[..^".api.openai.com".Length];
         }
 
         return null;

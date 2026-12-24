@@ -307,6 +307,12 @@ public sealed class ConversationTurnGate : IDisposable
     /// if neither the server revision nor the process cache is known (for example after a restart or a buffer clear), it returns
     /// <see cref="ConversationTurnGateStatus.StaleRevision"/> with <c>CurrentRevision == null</c>.
     /// </summary>
+    /// <remarks>
+    /// A revision read from the database before this call may be older than a turn that has just ended, and the gate cannot tell that from
+    /// history that the application rolled back on purpose. So read the revision once more after the turn is acquired and compare it with
+    /// <paramref name="expectedRevision"/>; when they differ, dispose the lease and answer as for a stale revision. Give a new conversation an
+    /// explicit first revision too: without <paramref name="expectedRevision"/> a repeated request is not recognized.
+    /// </remarks>
     public ConversationTurnAcquireResult TryAcquire(
         ConversationTurnKey key,
         string? expectedRevision = null,

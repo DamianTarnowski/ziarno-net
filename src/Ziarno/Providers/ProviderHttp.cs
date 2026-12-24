@@ -8,6 +8,7 @@ using System.Text.Json;
 namespace Ziarno.Providers;
 
 /// <summary>Shared HTTP elements of providers: sending with a timeout, mapping of network errors and statuses, Retry-After.</summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public static class ProviderHttp
 {
     /// <summary>
@@ -90,13 +91,44 @@ public static class ProviderHttp
     /// Reads the response body with a time limit and a size limit (64 MiB). The headers have already arrived, but the connection can hang
     /// while the body is being transferred, or send an unbounded stream — without limits the call would wait forever or exhaust memory.
     /// </summary>
-    public static Task<string> ReadStringAsync(
+    /// <remarks>
+    /// The body of an error only describes it. When it does not arrive in full, the result is empty, so that the status known from the headers
+    /// still decides about a retry, the next model or the wait.
+    /// </remarks>
+    public static async Task<string> ReadStringAsync(
         HttpResponseMessage response,
         TimeSpan timeout,
         string provider,
         string? model,
-        CancellationToken cancellationToken) =>
-        ReadStringCoreAsync(response, timeout, provider, model, MaxResponseBytes, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        if (response.IsSuccessStatusCode)
+        {
+            return await ReadStringCoreAsync(response, timeout, provider, model, MaxResponseBytes, cancellationToken).ConfigureAwait(false);
+        }
+
+        if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } target)
+        {
+            var host = target.IsAbsoluteUri ? target.GetLeftPart(UriPartial.Authority) : target.OriginalString;
+            return new System.Text.Json.Nodes.JsonObject
+            {
+                ["error"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["message"] = $"The server redirects to {host}. Ziarno does not follow redirects, because the key would go there too. Set Endpoint to the final address.",
+                },
+            }.ToJsonString();
+        }
+
+        try
+        {
+            return await ReadStringCoreAsync(response, timeout < ErrorBodyTimeout ? timeout : ErrorBodyTimeout, provider, model, MaxResponseBytes, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (LlmException)
+        {
+            return "";
+        }
+    }
 
     internal static async Task<string> ReadStringCoreAsync(
         HttpResponseMessage response,
@@ -129,7 +161,8 @@ public static class ProviderHttp
                 model);
             await response.Content.CopyToAsync(bounded, limit.Token).ConfigureAwait(false);
             Pipeline.ModelTransportObservation.MarkResponseRead(response);
-            return bounded.DecodeString(ResolveEncoding(response.Content.Headers.ContentType?.CharSet));
+            // Repaired here once for every parser, also those of error bodies: half of an emoji must not replace the provider's error with a raw exception.
+            return ZiarnoJson.ReplaceUnpairedSurrogates(bounded.DecodeString(ResolveEncoding(response.Content.Headers.ContentType?.CharSet)));
         }
         catch (LlmException)
         {
@@ -260,19 +293,21 @@ public static class ProviderHttp
     }
 
     /// <summary>Timeout for reading an error body — the response is short, so there is no point in waiting long.</summary>
-    public static readonly TimeSpan ErrorBodyTimeout = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan ErrorBodyTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Default error kind for an HTTP status — providers refine it with the code from the error body.</summary>
     public static LlmErrorKind KindForStatus(int status) => status switch
     {
-        400 or 404 or 405 or 415 or 422 => LlmErrorKind.InvalidRequest,
+        // A redirect is not followed (the key would go along), so this address will not answer, while the fallback model may.
+        >= 300 and < 400 => LlmErrorKind.ServerError,
         401 or 403 => LlmErrorKind.Unauthorized,
         402 => LlmErrorKind.QuotaExhausted,
         408 => LlmErrorKind.Timeout,
-        409 => LlmErrorKind.ServerError,
+        409 or 424 or 499 => LlmErrorKind.ServerError,
         413 => LlmErrorKind.ContextTooLong,
         429 => LlmErrorKind.RateLimited,
-        503 or 529 => LlmErrorKind.Unavailable,
+        425 or 498 or 503 or 529 => LlmErrorKind.Unavailable,
+        >= 400 and < 500 => LlmErrorKind.InvalidRequest,
         >= 500 => LlmErrorKind.ServerError,
         _ => LlmErrorKind.Unknown,
     };

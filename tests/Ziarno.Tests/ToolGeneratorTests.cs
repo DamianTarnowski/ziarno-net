@@ -570,6 +570,47 @@ public sealed class ToolGeneratorTests
     }
 
     [Fact]
+    public void Schema_follows_converters_of_simple_types_derived_enum_converters_and_pascal_case()
+    {
+        var (_, compilation, source) = Run("""
+            public enum Priority { Low, VeryHigh }
+            public sealed class PriorityConverter() : JsonStringEnumConverter<Priority>(System.Text.Json.JsonNamingPolicy.SnakeCaseLower);
+
+            public sealed class LocalDate : JsonConverter<DateOnly>
+            {
+                public override DateOnly Read(ref System.Text.Json.Utf8JsonReader reader, Type type, System.Text.Json.JsonSerializerOptions options) => default;
+                public override void Write(System.Text.Json.Utf8JsonWriter writer, DateOnly value, System.Text.Json.JsonSerializerOptions options) => writer.WriteStringValue("");
+            }
+
+            public sealed record Ticket(string NIP, DateOnly Day, DateOnly? Until, Priority Priority, Dictionary<string, string?> Fields);
+
+            [JsonSourceGenerationOptions(PropertyNamingPolicy = (JsonKnownNamingPolicy)6, Converters = new[] { typeof(PriorityConverter), typeof(LocalDate) })]
+            [JsonSerializable(typeof(Ticket))]
+            [JsonSerializable(typeof(Dictionary<string, string?>))]
+            [JsonSerializable(typeof(List<Ticket?>))]
+            public sealed class AppJson() : JsonSerializerContext(null)
+            {
+                public static AppJson Default { get; } = new();
+
+                protected override System.Text.Json.JsonSerializerOptions? GeneratedSerializerOptions => null;
+
+                public override System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type) => null;
+            }
+
+            [ZiarnoToolJson(typeof(AppJson))]
+            public static partial class TicketTools
+            {
+                [ZiarnoTool, Description("x")] public static List<Ticket?> Save(Ticket ticket, Dictionary<string, string?> fields) => [];
+            }
+            """);
+
+        Assert.True(compilation.IsEmpty, string.Join(Environment.NewLine, compilation));
+        var plain = source.Replace("\\\"", "'", StringComparison.Ordinal);
+        Assert.Contains("'Nip':{'type':'string'}", plain, StringComparison.Ordinal);
+        Assert.Contains("'Day':{},'Until':{},'Priority':{}", plain, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Invalid_tool_name() => Single("""
         public partial class Narzedzia
         {

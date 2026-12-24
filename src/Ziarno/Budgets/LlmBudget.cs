@@ -92,7 +92,10 @@ public interface ILlmBudget
     /// </summary>
     ValueTask<BudgetReservation> ReserveAsync(BudgetRequest request, CancellationToken cancellationToken);
 
-    /// <summary>Settles the actual cost (called once per reservation; after an error, with cost 0).</summary>
+    /// <summary>
+    /// Settles the actual cost (called once per reservation). After an error it is the cost reported by the provider, or 0; after a cancellation or a
+    /// timeout, the estimated cost of what was sent and received.
+    /// </summary>
     ValueTask SettleAsync(BudgetReservation reservation, decimal actualCost, CancellationToken cancellationToken);
 
     /// <summary>
@@ -150,7 +153,10 @@ public static class LlmBudget
     /// </summary>
     internal static void Enter(BudgetSubject? subject) => Current.Value = subject;
 
-    /// <summary>Payer for a single call (takes precedence over <see cref="For"/>).</summary>
+    /// <summary>
+    /// Payer for a single call (takes precedence over <see cref="For"/>). With a distributed cache in an application without reflection-based JSON
+    /// (Native AOT) use <see cref="For"/>, because the cache writes the options as JSON to build its key.
+    /// </summary>
     public static ChatOptions WithBudget(this ChatOptions options, BudgetSubject subject)
     {
         options.AdditionalProperties ??= [];

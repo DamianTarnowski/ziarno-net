@@ -372,4 +372,25 @@ public sealed class AssistantActionPolicyAndPrefillTests
         Assert.Single(toolSink.Actions);
         Assert.Equal(5, toolSink.Rejections.Count); // all 5 rejections are visible in the audit
     }
+
+    /// <summary>A rule gives a route with letters outside ASCII as they are, and the address of the page has them encoded.</summary>
+    [Fact]
+    public void Route_with_national_letters_matches_the_encoded_address_of_the_page()
+    {
+        var owner = new AssistantScreenOwner("tenant-a", "jan", "Advisor", "rev-1");
+        var store = new AssistantFormPrefillStore();
+        var action = Assert.Single(new AssistantAppActionPolicy([
+            new AssistantAppActionRule
+            {
+                Place = "reports", Section = "new", Label = "New report", AllowAnyRole = true, RouteTemplate = "/zgłoszenia/nowe", AllowedPrefillFields = ["summary"],
+            },
+        ]).Evaluate(owner, [new AssistantAppActionRequest("reports", "new", null, new Dictionary<string, string> { ["summary"] = "Failure" })]).Allowed);
+        store.Stage(owner, action);
+        var address = new Uri("http://localhost/zgłoszenia/nowe").AbsolutePath;
+
+        Assert.StartsWith("/zg%C5%82", address, StringComparison.Ordinal);
+        Assert.True(store.HasPendingFor(owner, address));
+        Assert.True(store.MarkArrived(owner, address));
+        Assert.True(store.TryConsume(owner, address, isFormDirty: false).IsConsumed);
+    }
 }

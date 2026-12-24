@@ -31,7 +31,9 @@ internal sealed class ZiarnoSpeechToTextClient(
             throw new ArgumentException("Ziarno: the recording to transcribe is empty.", nameof(audioSpeechStream));
         }
 
+        // "application/octet-stream" (an upload of a browser or a proxy) says nothing about the recording.
         var mediaType = (options as ZiarnoSpeechToTextOptions)?.MediaType is { Length: > 0 } given && !string.IsNullOrWhiteSpace(given)
+            && given.Split(';')[0].Trim().ToLowerInvariant() is not ("application/octet-stream" or "binary/octet-stream")
             ? given.Trim()
             : SpeechAudio.SniffMediaType(audio);
         var seconds = EstimateSeconds(audio, mediaType);

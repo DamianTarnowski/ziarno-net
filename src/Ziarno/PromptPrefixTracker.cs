@@ -535,10 +535,6 @@ public sealed class PromptPrefixTracker
             case TextContent text:
                 AppendToken(hasher, "text");
                 AppendToken(hasher, text.Text);
-                if (HasCacheBreakpoint(text))
-                {
-                    AppendToken(hasher, "bp=1");
-                }
                 break;
             case FunctionCallContent call:
                 AppendToken(hasher, "call");
@@ -561,19 +557,15 @@ public sealed class PromptPrefixTracker
                 AppendToken(hasher, data.MediaType);
                 SHA256.HashData(data.Data.Span, digest);
                 AppendBytes(hasher, digest);
-                if (HasCacheBreakpoint(data))
-                {
-                    AppendToken(hasher, "bp=1");
-                }
                 break;
             case UriContent uri:
                 AppendToken(hasher, "uri");
                 AppendToken(hasher, uri.MediaType);
                 AppendToken(hasher, uri.Uri.IsAbsoluteUri ? uri.Uri.AbsoluteUri : uri.Uri.ToString());
-                if (HasCacheBreakpoint(uri))
-                {
-                    AppendToken(hasher, "bp=1");
-                }
+                break;
+            case HostedFileContent file:
+                AppendToken(hasher, "file");
+                AppendToken(hasher, file.FileId);
                 break;
             case TextReasoningContent reasoning:
                 AppendToken(hasher, "reasoning");
@@ -589,10 +581,14 @@ public sealed class PromptPrefixTracker
 
     private static void AppendFunctionResultValue(IncrementalHash hasher, object? value, Span<byte> digest, int depth)
     {
-        switch (value)
+        switch (ZiarnoJson.RestoreToolResult(value))
         {
             case null:
                 AppendToken(hasher, "res_null");
+                break;
+            case JsonElement { ValueKind: JsonValueKind.String } saved:   // a text result after the history was saved and loaded
+                AppendToken(hasher, "res_str");
+                AppendToken(hasher, saved.GetString());
                 break;
             case string text:
                 AppendToken(hasher, "res_str");
@@ -787,10 +783,6 @@ public sealed class PromptPrefixTracker
                 break;
         }
     }
-
-    private static bool HasCacheBreakpoint(AIContent content) =>
-        content.AdditionalProperties?.TryGetValue(ZiarnoKeys.CacheBreakpoint, out var value) == true
-        && value is true or JsonElement { ValueKind: JsonValueKind.True };
 
     private static bool IsTruthy(object? value) => TryParseBool(value, out var flag) && flag;
 

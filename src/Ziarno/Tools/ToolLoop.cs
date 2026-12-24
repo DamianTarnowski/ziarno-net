@@ -118,6 +118,9 @@ internal sealed class ToolTurnState(
     private static readonly object InvocationKey = new();
     private static readonly AsyncLocal<CoveredWrite?> OuterWrite = new();
 
+    private static readonly AITool ApprovalsPossible = new ApprovalRequiredAIFunction(
+        AIFunctionFactory.Create(static () => "", new AIFunctionFactoryOptions { Name = "ziarno_approvals_possible" }));
+
     // By call object: some servers repeat an identifier in the next round, or leave it empty for every call.
     private readonly HashSet<FunctionCallContent> _overLimit = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<FunctionCallContent, string> _notRequired = new(ReferenceEqualityComparer.Instance);
@@ -164,6 +167,12 @@ internal sealed class ToolTurnState(
         get => _finalRound;
         set => _finalRound = value;
     }
+
+    /// <summary>Index of the last round of the MEAI loop; it runs no calls from that one.</summary>
+    public int LastLoopRound { get; init; } = int.MaxValue;
+
+    /// <summary>Calls that somebody approved, by identifier and name.</summary>
+    public IReadOnlySet<(string CallId, string Name)> Approved { get; init; } = new HashSet<(string, string)>();
 
     /// <summary>The application forbade calls in this turn (<see cref="ChatToolMode.None"/>).</summary>
     public bool CallsForbidden { get; set; }
@@ -309,7 +318,19 @@ internal sealed class ToolTurnState(
     public IList<AITool> BuildLoopTools(IList<AITool> offered)
     {
         var list = new List<AITool>(offered);
-        if (onDemand is null || !executesTools || settings.Strict)
+        if (onDemand is null || !executesTools)
+        {
+            return list;
+        }
+
+        // In a stream the MEAI loop decides before a round whether any tool can need an approval, and a group loaded in that round comes too late:
+        // its writes would run without asking anyone.
+        if (!list.Any(ToolRoundChatClient.NeedsApproval) && onDemand.AuthorizedToolsInternal.Any(ToolRoundChatClient.NeedsApproval))
+        {
+            list.Add(ApprovalsPossible);
+        }
+
+        if (settings.Strict)
         {
             return list;
         }
@@ -547,12 +568,16 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
         // requests as MEAI alone would. MEAI iteration MaxRounds + 1 happens only when the model calls a tool despite
         // tool_choice: none (the calls then get LimitNotice), and it ends the loop.
         MaximumIterationsPerRequest = settings.MaxRounds >= int.MaxValue - 1 ? int.MaxValue : settings.MaxRounds + 1;
+
+        // The rounds are limited already. The MEAI limit of consecutive errors would end the turn with the exception of the tool, although
+        // ToolErrorMode.Model promises that the model gets it.
+        MaximumConsecutiveErrorsPerRequest = int.MaxValue;
     }
 
     public override async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
-        var history = messages as IList<ChatMessage> ?? [.. messages];
+        var history = OneAnswerPerApproval(messages as IList<ChatMessage> ?? [.. messages]);
         var (state, loopTools, declarationsOnly) = BeginTurn(history, options);
         CheckApprovals(state, history, options);
         var response = declarationsOnly   // the application runs its own loop: one round, without the "not found" response
@@ -565,7 +590,7 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
     public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var history = messages as IList<ChatMessage> ?? [.. messages];
+        var history = OneAnswerPerApproval(messages as IList<ChatMessage> ?? [.. messages]);
         var (state, loopTools, declarationsOnly) = BeginTurn(history, options);
         CheckApprovals(state, history, options);
         var updates = declarationsOnly   // the application runs its own loop: one round, without the "not found" response
@@ -592,7 +617,12 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
             effectiveTools,
             executesTools: !declarationsOnly,
             onDemand: onDemand,
-            extraNonFunctionTools: extraNonFunctions);
+            extraNonFunctionTools: extraNonFunctions)
+        {
+            LastLoopRound = MaximumIterationsPerRequest,
+            Approved = history.SelectMany(static m => m.Contents).OfType<ToolApprovalResponseContent>().Where(static r => r.Approved)
+                .Select(static r => r.ToolCall).OfType<FunctionCallContent>().Select(static c => (c.CallId, c.Name)).ToHashSet(),
+        };
 
         IList<AITool>? loopTools = null;
         if (onDemand is not null)
@@ -638,6 +668,92 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
         && tools.Any(t => t is AIFunctionDeclaration && !OnDemandToolSession.IsDiscoveryTool(t))
         && !tools.Any(t => t is AIFunction && !OnDemandToolSession.IsDiscoveryTool(t))
         && AdditionalTools?.Any(t => t is AIFunction) != true;
+
+    /// <summary>
+    /// One answer for every request for an approval, in the conversation of this turn only. The MEAI loop runs the call once for every approval it
+    /// finds (a double click, a form sent twice), so only one answer stays, and a rejection wins. A request that the user passed over by
+    /// writing something else counts as rejected; without an answer every later turn would throw.
+    /// </summary>
+    private static IList<ChatMessage> OneAnswerPerApproval(IList<ChatMessage> history)
+    {
+        var open = new Dictionary<string, Approval>(StringComparer.Ordinal);
+        var all = new List<Approval>();
+        for (var i = 0; i < history.Count; i++)
+        {
+            foreach (var content in history[i].Contents)
+            {
+                if (content is ToolApprovalRequestContent request)
+                {
+                    // Servers that repeat the identifiers of calls repeat these too: a new request starts over.
+                    all.Add(open[request.RequestId] = new Approval(request, i));
+                }
+                else if (content is ToolApprovalResponseContent response && open.TryGetValue(response.RequestId, out var asked))
+                {
+                    asked.Answers.Add(response);
+                }
+            }
+
+            if (ChatTurns.IsUserTurn(history[i]))
+            {
+                foreach (var approval in all)
+                {
+                    approval.PassedOver |= approval.Message < i;
+                }
+            }
+        }
+
+        var changed = all.Where(static a => a.Answers.Count > 1 || (a.Answers.Count == 0 && a.PassedOver)).ToList();
+        if (changed.Count == 0)
+        {
+            return history;
+        }
+
+        var dropped = new HashSet<AIContent>(ReferenceEqualityComparer.Instance);
+        foreach (var approval in changed)
+        {
+            var kept = approval.Answers.Find(static r => !r.Approved) ?? approval.Answers.FirstOrDefault();
+            dropped.UnionWith(approval.Answers.Where(r => !ReferenceEquals(r, kept)));
+        }
+
+        var result = new List<ChatMessage>(history.Count + 1);
+        for (var i = 0; i < history.Count; i++)
+        {
+            var message = history[i];
+            if (message.Contents.Any(dropped.Contains))
+            {
+                message = message.Clone();
+                message.Contents = [.. message.Contents.Where(c => !dropped.Contains(c))];
+            }
+
+            if (message.Contents.Count > 0 || history[i].Contents.Count == 0)
+            {
+                result.Add(message);
+            }
+
+            AIContent[] rejections = [.. changed.Where(a => a.Message == i && a.Answers.Count == 0).Select(static a => a.Request.CreateResponse(false, PassedOverReason))];
+            if (rejections.Length > 0)
+            {
+                result.Add(new ChatMessage(ChatRole.User, rejections));
+            }
+        }
+
+        return result;
+    }
+
+    private static string PassedOverReason => ZiarnoTexts.Polish
+        ? "Użytkownik nie zatwierdził tego wywołania i napisał nową wiadomość."
+        : "The user did not approve this call and wrote a new message instead.";
+
+    private sealed class Approval(ToolApprovalRequestContent request, int message)
+    {
+        public ToolApprovalRequestContent Request { get; } = request;
+
+        public int Message { get; } = message;
+
+        public List<ToolApprovalResponseContent> Answers { get; } = [];
+
+        public bool PassedOver { get; set; }
+    }
 
     /// <summary>
     /// Approvals (<c>Suggest</c>): the MEAI loop runs approved calls at the start of the turn, before the first model round.
@@ -797,6 +913,13 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
             return binderRefusal;
         }
 
+        if (ToolRoundChatClient.NeedsApproval(context.Function) && !state.Approved.Contains((context.CallContent.CallId, name)))
+        {
+            // The loop asks before it runs such a call. If it ever misses one, nothing may run without an approval.
+            LogNotApproved(_logger, state.Settings.Task, name);
+            return NotExecutedNotice;
+        }
+
         state.CountExecution();
         try
         {
@@ -861,6 +984,9 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{Task}: call of {Tool} is over the turn's tool limit ({Executed} executed); not executed, the model gets a limit notice")]
     private static partial void LogLimitNotice(ILogger logger, string task, string tool, int executed);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "{Task}: the call of {Tool} needs an approval and nobody approved it; not executed")]
+    private static partial void LogNotApproved(ILogger logger, string task, string tool);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Task}: the model called {Tool} although the request requires {Required}; not executed, the model is told to call the required function")]
     private static partial void LogRequiredFunctionNotice(ILogger logger, string task, string tool, string required);
@@ -1060,6 +1186,11 @@ internal sealed partial class ToolRoundChatClient(IChatClient innerClient, ILogg
             return "the request forbids tool calls";
         }
 
+        if (state.ExecutesTools && state.Round >= state.LastLoopRound)
+        {
+            return "the model called tools again after the round limit";
+        }
+
         if (!state.FinalRound)
         {
             return null;
@@ -1136,7 +1267,7 @@ internal sealed partial class ToolRoundChatClient(IChatClient innerClient, ILogg
         }
     }
 
-    private static bool NeedsApproval(AITool? tool) => tool?.GetService(typeof(ApprovalRequiredAIFunction)) is not null;
+    internal static bool NeedsApproval(AITool? tool) => tool?.GetService(typeof(ApprovalRequiredAIFunction)) is not null;
 
     /// <summary>Stands in the loop for a tool that needs approval and whose calls are all refused in this round. It hides the approval only until the loop hands over the first call.</summary>
     internal sealed class RefusedFunction(AIFunction function) : DelegatingAIFunction(function)

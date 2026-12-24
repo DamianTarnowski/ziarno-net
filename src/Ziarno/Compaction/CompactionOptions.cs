@@ -5,7 +5,7 @@ namespace Ziarno;
 /// deterministic estimate (<see cref="Compaction.CompactionTokens"/>, without the provider's tokenizer), computed from the request messages
 /// including the system messages at the top (without task instructions and <c>ChatOptions.Instructions</c>, which do not move the cut).
 /// The estimate does not include tool definitions: with a large catalog, lower <see cref="ThresholdTokens"/> and <see cref="HardLimitTokens"/>
-/// by their size.
+/// by their size. A summary is text: the model no longer sees the images and files from the summarized turns.
 /// <code>
 /// "Compaction": { "ThresholdTokens": 24000, "KeepRecentTokens": 8000, "StepTokens": 8000, "SummaryTask": "summary" }
 /// </code>

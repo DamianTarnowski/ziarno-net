@@ -6,7 +6,12 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Ziarno
 {
-    /// <summary>Connection and retry policy for the listed providers that lead to LiteLLM.</summary>
+    /// <summary>
+    /// Connection and retry policy for the listed providers that lead to LiteLLM. Under it the end of a stream has to be confirmed, so
+    /// streaming works only with a provider of type Anthropic, and with OpenAI when <c>Settings:LiteLlmResponsesRevision</c> is set. A streaming call
+    /// of another provider, OpenAICompatible included, ends with <see cref="LlmErrorKind.InvalidRequest"/> before anything is sent, and without the
+    /// fallback model.
+    /// </summary>
     [Experimental(ZiarnoDiagnostics.ProviderKit)]
     public sealed class LiteLlmReliabilityOptions
     {

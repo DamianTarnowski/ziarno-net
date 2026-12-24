@@ -92,7 +92,11 @@ public sealed record NarrationSceneAudio(
     PcmAudio Audio,
     string? ModelAlias,
     decimal Cost,
-    string? Currency);
+    string? Currency)
+{
+    /// <summary>Silence that Ziarno added between the lines of the scene, used for the times of the subtitles.</summary>
+    public TimeSpan Pauses { get; init; }
+}
 
 /// <summary>
 /// Error while recording a script: carries the scenes recorded and paid for before the error, and the place where recording stopped.
@@ -327,7 +331,10 @@ public static class Narration
                         ?? scope.Records.FirstOrDefault(static r => r.Currency is not null)?.Currency;
                     var rawAudio = response.GetAudio();
                     var rawPcm = SpeechAudio.ToPcm(rawAudio.Data.Span, rawAudio.MediaType);
-                    sceneAudio = new NarrationSceneAudio(scene.Id, [.. scene.Lines], rawPcm, response.GetModelAlias(), sceneCost, sceneCurrency);
+                    sceneAudio = new NarrationSceneAudio(scene.Id, [.. scene.Lines], rawPcm, response.GetModelAlias(), sceneCost, sceneCurrency)
+                    {
+                        Pauses = TimeSpan.FromMilliseconds(response.AdditionalProperties?.TryGetValue(ZiarnoKeys.SpeechPausesMs, out var added) == true && added is long ms ? ms : 0),
+                    };
                 }
 
                 completed.Add(sceneAudio);
@@ -377,7 +384,7 @@ public static class Narration
             var sceneEnd = TimeSpan.FromSeconds((cumulativeBytes + pcm.Data.Length) / bytesPerSecond);
             var sceneDuration = sceneEnd - sceneStart;
 
-            var cues = BuildSceneCues(scene, sceneStart, sceneEnd, ttsOptions.PauseMs ?? 0);
+            var cues = BuildSceneCues(scene, sceneStart, sceneEnd, sceneAudio.Pauses);
             allCues.AddRange(cues);
 
             if (sceneAudio.Cost > 0m && (totalCost == 0m || currency is null))
@@ -561,7 +568,7 @@ public static class Narration
         return copy;
     }
 
-    private static List<NarrationCue> BuildSceneCues(NarrationScene scene, TimeSpan sceneStart, TimeSpan sceneEnd, int intraScenePauseMs)
+    private static List<NarrationCue> BuildSceneCues(NarrationScene scene, TimeSpan sceneStart, TimeSpan sceneEnd, TimeSpan pauses)
     {
         var count = scene.Lines.Count;
         var cues = new List<NarrationCue>(count);
@@ -576,8 +583,8 @@ public static class Narration
 
         var totalTicks = Math.Max(0L, (sceneEnd - sceneStart).Ticks);
         var gapCount = Math.Max(0, count - 1);
-        var perGapTicks = gapCount > 0 && intraScenePauseMs > 0
-            ? Math.Min(TimeSpan.FromMilliseconds(intraScenePauseMs).Ticks, (totalTicks / 2) / gapCount)
+        var perGapTicks = gapCount > 0 && pauses > TimeSpan.Zero
+            ? Math.Min(pauses.Ticks, totalTicks / 2) / gapCount
             : 0L;
         var spokenTicks = Math.Max(0L, totalTicks - (perGapTicks * gapCount));
         long cumulativeWeight = 0;

@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
+using Ziarno.Providers;
 
 namespace Ziarno.OpenAI;
 
@@ -22,9 +23,11 @@ internal sealed class AzureAppServiceAccessTokens
 {
     private static readonly TimeSpan RefreshLead = TimeSpan.FromMinutes(2);
     private readonly HttpClient _http;
+    private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(5);
+
     private readonly TimeProvider _time;
     private readonly Func<(string? Endpoint, string? Header)> _readEnvironment;
-    private readonly SemaphoreSlim _refresh = new(1, 1);
+    private readonly SharedFetch _fetch = new();
     private readonly string _query;
     private Token? _cached;
     private int _disposed;
@@ -40,7 +43,7 @@ internal sealed class AzureAppServiceAccessTokens
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
         })
         {
-            Timeout = TimeSpan.FromSeconds(5),
+            Timeout = FetchTimeout,
             MaxResponseContentBufferSize = 64 * 1024,
         };
     }
@@ -66,28 +69,16 @@ internal sealed class AzureAppServiceAccessTokens
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
-        if (FreshToken() is { } cached)
+        return await _fetch.GetAsync(() => FreshToken()?.Value, async ct =>
         {
-            return cached.Value;
-        }
-
-        await _refresh.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            if (FreshToken() is { } current)
+            var token = await FetchAsync(providerName, ct).ConfigureAwait(false);
+            if (Volatile.Read(ref _disposed) == 0)
             {
-                return current.Value;
+                Volatile.Write(ref _cached, token);
             }
 
-            var token = await FetchAsync(providerName, cancellationToken).ConfigureAwait(false);
-            Volatile.Write(ref _cached, token);
             return token.Value;
-        }
-        finally
-        {
-            _refresh.Release();
-        }
+        }, FetchTimeout, providerName, cancellationToken).ConfigureAwait(false);
     }
 
     public void Dispose()
@@ -96,7 +87,6 @@ internal sealed class AzureAppServiceAccessTokens
         {
             Volatile.Write(ref _cached, null);
             _http.Dispose();
-            // The semaphore works only in managed code. Operations in progress release it after the HTTP client is canceled.
         }
     }
 
@@ -155,7 +145,7 @@ internal sealed class AzureAppServiceAccessTokens
             var lead = TimeSpan.FromTicks(Math.Min(RefreshLead.Ticks, (expires - now).Ticks / 2));
             return new Token(token, expires - lead);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             throw new LlmException(LlmErrorKind.Timeout, "Timed out getting an App Service token.", providerName);
         }

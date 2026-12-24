@@ -96,7 +96,7 @@ public sealed class AssistantFormPrefillStore
     public AssistantFormPrefillStore(
         TimeSpan? ttl = null,
         TimeProvider? timeProvider = null,
-        int maxFields = 32,
+        int maxFields = 64,
         int maxFieldValueChars = 4_000)
     {
         var effectiveTtl = ttl ?? DefaultTtl;
@@ -322,7 +322,7 @@ public sealed class AssistantFormPrefillStore
                     changed = true;
                 }
                 else if (TryExtractSafeRoutePath(currentRoute, out var normalizedCurrent)
-                    && string.Equals(normalizedCurrent, _entry.Prefill.TargetRoute, StringComparison.Ordinal))
+                    && SameRoute(normalizedCurrent, _entry.Prefill.TargetRoute))
                 {
                     if (_entry.State != AssistantFormPrefillState.Arrived)
                     {
@@ -450,7 +450,7 @@ public sealed class AssistantFormPrefillStore
                 result = new AssistantFormPrefillConsumeResult(AssistantFormPrefillOutcome.Expired, null);
             }
             else if (!TryExtractSafeRoutePath(currentRoute, out var normalizedCurrent)
-                || !string.Equals(normalizedCurrent, _entry.Prefill.TargetRoute, StringComparison.Ordinal))
+                || !SameRoute(normalizedCurrent, _entry.Prefill.TargetRoute))
             {
                 result = new AssistantFormPrefillConsumeResult(AssistantFormPrefillOutcome.RouteMismatch, null);
             }
@@ -544,7 +544,7 @@ public sealed class AssistantFormPrefillStore
             }
             else
             {
-                matches = string.Equals(_entry.Prefill.TargetRoute, normalizedRoute, StringComparison.Ordinal);
+                matches = SameRoute(_entry.Prefill.TargetRoute, normalizedRoute);
             }
         }
 
@@ -574,6 +574,14 @@ public sealed class AssistantFormPrefillStore
             NotifyChanged();
         }
     }
+
+    /// <summary>
+    /// The same route written directly ("/zgłoszenia/nowe" in a rule) and encoded (as the address of the page has it). Both have passed the check of the
+    /// segments, which refuses an encoded "/", "%", "?" and "#", so decoding cannot make two different routes equal.
+    /// </summary>
+    private static bool SameRoute(string first, string second) =>
+        string.Equals(first, second, StringComparison.Ordinal)
+        || string.Equals(Uri.UnescapeDataString(first), Uri.UnescapeDataString(second), StringComparison.Ordinal);
 
     internal static bool TryExtractSafeRoutePath(string? routeWithOptionalQuery, [NotNullWhen(true)] out string? normalizedPath)
     {

@@ -4,6 +4,7 @@ namespace Ziarno;
 /// Video: clip generation tasks (<c>Ziarno:Video:Tasks</c>) with support for long-running background operations, durable handles
 /// (<c>zv1:…</c>) and durable budget reservations. Models come from the shared <c>Ziarno:Models</c> catalog.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.Video)]
 public sealed class VideoOptions
 {
     /// <summary>Video generation tasks (<c>ai.Video("clip")</c>).</summary>
@@ -33,6 +34,7 @@ public sealed class VideoOptions
 /// A video generation task: the primary model, the fallback models (failover of the whole clip after an outage or a limit) and the video
 /// and audio parameters. Code can override the settings in <see cref="VideoGenerationOptions"/>.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.Video)]
 public sealed class VideoTaskOptions
 {
     /// <summary>Model alias from <c>Ziarno:Models</c> (for example <c>gemini-omni-1.2-flash</c>, <c>veo-3.1-lite</c>).</summary>
@@ -73,4 +75,10 @@ public sealed class VideoTaskOptions
 
     /// <summary>Required data residency of the task (for example <c>eu</c> or <c>any</c>).</summary>
     public string? Residency { get; set; }
+
+    /// <summary>
+    /// Sensitive data: like <see cref="TaskOptions.Sensitive"/>, the task may use only <see cref="ModelOptions.Local"/> models, fallback models
+    /// included.
+    /// </summary>
+    public bool Sensitive { get; set; }
 }

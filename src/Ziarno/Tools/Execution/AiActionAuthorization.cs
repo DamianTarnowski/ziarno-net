@@ -168,6 +168,7 @@ public sealed class AiActionAuthorization
             throw new ToolExecutionException(claim.BlockReason ?? ToolExecutionErrorKind.Uncertain);
 
         var failure = ToolExecutionFailure.PolicyChanged;
+        var started = false;
         try
         {
             await DemandDisclosureAsync(action, executor, audit, cancellationToken).ConfigureAwait(false);
@@ -177,6 +178,7 @@ public sealed class AiActionAuthorization
                 cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             failure = ToolExecutionFailure.Thrown;
+            started = true;
             var value = await effect(claim.Snapshot.IdempotencyKey, cancellationToken).ConfigureAwait(false);
             failure = ToolExecutionFailure.PersistenceFailure;
             await journal.CompleteAsync(action.Tenant, request.ExecutionId, fence, value, CancellationToken.None).ConfigureAwait(false);
@@ -184,8 +186,10 @@ public sealed class AiActionAuthorization
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            await MarkUncertainAsync(journal, request, fence, error is DisclosureDeniedException ? ToolExecutionFailure.DisclosureBlocked : failure)
-                .ConfigureAwait(false);
+            // An action that has not started leaves the journal: after a short failure of the audit or of the policy the same consent allows it again.
+            if (started || !await TryReleaseAsync(journal, request, fence).ConfigureAwait(false))
+                await MarkUncertainAsync(journal, request, fence, error is DisclosureDeniedException ? ToolExecutionFailure.DisclosureBlocked : failure)
+                    .ConfigureAwait(false);
             // The same exception from the effect (a refused file, a service) is not a refusal of the approval.
             if (failure == ToolExecutionFailure.PolicyChanged && error is UnauthorizedAccessException and not DisclosureDeniedException)
                 await audit.RecordAsync(AiAuditEvent.AccessDenied(executor, AuditJsonWriter.Constant("ai-execution"), "approval_denied"), CancellationToken.None)
@@ -256,6 +260,20 @@ public sealed class AiActionAuthorization
         {
             await MarkUncertainAsync(journal, request, fence, failure).ConfigureAwait(false);
             throw;
+        }
+    }
+
+    /// <summary>Withdraws a step whose action has not started. False when the journal still has it.</summary>
+    private async Task<bool> TryReleaseAsync(IToolExecutionJournal journal, ToolExecutionRequest request, Guid fence)
+    {
+        try
+        {
+            return await journal.ReleaseAsync(request.Tenant, request.ExecutionId, fence, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            _logger?.LogWarning(LoggedException.From(error), "The AI action {ExecutionId}, which did not start, could not be withdrawn from the journal.", request.ExecutionId);
+            return false;
         }
     }
 

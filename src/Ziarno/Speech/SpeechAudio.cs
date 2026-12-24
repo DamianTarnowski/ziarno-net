@@ -248,11 +248,12 @@ public static class SpeechAudio
     /// <summary>File extension for the type (file name in the multipart body; OpenAI recognizes the format by the extension).</summary>
     public static string Extension(string? mediaType) => (mediaType ?? "").Split(';')[0].Trim().ToLowerInvariant() switch
     {
-        "audio/wav" or "audio/x-wav" or "audio/wave" => "wav",
+        "audio/wav" or "audio/x-wav" or "audio/wave" or "audio/vnd.wave" => "wav",
         "audio/mpeg" or "audio/mp3" => "mp3",
-        "audio/flac" => "flac",
+        "audio/flac" or "audio/x-flac" => "flac",
         "audio/ogg" or "audio/opus" => "ogg",
-        "audio/webm" => "webm",
+        "audio/webm" or "video/webm" => "webm",
+        "video/mp4" => "mp4",
         "audio/mp4" or "audio/m4a" or "audio/x-m4a" => "m4a",
         _ => "bin",
     };

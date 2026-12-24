@@ -460,4 +460,90 @@ public sealed class DurableAgentRunRecoveryTests
             return base.AppendCheckpointAsync(tenant, runId, checkpoint, cancellationToken);
         }
     }
+
+    /// <summary>
+    /// The tool keeps its own journal, and after a crash the journal does not answer for a moment. The write may be done, so the run stays open and the
+    /// next resume asks the journal again, instead of closing the run or telling the model that the write failed.
+    /// </summary>
+    [Fact]
+    public async Task Journal_that_does_not_answer_after_a_crash_leaves_the_started_write_to_the_next_resume()
+    {
+        var store = new InMemoryAgentRunStore();
+        var journal = new BreakingJournal(new InMemoryToolExecutionJournal());
+        var writes = 0;
+        var toolbox = new Toolbox().Write(WriteFunction(() => writes++).WithJournal(journal, new ToolJournalOptions
+        {
+            Version = "v1",
+            ExecutionId = static (context, _) => (string)context.Items![DurableAgentRunner.ExecutionIdContextKey]!,
+            ResultRetention = TimeSpan.FromHours(1),
+        }), trusted: true);
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        await Assert.ThrowsAsync<IOException>(() => Runner(host, new CrashOnceOnToolCheckpointStore(store), toolbox).StartOrResumeAsync(Request(), Ct));
+        Assert.Equal(1, writes);
+
+        journal.Broken = true;
+        await Assert.ThrowsAsync<IOException>(() => Runner(host, store, toolbox).StartOrResumeAsync(Request(), Ct));
+        Assert.NotNull(Assert.Single(await store.ListRunsAsync("firma", AgentRunStatus.Running, cancellationToken: Ct)).ActiveToolCall);
+
+        journal.Broken = false;
+        var done = await Runner(host, store, toolbox).StartOrResumeAsync(Request(), Ct);
+        Assert.Equal((AgentRunStatus.Completed, 1), (done.Run.Status, writes));
+        Assert.StartsWith("done:", done.Run.Messages.Last(m => m.ToolResults is not null).ToolResults![0].ResultText, StringComparison.Ordinal);
+    }
+
+    private sealed class BreakingJournal(InMemoryToolExecutionJournal inner) : IExistingToolExecutionJournal
+    {
+        public bool Broken { get; set; }
+
+        private InMemoryToolExecutionJournal Inner => Broken ? throw new IOException("The connection to the database broke.") : inner;
+
+        public Task<ToolExecutionClaim?> ClaimExistingAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default) => Inner.ClaimExistingAsync(request, lease, ct);
+        public Task<ToolExecutionClaim> ClaimAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default) => Inner.ClaimAsync(request, lease, ct);
+        public Task<bool> ReleaseAsync(string tenant, string id, Guid fence, CancellationToken ct = default) => Inner.ReleaseAsync(tenant, id, fence, ct);
+        public Task<ToolExecutionClaim> ClaimUndoAsync(string tenant, string id, string? actor, TimeSpan lease, CancellationToken ct = default) => Inner.ClaimUndoAsync(tenant, id, actor, lease, ct);
+        public Task CompleteAsync(string tenant, string id, Guid fence, ToolStoredResult result, CancellationToken ct = default) => Inner.CompleteAsync(tenant, id, fence, result, ct);
+        public Task MarkUncertainAsync(string tenant, string id, Guid fence, ToolExecutionFailure failure, CancellationToken ct = default) => Inner.MarkUncertainAsync(tenant, id, fence, failure, ct);
+        public Task<ToolExecutionSnapshot?> GetAsync(string tenant, string id, CancellationToken ct = default) => Inner.GetAsync(tenant, id, ct);
+        public Task<IReadOnlyList<ToolExecutionEvent>> GetEventsAsync(string tenant, string id, CancellationToken ct = default) => Inner.GetEventsAsync(tenant, id, ct);
+        public Task<int> PurgeResultsAsync(string tenant, DateTimeOffset olderThan, CancellationToken ct = default) => Inner.PurgeResultsAsync(tenant, olderThan, ct);
+    }
+
+    /// <summary>The database fails once right after an answer has been paid for: the answer is saved on the second attempt, and the model is not asked again.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Paid_answer_is_saved_again_after_an_error_of_the_store(bool savedBeforeTheError)
+    {
+        var inner = new InMemoryAgentRunStore();
+        var reads = 0;
+        await using var provider = new FaultyProvider(Recorded(ReadCall), Recorded(FinalText));
+        using var host = Host(provider);
+
+        var done = await Runner(host, new FailingAnswerStore(inner, savedBeforeTheError), ReadToolbox(() => reads++, "box")).StartOrResumeAsync(Request(), Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 1), (done.Run.Status, reads));
+        Assert.Equal(2, provider.Connections);
+        Assert.Equal(done.Run.Steps.Count, done.Run.Steps.Select(s => s.Sequence).Distinct().Count());
+    }
+
+    private sealed class FailingAnswerStore(IAgentRunStore inner, bool savedBeforeTheError) : DelegatingAgentRunStore(inner)
+    {
+        private int _failed;
+
+        public override async Task<AgentRunRecord?> AppendCheckpointAsync(string tenant, string runId, AgentRunCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        {
+            if (checkpoint.Step.Kind == AgentRunStepKind.ToolCall || Interlocked.Increment(ref _failed) % 2 == 0)
+            {
+                return await base.AppendCheckpointAsync(tenant, runId, checkpoint, cancellationToken);
+            }
+
+            if (savedBeforeTheError)
+            {
+                await base.AppendCheckpointAsync(tenant, runId, checkpoint, cancellationToken);
+            }
+
+            throw new IOException("The connection to the database broke.");
+        }
+    }
 }

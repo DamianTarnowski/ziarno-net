@@ -125,19 +125,19 @@ internal sealed class ProviderHttpClientDefaults(IServiceProvider services) : IP
 
         factoryOptions.HttpMessageHandlerBuilderActions.Add(builder =>
         {
+            // After a redirect .NET removes only the Authorization header: a key in api-key, x-api-key or x-goog-api-key, and with 307/308 also the
+            // prompt, would go to whatever server the answer names.
+            if (builder.PrimaryHandler is SocketsHttpHandler own)
+            {
+                own.AllowAutoRedirect = false;
+            }
+            else if (builder.PrimaryHandler is HttpClientHandler client)
+            {
+                client.AllowAutoRedirect = false;
+            }
+
             if (services.GetService(typeof(LiteLlmAttributionRegistry)) is LiteLlmAttributionRegistry attribution)
             {
-                if (attribution.Current?.UsesClient(name) == true)
-                {
-                    if (builder.PrimaryHandler is SocketsHttpHandler sockets)
-                    {
-                        sockets.AllowAutoRedirect = false;
-                    }
-                    else if (builder.PrimaryHandler is HttpClientHandler client)
-                    {
-                        client.AllowAutoRedirect = false;
-                    }
-                }
                 var logger = (services.GetService(typeof(ILoggerFactory)) as ILoggerFactory)?.CreateLogger("Ziarno.LiteLlm")
                     ?? NullLogger.Instance;
                 builder.AdditionalHandlers.Add(new LiteLlmAttributionHandler(attribution, logger));

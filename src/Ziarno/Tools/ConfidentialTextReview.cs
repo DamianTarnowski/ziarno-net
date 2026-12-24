@@ -139,7 +139,7 @@ public sealed partial class ConfidentialTextReview
     private static NameWord[] ReadNameWords(string text) => Words().Matches(text)
         .Select(match =>
         {
-            var raw = match.Value.Normalize().Replace("\u00ad", "", StringComparison.Ordinal);
+            var raw = ComposedLetters.Join(match.Value.Normalize()).Replace("\u00ad", "", StringComparison.Ordinal);
             return new NameWord(raw, raw.Replace("x", "ks", StringComparison.Ordinal).Replace("X", "KS", StringComparison.Ordinal),
                 match.Index, match.Index + match.Length);
         })
@@ -368,15 +368,15 @@ public sealed partial class ConfidentialTextReview
         {
             if (length < letters.Length && !CurrencyAfter().IsMatch(letters[length..]))
                 continue;
-            var word = letters[..length].ToString().Normalize().ToLowerInvariant();
+            var word = ComposedLetters.Join(letters[..length].ToString().Normalize()).ToLowerInvariant();
             var scale = word switch
             {
                 "tys" or "tyś" or "tysiąc" or "tysiąca" or "tysiące" or "tysięcy" or "tysiącem" or "tysiącu"
-                    or "tysiącowi" or "tysiącami" or "tysiącach" or "tysiącom" => 1_000m,
+                    or "tysiącowi" or "tysiącami" or "tysiącach" or "tysiącom" or "thousand" or "thousands" => 1_000m,
                 "mln" or "milion" or "miliona" or "miliony" or "milionów" or "milionem" or "milionie"
-                    or "milionowi" or "milionami" or "milionach" or "milionom" => 1_000_000m,
+                    or "milionowi" or "milionami" or "milionach" or "milionom" or "million" or "millions" => 1_000_000m,
                 "mld" or "miliard" or "miliarda" or "miliardy" or "miliardów" or "miliardem" or "miliardzie"
-                    or "miliardowi" or "miliardami" or "miliardach" or "miliardom" => 1_000_000_000m,
+                    or "miliardowi" or "miliardami" or "miliardach" or "miliardom" or "billion" or "billions" or "bn" => 1_000_000_000m,
                 _ => 1m,
             };
             if (scale == 1)

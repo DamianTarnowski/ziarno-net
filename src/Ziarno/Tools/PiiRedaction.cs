@@ -257,7 +257,19 @@ public static partial class PiiMasker
         }
 
         var counts = new Dictionary<PiiKind, int>();
-        var result = text;
+
+        // Texts written in JSON with escape sequences are masked decoded: a number after "\n" has a letter right before it, and a hard space
+        // inside a number is the six characters "\u00A0". Then the whole text as usual, so that pairs "field name: password" and JSON numbers are checked too.
+        var result = JsonEscapes.Replace(text, value =>
+        {
+            var inner = Mask(value, options, substitute);
+            foreach (var (kind, count) in inner.CountsByKind)
+            {
+                counts[kind] = counts.GetValueOrDefault(kind) + count;
+            }
+
+            return inner.RedactedText;
+        });
 
         // 0. Structured credentials and secrets (PEM, passwords in URIs and connection strings, Authorization/x-api-key headers,
         //    key=value pairs and shorter cloud keys) BEFORE email and generic tokens, to keep the safe key and header names.
@@ -1228,7 +1240,7 @@ public static partial class PiiMasker
 
     // Email: supports Polish/Unicode letters in the local part, punycode labels (xn--) and a sentence-ending period; bounded repetition, no ReDoS.
     [GeneratedRegex(
-        @"(?<![\p{L}\d._%+\-])[\p{L}\d](?:[\p{L}\d._%+\-]{0,62}[\p{L}\d])?@(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.){1,16}(?:xn--[A-Za-z0-9\-]{2,59}|[A-Za-z]{2,24})(?![A-Za-z0-9\-]|\.[A-Za-z0-9])",
+        @"(?<![\p{L}\d])[\p{L}\d](?:[\p{L}\d._%+\-]{0,62}[\p{L}\d])?@(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.){1,16}(?:xn--[A-Za-z0-9\-]{2,59}|[A-Za-z]{2,24})(?![A-Za-z0-9]|\.[A-Za-z0-9])",
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex EmailPattern();
@@ -1270,9 +1282,9 @@ public static partial class PiiMasker
 
     // Grouped international phone (+48 601 234 567, +48 601234567, (+48) 601 234 567, +48 (22) 123-45-67, 0048 22 123 45 67),
     // also with a long last group (+49 30 12345678, +49 (0)30 12345678, +48 22 6210000), but only after "+", because "00..." can be
-    // a bank account number: required separator, balanced parentheses, no ReDoS.
+    // a bank account number: required separator, balanced parentheses, no ReDoS. Last branch: a country code joined with the first group (+48601 234 567).
     [GeneratedRegex(
-        @"(?<![\dA-Za-z+])(?:\(\+[1-9]\d{0,2}\)|(?:\+|00)[1-9]\d{0,2})(?:[ \u00A0\u202F.\-]+\d{6,14}|(?<=\+[\d)]{1,4})[ \u00A0\u202F.\-]*(?:\(0\)[ \u00A0\u202F.\-]*)?(?:\(\d{1,5}\)|\d{1,5})[ \u00A0\u202F.\-]+\d{5,8}|(?:[ \u00A0\u202F.\-]+(?:\(\d{1,4}\)|\d{1,4})){2,5})(?![\dA-Za-z])",
+        @"(?<![\dA-Za-z+])(?:\(\+[1-9]\d{0,2}\)|(?:\+|00)[1-9]\d{0,2})(?:[ \u00A0\u202F.\-]+\d{6,14}|(?<=\+[\d)]{1,4})[ \u00A0\u202F.\-]*(?:\(0\)[ \u00A0\u202F.\-]*)?(?:\(\d{1,5}\)|\d{1,5})[ \u00A0\u202F.\-]+\d{5,8}|(?:[ \u00A0\u202F.\-]+(?:\(\d{1,4}\)|\d{1,4})){2,5}|(?<=\+[\d)]{1,4})\d{2,4}(?:[ \u00A0\u202F.\-]+\d{2,4}){2,4})(?![\dA-Za-z])",
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex InternationalGroupedPhonePattern();

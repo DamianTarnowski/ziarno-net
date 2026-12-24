@@ -5,8 +5,8 @@ namespace Ziarno;
 /// <summary>
 /// Prices copied into the configuration that the provider has changed or will change within 90 days: the application start logs a warning,
 /// because an explicit <c>Pricing</c> wins over the catalog, and without a <c>Changes</c> entry costs and budgets use the old rate. The warning
-/// concerns only a copy of the price from <see cref="KnownModelPricing"/> from before the change; a custom, negotiated or already corrected
-/// rate gives nothing.
+/// concerns only a copy of the price from <see cref="KnownModelPricing"/> from before the change, or a copy of the global price at a model in a
+/// region with a price of its own; a custom, negotiated or already corrected rate gives nothing.
 /// </summary>
 internal static class PricingDrift
 {
@@ -38,13 +38,23 @@ internal static class PricingDrift
             }
 
             var model = ZiarnoCatalog.MapRetired(options, configured, []);
-            if (KnownModelPricing.TryGet(settings.Type, model, ZiarnoCatalog.EffectivePricingResidency(settings, residency), out var known)
-                && string.Equals(known.Pricing.Currency, pricing.Currency, StringComparison.OrdinalIgnoreCase)
-                && Stale(pricing, known.Pricing, now) is { } stale)
+            if (!KnownModelPricing.TryGet(settings.Type, model, ZiarnoCatalog.EffectivePricingResidency(settings, residency), out var known)
+                || !string.Equals(known.Pricing.Currency, pricing.Currency, StringComparison.OrdinalIgnoreCase))
             {
-                var date = stale.From.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                continue;
+            }
+
+            if (known.Residency is { } region && KnownModelPricing.TryGet(settings.Type, model, out var global) && global.Residency is null
+                && IsCopy(pricing.At(now), global.Pricing.At(now)) && Different(pricing.At(now), known.Pricing.At(now)) is { Length: > 0 } rates)
+            {
+                yield return $"Model '{alias}' ({model}) runs in the region {region}, and Pricing in the configuration has the global rate: {rates}. "
+                    + "Correct Pricing; otherwise costs and budgets are too low.";
+            }
+            else if (Stale(pricing, known.Pricing, now) is { } stale)
+            {
+                var date = stale.From.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
                 yield return $"Model '{alias}' ({model}): the provider {(stale.From > now ? "changes" : "changed")} the price on {date}, and Pricing "
-                    + $"in the configuration has the old rate: {stale.Rates}. Add Pricing:Changes with this date; otherwise costs and budgets use the old price.";
+                    + $"in the configuration has the old rate: {stale.Rates}. Add Pricing:Changes with this EffectiveFrom; otherwise costs and budgets use the old price.";
             }
         }
     }
@@ -69,6 +79,9 @@ internal static class PricingDrift
 
         return null;
     }
+
+    private static string Different(ModelPricing ours, ModelPricing theirs) => string.Join(", ", Rates
+        .Where(r => Rate(r, ours) is not null && Rate(r, ours) != Rate(r, theirs)).Select(r => $"{r.Name} {Text(Rate(r, ours))} → {Text(Rate(r, theirs))}"));
 
     /// <summary>Every configured rate equals the provider's price; omitted ones (null) do not matter, but the input rate must match.</summary>
     private static bool IsCopy(ModelPricing ours, ModelPricing theirs) =>

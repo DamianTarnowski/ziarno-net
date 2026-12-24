@@ -18,6 +18,9 @@ public sealed class GoogleAccessTokens(IHttpClientFactory httpClientFactory, Tim
     private const string DefaultTokenUri = "https://oauth2.googleapis.com/token";
     private const string Scope = "https://www.googleapis.com/auth/cloud-platform";
 
+    /// <summary>The fetch comes before the request to the model, so the time limits of the task do not cover it.</summary>
+    private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(15);
+
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly IGoogleAccessTokenSource? _applicationSource;
@@ -114,122 +117,117 @@ public sealed class GoogleAccessTokens(IHttpClientFactory httpClientFactory, Tim
     public async Task<string> GetTokenAsync(string credentialsPath, CancellationToken cancellationToken)
     {
         var entry = _entries.GetOrAdd(credentialsPath, _ => new Entry());
-        if (entry.FreshToken(_time) is { } fresh)
-        {
-            return fresh;
-        }
-
-        await entry.Lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (entry.FreshToken(_time) is { } current)
-            {
-                return current;
-            }
+            return await entry.Fetch.GetAsync(
+                () => entry.FreshToken(_time), ct => FetchAsync(entry, credentialsPath, ct), FetchTimeout, provider: null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (LlmException ex) when (ex.Kind != LlmErrorKind.Unauthorized && entry.KeepCurrent(_time) is { } usable)
+        {
+            // The refresh starts before the token expires, so a short failure of the token server does not matter yet.
+            return usable;
+        }
+    }
 
-            var credentials = await ReadCredentialsAsync(credentialsPath, cancellationToken).ConfigureAwait(false);
-            var form = Str(credentials["type"]) switch
+    private async Task<string> FetchAsync(Entry entry, string credentialsPath, CancellationToken cancellationToken)
+    {
+        var credentials = await ReadCredentialsAsync(credentialsPath, cancellationToken).ConfigureAwait(false);
+        var form = Str(credentials["type"]) switch
+        {
+            "authorized_user" => new Dictionary<string, string>
             {
-                "authorized_user" => new Dictionary<string, string>
-                {
-                    ["grant_type"] = "refresh_token",
-                    ["client_id"] = Required(credentials, "client_id"),
-                    ["client_secret"] = Required(credentials, "client_secret"),
-                    ["refresh_token"] = Required(credentials, "refresh_token"),
-                },
-                "service_account" => new Dictionary<string, string>
-                {
-                    ["grant_type"] = "urn:ietf:params:oauth:grant-type:jwt-bearer",
-                    ["assertion"] = ServiceAccountAssertion(credentials, _time),
-                },
-                var type => throw new LlmException(
-                    LlmErrorKind.Unauthorized,
-                    $"Google: unsupported credential type \"{type ?? "(none)"}\" — use authorized_user or service_account."),
-            };
+                ["grant_type"] = "refresh_token",
+                ["client_id"] = Required(credentials, "client_id"),
+                ["client_secret"] = Required(credentials, "client_secret"),
+                ["refresh_token"] = Required(credentials, "refresh_token"),
+            },
+            "service_account" => new Dictionary<string, string>
+            {
+                ["grant_type"] = "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                ["assertion"] = ServiceAccountAssertion(credentials, _time),
+            },
+            var type => throw new LlmException(
+                LlmErrorKind.Unauthorized,
+                $"Google: unsupported credential type \"{type ?? "(none)"}\" — use authorized_user or service_account."),
+        };
 
-            var http = httpClientFactory.CreateClient("ziarno-google-oauth");
-            using var content = new FormUrlEncodedContent(form);
-            HttpResponseMessage response;
+        var http = httpClientFactory.CreateClient("ziarno-google-oauth");
+        using var content = new FormUrlEncodedContent(form);
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.PostAsync(Str(credentials["token_uri"]) ?? DefaultTokenUri, content, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw new LlmException(LlmErrorKind.Timeout, "Google OAuth: connection timed out.", innerException: ex);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or System.Net.Sockets.SocketException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new LlmException(LlmErrorKind.Unavailable, $"Google OAuth: no connection ({ex.Message}).", innerException: ex);
+        }
+
+        using (response)
+        {
+            string body;
             try
             {
-                response = await http.PostAsync(Str(credentials["token_uri"]) ?? DefaultTokenUri, content, cancellationToken).ConfigureAwait(false);
+                body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException ex)
             {
-                throw new LlmException(LlmErrorKind.Timeout, "Google OAuth: connection timed out.", innerException: ex);
+                throw new LlmException(LlmErrorKind.Timeout, "Google OAuth: timed out reading the response.", innerException: ex);
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or System.Net.Sockets.SocketException)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                throw new LlmException(LlmErrorKind.Unavailable, $"Google OAuth: no connection ({ex.Message}).", innerException: ex);
+                throw new LlmException(LlmErrorKind.Unavailable, $"Google OAuth: connection dropped while reading the response ({ex.Message}).", innerException: ex);
             }
 
-            using (response)
+            if (!response.IsSuccessStatusCode)
             {
-                string body;
-                try
+                var status = (int)response.StatusCode;
+                var kind = status switch
                 {
-                    body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
-                {
-                    throw new LlmException(LlmErrorKind.Timeout, "Google OAuth: timed out reading the response.", innerException: ex);
-                }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or System.Net.Sockets.SocketException)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    throw new LlmException(LlmErrorKind.Unavailable, $"Google OAuth: connection dropped while reading the response ({ex.Message}).", innerException: ex);
-                }
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    var status = (int)response.StatusCode;
-                    var kind = status switch
-                    {
-                        408 => LlmErrorKind.Timeout,
-                        429 => LlmErrorKind.RateLimited,
-                        >= 500 => LlmErrorKind.Unavailable,
-                        _ => LlmErrorKind.Unauthorized,
-                    };
-                    var retryAfter = Ziarno.Providers.ProviderHttp.RetryAfter(response.Headers, _time);
-                    var message = kind == LlmErrorKind.Unauthorized
-                        ? $"Google OAuth {status}: credentials rejected — renew the ADC file (gcloud auth application-default login)."
-                        : $"Google OAuth {status}: transient token server error.";
-                    throw new LlmException(kind, message, statusCode: status, retryAfter: retryAfter);
-                }
-
-                JsonNode? json;
-                try
-                {
-                    json = JsonNode.Parse(body);
-                }
-                catch (JsonException ex)
-                {
-                    throw ProviderHttp.InvalidJson("the Google OAuth response", body.Length, ex, provider: null, model: null);
-                }
-
-                if (json is not JsonObject)
-                {
-                    throw new LlmException(LlmErrorKind.ServerError, "Google OAuth: the JSON response is not an object.");
-                }
-
-                var token = Str(json["access_token"]);
-                if (!IsBearerToken(token))
-                {
-                    throw new LlmException(LlmErrorKind.Unauthorized, "Google OAuth: response without a valid access_token.");
-                }
-
-                var lifetime = TryReadLifetimeSeconds(json["expires_in"]) ?? 3600.0;
-                var clampedSeconds = Math.Clamp(lifetime, 0.0, 86_400.0 * 365.0);
-                var now = _time.GetUtcNow();
-                var refreshSeconds = clampedSeconds > 600.0 ? clampedSeconds - 300.0 : clampedSeconds / 2.0;
-                Volatile.Write(ref entry.State, new TokenState(token!, now.AddSeconds(refreshSeconds)));
-                return token!;
+                    408 => LlmErrorKind.Timeout,
+                    429 => LlmErrorKind.RateLimited,
+                    >= 500 => LlmErrorKind.Unavailable,
+                    _ => LlmErrorKind.Unauthorized,
+                };
+                var retryAfter = Ziarno.Providers.ProviderHttp.RetryAfter(response.Headers, _time);
+                var message = kind == LlmErrorKind.Unauthorized
+                    ? $"Google OAuth {status}: credentials rejected — renew the ADC file (gcloud auth application-default login)."
+                    : $"Google OAuth {status}: transient token server error.";
+                throw new LlmException(kind, message, statusCode: status, retryAfter: retryAfter);
             }
-        }
-        finally
-        {
-            entry.Lock.Release();
+
+            JsonNode? json;
+            try
+            {
+                json = JsonNode.Parse(body);
+            }
+            catch (JsonException ex)
+            {
+                throw ProviderHttp.InvalidJson("the Google OAuth response", body.Length, ex, provider: null, model: null);
+            }
+
+            if (json is not JsonObject)
+            {
+                throw new LlmException(LlmErrorKind.ServerError, "Google OAuth: the JSON response is not an object.");
+            }
+
+            var token = Str(json["access_token"]);
+            if (!IsBearerToken(token))
+            {
+                throw new LlmException(LlmErrorKind.Unauthorized, "Google OAuth: response without a valid access_token.");
+            }
+
+            var lifetime = TryReadLifetimeSeconds(json["expires_in"]) ?? 3600.0;
+            var clampedSeconds = Math.Clamp(lifetime, 0.0, 86_400.0 * 365.0);
+            var now = _time.GetUtcNow();
+            var refreshSeconds = clampedSeconds > 600.0 ? clampedSeconds - 300.0 : clampedSeconds / 2.0;
+            Volatile.Write(ref entry.State, new TokenState(token!, now.AddSeconds(refreshSeconds), now.AddSeconds(clampedSeconds)));
+            return token!;
         }
     }
 
@@ -300,15 +298,31 @@ public sealed class GoogleAccessTokens(IHttpClientFactory httpClientFactory, Tim
 
     private static string? Str(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
-    private sealed record TokenState(string Token, DateTimeOffset RefreshBefore);
+    private sealed record TokenState(string Token, DateTimeOffset RefreshBefore, DateTimeOffset Expires);
 
     private sealed class Entry
     {
-        public SemaphoreSlim Lock { get; } = new(1, 1);
+        private static readonly TimeSpan Pause = TimeSpan.FromSeconds(30);
+
+        public SharedFetch Fetch { get; } = new();
 
         public TokenState? State;
 
         public string? FreshToken(TimeProvider time) =>
             Volatile.Read(ref State) is { } current && time.GetUtcNow() < current.RefreshBefore ? current.Token : null;
+
+        /// <summary>After a failed refresh: the token that still works for a while, and the next attempt after a pause; null when it is about to expire.</summary>
+        public string? KeepCurrent(TimeProvider time)
+        {
+            var now = time.GetUtcNow();
+            if (Volatile.Read(ref State) is not { } current || current.Expires - now <= Pause)
+            {
+                return null;
+            }
+
+            var next = now + Pause;
+            Volatile.Write(ref State, current with { RefreshBefore = next < current.Expires - Pause ? next : current.Expires - Pause });
+            return current.Token;
+        }
     }
 }

@@ -34,7 +34,7 @@ internal sealed partial class RetryingChatClient(IChatClient innerClient, RetryO
             catch (LlmException ex) when (ShouldRetry(ex, attempt, ref timeouts, hasAlternative, out var delay))
             {
                 ProviderUsageProgress.AddRetried(ex);
-                LogRetry(logger, ex.Provider, ex.Model, ex.Kind, attempt + 1, (long)delay.TotalMilliseconds);
+                LogRetry(logger, ex.Provider, ex.ProviderModel ?? ex.ModelAlias, ex.Kind, attempt + 1, (long)delay.TotalMilliseconds);
                 await PauseAsync(delay, cancellationToken).ConfigureAwait(false);
             }
         }
@@ -65,7 +65,7 @@ internal sealed partial class RetryingChatClient(IChatClient innerClient, RetryO
                     catch (LlmException ex) when (!yielded && ShouldRetry(ex, attempt, ref timeouts, hasAlternative, out var delay))
                     {
                         ProviderUsageProgress.AddRetried(ex);
-                        LogRetry(logger, ex.Provider, ex.Model, ex.Kind, attempt + 1, (long)delay.TotalMilliseconds);
+                        LogRetry(logger, ex.Provider, ex.ProviderModel ?? ex.ModelAlias, ex.Kind, attempt + 1, (long)delay.TotalMilliseconds);
                         retryDelay = delay;
                         break;
                     }
@@ -130,7 +130,7 @@ internal sealed partial class RetryingChatClient(IChatClient innerClient, RetryO
 
         if (error.Kind == LlmErrorKind.Timeout && attempt < retry.MaxRetries && hasAlternative?.Invoke() == true)
         {
-            LogTimeoutToFailover(logger, error.Provider, error.Model, attempt + 1);
+            LogTimeoutToFailover(logger, error.Provider, error.ProviderModel ?? error.ModelAlias, attempt + 1);
         }
 
         return false;

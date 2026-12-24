@@ -183,20 +183,11 @@ internal static class ChatCompletionsErrors
     }
 
     /// <summary>Text code without an HTTP status (OpenAI in a stream, vLLM), as in <see cref="OpenAIErrors.FromErrorObject"/>.</summary>
-    private static LlmErrorKind TextKind(string? code) => code switch
-    {
-        "rate_limit_exceeded" => LlmErrorKind.RateLimited,
-        "insufficient_quota" or "credit_balance_exhausted" => LlmErrorKind.QuotaExhausted,
-        "content_filter" => LlmErrorKind.ContentFiltered,
-        "context_length_exceeded" => LlmErrorKind.ContextTooLong,
-        "timeout" => LlmErrorKind.Timeout,
-        "invalid_request_error" or "invalid_value" or "unsupported_value" or "model_not_found" => LlmErrorKind.InvalidRequest,
-        _ => LlmErrorKind.ServerError,
-    };
+    private static LlmErrorKind TextKind(string? code) => OpenAIErrors.KnownKind(code) ?? LlmErrorKind.ServerError;
 
     private static LlmErrorKind Refine(LlmErrorKind kind, int? status, string? code, string? type, string? message, string? raw, IReadOnlyList<string>? reasons)
     {
-        if (reasons is { Count: > 0 } || code is "content_filter" || type is "content_filter")
+        if (reasons is { Count: > 0 } || code is "content_filter" || type is "content_filter" || OpenAIErrors.IsFlaggedPrompt(code, message))
         {
             return LlmErrorKind.ContentFiltered;
         }

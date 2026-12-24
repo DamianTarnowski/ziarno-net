@@ -624,7 +624,9 @@ public sealed partial class Toolbox
             // so fresh Toolbox.For calls in later rounds of the same turn (for example from a UI layer) do not lose the flags.
             // For draft sessions (ForDrafts, state.PerTurn == false) the state belongs to the draft session.
             var effectiveState = state.PerTurn && activeTurn is not null ? activeTurn.InjectionFor(owner) : state;
-            if (writes && (context.Mode == ToolWriteMode.AutoExecute || holdSuggestions))
+            // A write started before a restart is only read from its journal: "nothing was saved" would be untrue, and no new write starts there.
+            var readsJournal = _journaled && context.ResumesStartedCall;
+            if (writes && !readsJournal && (context.Mode == ToolWriteMode.AutoExecute || holdSuggestions))
             {
                 // The UntrustedInputExemptTools exemption works only in AutoExecute mode (consistent with ToolWritePolicy.EvaluateTurn).
                 var untrustedInputBlocked = context.UntrustedInput
@@ -749,8 +751,9 @@ public sealed partial class Toolbox
                 }
 
                 // An error of an untrusted tool (for example DetailedErrors passing ex.Message to the model) also marks the turn as untrusted (fail-closed).
+                // A call refused while its arguments were read has brought nothing from outside; holding the corrected call would punish the retry.
                 var cancelled = ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
-                if (!trusted && !cancelled)
+                if (!trusted && !cancelled && ToolArguments.BinderRefusal(InnerFunction, new FunctionCallContent("", Name, arguments)) is null)
                 {
                     effectiveState.MarkUntrustedData(turn);
                 }

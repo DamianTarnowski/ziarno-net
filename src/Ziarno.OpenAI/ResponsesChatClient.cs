@@ -154,7 +154,10 @@ internal sealed partial class ResponsesChatClient(
         : response.Headers.TryGetValues("apim-request-id", out var apim) ? apim.FirstOrDefault()
         : null;
 
-    /// <summary>GPT-6 with reasoning gets a request without <c>temperature</c> and <c>top_p</c>; the warning is logged once per model.</summary>
+    /// <summary>
+    /// The Responses API has no stop sequences, seed, penalties and <c>top_k</c>, and GPT-6 with reasoning refuses <c>temperature</c> and
+    /// <c>top_p</c>; the warning is logged once per model.
+    /// </summary>
     private void WarnOmittedSampling(ChatOptions options, System.Text.Json.Nodes.JsonObject body, string model)
     {
         if (((options.Temperature is not null && !body.ContainsKey("temperature")) || (options.TopP is not null && !body.ContainsKey("top_p")))
@@ -162,9 +165,27 @@ internal sealed partial class ResponsesChatClient(
         {
             LogSamplingOmitted(logger, settings.ProviderName, model);
         }
+
+        string[] missing =
+        [
+            .. options.StopSequences is { Count: > 0 } ? ["StopSequences"] : Array.Empty<string>(),
+            .. options.Seed is not null ? ["Seed"] : Array.Empty<string>(),
+            .. options.TopK is not null ? ["TopK"] : Array.Empty<string>(),
+            .. options.FrequencyPenalty is not null ? ["FrequencyPenalty"] : Array.Empty<string>(),
+            .. options.PresencePenalty is not null ? ["PresencePenalty"] : Array.Empty<string>(),
+        ];
+        if (missing.Length > 0 && _optionsWarned.TryAdd(model, 0))
+        {
+            LogOptionsOmitted(logger, settings.ProviderName, model, string.Join(", ", missing));
+        }
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _samplingWarned = new(StringComparer.Ordinal);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _optionsWarned = new(StringComparer.Ordinal);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Provider} ({Model}): {Omitted} set by the application are not sent, because the Responses API has no such fields.")]
+    private static partial void LogOptionsOmitted(ILogger logger, string provider, string model, string omitted);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Provider} ({Model}): temperature and top_p set by the application are omitted, because this model " +
         "accepts them only with reasoning \"none\".")]

@@ -53,6 +53,12 @@ public sealed class AnthropicProvider : IZiarnoProvider
 
     public IEnumerable<string> Validate(string name, ProviderOptions options)
     {
+        if (!string.IsNullOrWhiteSpace(options.Endpoint)
+            && !(Uri.TryCreate(options.Endpoint.Trim(), UriKind.Absolute, out var address) && address.Scheme is "http" or "https"))
+        {
+            yield return $"Endpoint '{options.Endpoint}' is not an HTTP/HTTPS address (it starts with https://).";
+        }
+
         if (options.Settings.TryGetValue("LiteLlmErrors", out var liteLlmMode) && !AnthropicLiteLlm.TryMode(liteLlmMode, out _))
         {
             yield return "Settings:LiteLlmErrors accepts Off, Header or Always.";
@@ -235,7 +241,7 @@ internal sealed record AnthropicSettings(
             context.Setting(key), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var value) ? value : null;
         return new(
             context.Name,
-            new Uri((context.Options.Endpoint ?? "https://api.anthropic.com").TrimEnd('/') + "/"),
+            new Uri((context.Options.Endpoint?.Trim() is { Length: > 0 } custom ? custom : "https://api.anthropic.com").TrimEnd('/') + "/"),
             context.Options.ApiKey ?? "",
             context.Setting("ApiVersion") is { Length: > 0 } version ? version : "2026-10-21",
             context.Setting("PromptCaching", true),

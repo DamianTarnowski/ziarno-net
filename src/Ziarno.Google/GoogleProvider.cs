@@ -127,6 +127,12 @@ public sealed class GoogleProvider : IZiarnoProvider
 
         if (IsGeminiApi(options))
         {
+            if (!string.IsNullOrWhiteSpace(options.Endpoint)
+                && !(Uri.TryCreate(options.Endpoint.Trim(), UriKind.Absolute, out var address) && address.Scheme is "http" or "https"))
+            {
+                yield return $"Endpoint '{options.Endpoint}' is not an HTTP/HTTPS address (it starts with https://).";
+            }
+
             yield break;
         }
 
@@ -251,8 +257,18 @@ public sealed class GoogleProvider : IZiarnoProvider
 
     public IEnumerable<string> ValidateRealtime(string name, ProviderOptions options)
     {
-        if (IsGeminiApi(options) || (options.Settings.TryGetValue("LiveEndpoint", out var live) && live.Length > 0))
+        if (options.Settings.TryGetValue("LiveEndpoint", out var live) && live.Length > 0)
         {
+            yield break;
+        }
+
+        if (IsGeminiApi(options))
+        {
+            if (HasOwnHost(options))
+            {
+                yield return "Endpoint has its own address, so voice needs its WebSocket address in Settings:LiveEndpoint (ws:// or wss://).";
+            }
+
             yield break;
         }
 
@@ -279,7 +295,7 @@ public sealed class GoogleProvider : IZiarnoProvider
             return new GeminiLiveClient(
                 new GeminiLiveEndpoint(
                     context.Name,
-                    custom ?? new Uri(context.Options.Endpoint is { Length: > 0 } endpoint ? endpoint : GeminiApiLiveEndpoint),
+                    custom ?? OwnLiveAddress(context),
                     model => model.StartsWith("models/", StringComparison.Ordinal) ? model : "models/" + model,
                     (socket, _) =>
                     {
@@ -315,6 +331,17 @@ public sealed class GoogleProvider : IZiarnoProvider
             logger);
     }
 
+    /// <summary>The configured address is not Google's: the key belongs to that host only.</summary>
+    private static bool HasOwnHost(ProviderOptions options) =>
+        !string.IsNullOrWhiteSpace(options.Endpoint)
+        && !(Uri.TryCreate(options.Endpoint.Trim(), UriKind.Absolute, out var address)
+            && string.Equals(address.Host, "generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase));
+
+    private static Uri OwnLiveAddress(ProviderContext context) => HasOwnHost(context.Options)
+        ? throw new InvalidOperationException(
+            $"Ziarno.Google: provider \"{context.Name}\" has its own Endpoint, so voice needs Settings:LiveEndpoint (ws:// or wss://).")
+        : new Uri(GeminiApiLiveEndpoint);
+
     /// <summary>Only the Gemini API issues ephemeral browser tokens; Vertex has none.</summary>
     public bool SupportsRealtimeBrowser(ProviderOptions options) => IsGeminiApi(options);
 
@@ -330,12 +357,16 @@ public sealed class GoogleProvider : IZiarnoProvider
             context.Setting("LiveThinking", false),
             Math.Max(context.Setting("LiveCompressionTriggerTokens", 24_000), 0),
             context.Setting("LiveCompressionTargetTokens", 12_000), context.Setting("LiveResumption", true));
-        var live = context.Setting("LiveEndpoint") is { Length: > 0 } configured ? new Uri(configured)
-            : new Uri(context.Options.Endpoint is { Length: > 0 } endpoint ? endpoint : GeminiApiLiveEndpoint);
+        var live = context.Setting("LiveEndpoint") is { Length: > 0 } configured ? new Uri(configured) : OwnLiveAddress(context);
+        var tokenAddress = context.Setting("AuthTokensEndpoint") is { Length: > 0 } tokens ? tokens
+            : HasOwnHost(context.Options)
+                ? throw new InvalidOperationException(
+                    $"Ziarno.Google: provider \"{context.Name}\" has its own Endpoint, so browser tokens need Settings:AuthTokensEndpoint; the key does not go to Google's address.")
+                : GeminiLiveBrowser.AuthTokensEndpoint;
         return new GeminiLiveBrowser(
             context.Name,
             context.Options.ApiKey ?? "",
-            new Uri(context.Setting("AuthTokensEndpoint") is { Length: > 0 } tokens ? tokens : GeminiLiveBrowser.AuthTokensEndpoint),
+            new Uri(tokenAddress),
             GeminiLiveBrowser.ConstrainedUri(live),
             settings,
             context.Services.GetRequiredService<IHttpClientFactory>(),
@@ -493,7 +524,7 @@ internal sealed record VertexSettings(
         context.Setting("CacheInstructionsAboveChars", 0) is > 0 and var chars ? chars : null,
         context.Setting("CacheTtlSeconds", 600),
         context.Options.ApiKey ?? "",
-        new Uri((context.Options.Endpoint is { Length: > 0 } custom ? custom : GeminiApiDefaultBase).TrimEnd('/') + "/"));
+        new Uri((context.Options.Endpoint?.Trim() is { Length: > 0 } custom ? custom : GeminiApiDefaultBase).TrimEnd('/') + "/"));
 
     /// <summary>Whether this is the Gemini API (key) and not Vertex (ADC).</summary>
     public bool IsGeminiApi => ApiBase is not null;

@@ -11,6 +11,7 @@ namespace Ziarno.Providers;
 /// <param name="Ssml">Whether it accepts an SSML document (<see cref="ZiarnoTextToSpeechOptions.Ssml"/>).</param>
 /// <param name="MaxCharactersPerRequest">Maximum number of characters in one request (a longer dialog is split into parts); null — no limit.</param>
 /// <param name="MaxTurnsPerRequest">Maximum number of lines in one native dialog request (Azure: <c>voice</c> elements); null — no limit.</param>
+[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public sealed record SpeechCapabilities(
     IReadOnlyCollection<string> Formats,
     int MinDialogSpeakers = 0,

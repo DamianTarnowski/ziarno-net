@@ -49,6 +49,7 @@ internal sealed partial class ModelCostChatClient(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
         RequireAgentPin();
+        cancellationToken.ThrowIfCancellationRequested();   // nothing was sent, so there is nothing to reserve or charge
         using var transport = ModelTransportObservation.Start(base.GetService(typeof(Providers.ModelTransportSupport)) is Providers.ModelTransportSupport,
             model.LiteLlmPin);
         var history = messages as IList<ChatMessage> ?? [.. messages];
@@ -70,14 +71,19 @@ internal sealed partial class ModelCostChatClient(
             await transport.CompleteSwitchPermitsAsync(logger).ConfigureAwait(false);
             var prior = progress.HasAccepted
                 ? progress.FailedUsage(model, EstimatedInput(), reservedOutput, 0, 0, previousOnly: true, transport.HasLiteLlm) : null;
-            if (accounting || prior is not null)
+            // A provider of the application that says nothing about tokens: without an estimate every call would cost 0 and a budget would never end.
+            var unreported = !accounting && response.Usage is null && model.Pricing is not null;
+            if (accounting || unreported || prior is not null)
             {
                 // A provider whose usage is taken as it is gets no estimates for the counters it does not report.
                 var billing = ChatUsageAccounting.Resolve(
-                    model, response.Usage, accounting ? EstimatedInput() : 0, accounting ? reservedOutput : 0, transport.HasLiteLlm);
+                    model, response.Usage, accounting || unreported ? EstimatedInput() : 0,
+                    accounting ? reservedOutput : unreported ? estimator.EstimateForBudget([.. response.Messages], null) : 0, transport.HasLiteLlm);
                 var inputConfirmed = billing.InputConfirmed;
                 if (transport.ResolveLiteLlmCost(response.Usage, model.Pricing, streaming: false) is { } gatewayCost)
                     billing = billing with { Cost = gatewayCost, Currency = "USD" };
+                else if (billing.Cost is not null && progress.ReturnedCost(model, transport.HasLiteLlm) is { } byRequest)
+                    billing = billing with { Cost = byRequest };
                 if (prior is { } earlier)
                     billing = ProviderUsageProgress.Combine(earlier, billing);
                 actual = billing.Cost;
@@ -142,6 +148,7 @@ internal sealed partial class ModelCostChatClient(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         RequireAgentPin();
+        cancellationToken.ThrowIfCancellationRequested();   // nothing was sent, so there is nothing to reserve or charge
         using var transport = ModelTransportObservation.Start(base.GetService(typeof(Providers.ModelTransportSupport)) is Providers.ModelTransportSupport,
             model.LiteLlmPin);
         var history = messages as IList<ChatMessage> ?? [.. messages];
@@ -237,13 +244,17 @@ internal sealed partial class ModelCostChatClient(
 
                 var prior = progress.HasAccepted
                     ? progress.FailedUsage(model, EstimatedInput(), reservedOutput, 0, 0, previousOnly: true, transport.HasLiteLlm) : null;
-                if (accounting || prior is not null)
+                var unreported = !accounting && !sawUsage && model.Pricing is not null;
+                if (accounting || unreported || prior is not null)
                 {
                     billing = ChatUsageAccounting.Resolve(
-                        model, sawUsage ? usage : null, accounting ? EstimatedInput() : 0, accounting ? reservedOutput : 0, transport.HasLiteLlm);
+                        model, sawUsage ? usage : null, accounting || unreported ? EstimatedInput() : 0,
+                        accounting ? reservedOutput : unreported ? output.Estimate(estimator) : 0, transport.HasLiteLlm);
                     inputConfirmed = billing.Value.InputConfirmed;
                     if (transport.ResolveLiteLlmCost(sawUsage ? usage : null, model.Pricing, streaming: true) is { } gatewayCost)
                         billing = billing.Value with { Cost = gatewayCost, Currency = "USD" };
+                    else if (billing.Value.Cost is not null && progress.ReturnedCost(model, transport.HasLiteLlm) is { } byRequest)
+                        billing = billing.Value with { Cost = byRequest };
                     if (prior is { } earlier)
                         billing = ProviderUsageProgress.Combine(earlier, billing.Value);
                     providerCompleted = true;
@@ -403,8 +414,8 @@ internal sealed partial class ModelCostChatClient(
         // Reserve at the fast-mode rate for every Anthropic request that asks for fast: only the provider's table (AnthropicModels) knows whether
         // the model has it. An excessive reservation for a model without fast mode is returned at settlement by actual usage.
         var fastRequested = string.Equals(model.ProviderType, "Anthropic", StringComparison.OrdinalIgnoreCase)
-            && options?.AdditionalProperties?.TryGetValue(ZiarnoKeys.Speed, out var speed) == true
-            && string.Equals(speed?.ToString()?.Trim(), "fast", StringComparison.OrdinalIgnoreCase);
+            ? Setting(ZiarnoKeys.Speed) is "fast"
+            : Setting("service_tier") is "fast" or "priority";
         var multiplier = fastRequested && model.Pricing is { } pricing ? pricing.FastRate : 1m;
         return await BudgetGuard.ReserveModelAsync(
             budget, LlmBudget.Resolve(options) ?? defaultSubject, RequireSubject, RequirePricing, GatewayCostExpected,
@@ -413,6 +424,9 @@ internal sealed partial class ModelCostChatClient(
             () => (estimatedInput ?? estimator.EstimateForBudget(messages, options), OutputReservation(options)),
             multiplier, logger, ref _warnedMissingPricing, cancellationToken)
             .ConfigureAwait(false);
+
+        string? Setting(string key) =>
+            options?.AdditionalProperties?.TryGetValue(key, out var value) == true ? value?.ToString()?.Trim().ToLowerInvariant() : null;
     }
 
     private ValueTask SettleAsync(BudgetReservation reservation, decimal actual) => BudgetGuard.SettleAsync(budget!, reservation, actual, logger);

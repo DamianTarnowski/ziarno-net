@@ -97,6 +97,8 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
     private readonly OpenAISettings _settings;
     private readonly string _model;
     private readonly ILogger _logger;
+    private static readonly TimeSpan StartedFrameGrace = TimeSpan.FromSeconds(5);
+
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly Lock _stateLock = new();
     private readonly Queue<RealtimeServerMessage> _ready = new();   // read but not handed over yet; outlives a reader that stops at a call
@@ -125,10 +127,24 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
         _model = model;
         _logger = logger;
         _calls = new OpenAIRealtimeCalls(settings.ProviderName, model);
-        Options = options;
+        _options = [(null, options)];
     }
 
-    public RealtimeSessionOptions? Options { get; private set; }
+    private const int MaxKeptUpdates = 16;
+
+    // The settings that the provider confirmed or has not refused yet; the last one is in force.
+    private readonly List<(string? Update, RealtimeSessionOptions Options)> _options;
+
+    public RealtimeSessionOptions? Options
+    {
+        get
+        {
+            lock (_options)
+            {
+                return _options[^1].Options;
+            }
+        }
+    }
 
     /// <summary>Browser WebRTC call that the side channel is attached to; null for a regular session.</summary>
     internal string? CallId { get; init; }
@@ -274,7 +290,14 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
         ArgumentNullException.ThrowIfNull(message);
         if (message is SessionUpdateRealtimeClientMessage update && update.Options is { } options)
         {
-            Options = options;
+            lock (_options)
+            {
+                _options.Add((update.MessageId, options));
+                if (_options.Count > MaxKeptUpdates)
+                {
+                    _options.RemoveAt(0);
+                }
+            }
         }
 
         foreach (var raw in OpenAIRealtimeProtocol.ClientEvents(message))
@@ -351,7 +374,15 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
         await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await _socket.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+            // Cancelling a send in progress aborts the whole connection, which cannot be resumed. A caller that gives up (a muted microphone)
+            // must not end the conversation, so a started frame gets a moment to finish.
+            using var limit = new CancellationTokenSource();
+            await using var grace = cancellationToken.Register(() => limit.CancelAfter(StartedFrameGrace));
+            await _socket.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, limit.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
         }
         catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException)
         {
@@ -395,7 +426,7 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
             {
                 document = await ReceiveAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (WebSocketException ex) when (Volatile.Read(ref _disposed) == 0 && !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException && Volatile.Read(ref _disposed) == 0 && !cancellationToken.IsCancellationRequested)
             {
                 throw new LlmException(
                     LlmErrorKind.Unavailable,
@@ -465,10 +496,22 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
                     await FlushDeferredAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
-            else if (message is ErrorRealtimeServerMessage { OriginatingMessageId: { } failed } && RejectedCreate(failed))
+            else if (message is ErrorRealtimeServerMessage { OriginatingMessageId: { } failed })
             {
-                // The request was rejected (e.g. an invalid parameter), so the next deferred one can go.
-                await FlushDeferredAsync(cancellationToken).ConfigureAwait(false);
+                lock (_options)
+                {
+                    var index = _options.FindLastIndex(o => o.Update == failed);
+                    if (index >= 0 && _options.Count > 1)
+                    {
+                        _options.RemoveAt(index);   // a refused change of the settings: the earlier ones are still in force
+                    }
+                }
+
+                if (RejectedCreate(failed))
+                {
+                    // The request was rejected (e.g. an invalid parameter), so the next deferred one can go.
+                    await FlushDeferredAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
         }
     }

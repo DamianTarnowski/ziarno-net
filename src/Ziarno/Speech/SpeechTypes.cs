@@ -67,6 +67,9 @@ public sealed class ZiarnoTextToSpeechOptions : TextToSpeechOptions
     /// </summary>
     public bool StripMarkdown { get; set; }
 
+    /// <summary>The same as <see cref="Copy"/>, so that <c>ConfigureOptions</c> of Microsoft.Extensions.AI keeps the fields of this class.</summary>
+    public override TextToSpeechOptions Clone() => Copy();
+
     /// <summary>Copy of the options (dictionaries are not shared).</summary>
     public ZiarnoTextToSpeechOptions Copy() => new()
     {
@@ -103,6 +106,20 @@ public sealed class ZiarnoSpeechToTextOptions : SpeechToTextOptions
 
     /// <summary>Reasoning of a general model (Gemini through <c>generateContent</c>) from the model configuration.</summary>
     public ReasoningEffort? Reasoning { get; set; }
+
+    /// <summary>Copy of the options with the fields of this class (dictionaries are not shared).</summary>
+    public override SpeechToTextOptions Clone() => new ZiarnoSpeechToTextOptions
+    {
+        ModelId = ModelId,
+        SpeechLanguage = SpeechLanguage,
+        TextLanguage = TextLanguage,
+        SpeechSampleRate = SpeechSampleRate,
+        AdditionalProperties = AdditionalProperties?.Clone(),
+        RawRepresentationFactory = RawRepresentationFactory,
+        MediaType = MediaType,
+        Prompt = Prompt,
+        Reasoning = Reasoning,
+    };
 }
 
 /// <summary>Shortcuts for dialog synthesis and for reading speech results.</summary>

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -42,7 +43,7 @@ internal static class GeminiParser
 
         var parts = Object(candidate.Value, "content") is { } content && content.TryGetProperty("parts", out var p) && p.ValueKind == JsonValueKind.Array ? p : default;
         var finish = candidate is { } fc ? Str(fc, "finishReason") : null;
-        if (finish is "MALFORMED_FUNCTION_CALL" or "MALFORMED_RESPONSE" or "OTHER")
+        if (IsInterrupted(finish))
         {
             throw Malformed(provider, model, finish, usage);
         }
@@ -222,7 +223,7 @@ internal static class GeminiParser
         var toolPrompt = Long(usage, "toolUsePromptTokenCount") ?? 0;
         var candidates = Long(usage, "candidatesTokenCount") ?? 0;
         var thoughts = Long(usage, "thoughtsTokenCount") ?? 0;
-        return new UsageDetails
+        return WithAudio(usage, new UsageDetails
         {
             // Gemini counts thoughts separately from the answer; they are billed as output (MEAI convention: output includes reasoning).
             InputTokenCount = prompt + toolPrompt,
@@ -230,7 +231,22 @@ internal static class GeminiParser
             ReasoningTokenCount = thoughts,
             CachedInputTokenCount = Long(usage, "cachedContentTokenCount"),
             TotalTokenCount = Long(usage, "totalTokenCount"),
-        };
+        });
+    }
+
+    /// <summary>Audio in the prompt has its own rate, so its tokens are given separately; the rest of the input counts as text.</summary>
+    private static UsageDetails WithAudio(JsonElement usage, UsageDetails result)
+    {
+        if (GeminiTextToSpeechClient.Modality(usage, "promptTokensDetails", "AUDIO") is > 0 and var audio && audio <= result.InputTokenCount)
+        {
+            result.InputAudioTokenCount = audio;
+            if (GeminiTextToSpeechClient.Modality(usage, "cacheTokensDetails", "AUDIO") is > 0 and var cached)
+            {
+                (result.AdditionalCounts ??= [])[ZiarnoKeys.CachedAudioInputTokens] = cached;
+            }
+        }
+
+        return result;
     }
 
     // The chat profile is separate: Speech/Images keep their own Usage and settlement rules.
@@ -249,7 +265,7 @@ internal static class GeminiParser
             ReasoningTokenCount = thoughts, CachedInputTokenCount = ChatCount(usage, "cachedContentTokenCount"),
             TotalTokenCount = ChatCount(usage, "totalTokenCount"),
         };
-        return PreserveChatLowerBounds(result, ChatKnown(prompt, tool), ChatKnown(candidate, thoughts), result.CachedInputTokenCount ?? 0);
+        return PreserveChatLowerBounds(WithAudio(usage, result), ChatKnown(prompt, tool), ChatKnown(candidate, thoughts), result.CachedInputTokenCount ?? 0);
     }
 
     internal static UsageDetails? ProfileUsage(JsonElement usage, bool preserveUsagePresence) =>
@@ -304,7 +320,8 @@ internal static class GeminiParser
             LlmErrorKind.ServerError,
             $"{provider} ({model}): a response with a tool call is not complete (finishReason {finish ?? "none"}).", provider, model, providerCode: finish),
             usage, provider, model),
-        _ => ChatFinishReason.Stop,
+        null or "STOP" or "FINISH_REASON_UNSPECIFIED" => ChatFinishReason.Stop,
+        _ => new ChatFinishReason(finish),   // not known here, so not presented as a complete answer
     };
 
     /// <summary>The calls of a turn stopped by a filter stay in the content, so the stored turn still matches it, but only as information.</summary>
@@ -345,6 +362,10 @@ internal static class GeminiParser
             }, usage);
         }
     }
+
+    /// <summary>Generation stopped without the full content, so this is not a finished response.</summary>
+    internal static bool IsInterrupted([NotNullWhen(true)] string? finish) => finish is "MALFORMED_FUNCTION_CALL" or "MALFORMED_RESPONSE" or "OTHER"
+        or "UNEXPECTED_TOOL_CALL" or "TOO_MANY_TOOL_CALLS" or "MISSING_THOUGHT_SIGNATURE";
 
     /// <summary>
     /// Gemini sometimes breaks the syntax of a function call; this is a transient error and a retry usually succeeds. The same applies to
@@ -560,7 +581,7 @@ internal sealed class GeminiStreamState(string provider, string model, bool pres
                 new LlmException(LlmErrorKind.Unavailable, $"{provider} ({model}): the stream ended before the response was complete.", provider, model), Received);
         }
 
-        if (_finish is "MALFORMED_FUNCTION_CALL" or "MALFORMED_RESPONSE" or "OTHER")
+        if (GeminiParser.IsInterrupted(_finish))
         {
             throw GeminiParser.Malformed(provider, model, _finish, _usage);
         }
