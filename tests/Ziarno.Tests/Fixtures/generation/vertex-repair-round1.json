@@ -1,0 +1,38 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "{\"prompt\":\"Rozwiąż równanie liniowe: 3x + 4 = 25. Wyznacz wartość niewiadomej x.\",\"coefficientA\":3,\"constantB\":4,\"rightSide\":25,\"answerKey\":7,\"hint\":\"Najpierw odejmij 4 od obu stron równania, aby wyznaczyć wartość 3x, a następnie podziel otrzymany wynik przez 3.\",\"distractors\":[{\"wrongValue\":21,\"misconceptionId\":\"brak_dzielenia_przez_wspolczynnik\"},{\"wrongValue\":9,\"misconceptionId\":\"blad_rachunkowy\"}]}",
+            "thoughtSignature": "AY89a18NjXpdeUy3yyzU1fmYPPGz8M0COufcjYG6s6sTLwKhDU7vryWJfEh1gLedmEIBikxLm0S7IS2kObMkN3D7PSCK4Yi8En6PjpzlxC8c+FBnskV9+qGSthBXhe1hevwSDt3WbBVMP9dl4BoB5gm96Xl6RJ9Vwvlmk7YIdSDd/mVBf4I0W+pR6HrpbPy20A5iPupJX/XZE3TPqbQl76t5IZ1beP/wrTWdOPLURppEuC/JymLcmLbpygciJPi03xFY6a7TcZt05BFHLq+eYTS9WkcTcH6SPHUVG4rKdrV9IicPJm2aKl92gQF7gRUZjkAsQwJDmCsdd9ic3+CGnzb0HHIDcK9pOYgNvEQq9PmY66oFKIel7p1LzGazbKOIJKztF9AMjxWA1JtmU5bNaxLSaEX+daH1ZrHb6Un6LEZ/4VFJ8ZpjZSkGCQqLM/8ppG7v8DD7zf9o0J4Sq21jpBsnrrPD++uP8QND1MFxZm8R4ACOYVEgBjJZjY5em16JWtCgUOsBFCEPRRrtJZXYISOkvB5IY1Dv14Nu7OUU8+zjYN+npDePs4bzS4JgccgllaHztVtamOqyd9yRMjoZ8DYPO0F4RuRw4k3QQ78YMKrNfplVtjxHpAzoaSy5zlCM3wZPdMiWTEifCXOlWRSWMrZndtcebYnkC/GxsDfESTmU5Vo3D0MCfJXVd+6/hcaAh5tzcnZNyEtBqY/QlBdKHBJ94B9EnFMIcktvwpO2DvC01blqwPNox0pHhBshirz/NW2Q1zi3BwLIRaNCoVKJmXWaOleaZ0i2qDlojhpgIyPxJzQ/NoMKHH78Hxq6tFgtekM4s9IFyYY0FgOfen9IPK+RCmrsdmRCzG+yapBtd16IEkvaiL8JjMy9VOfr4kUstS0hgQom+CqKPzhCm94OYPVJGaTXnLDFvbkBNofV9djn1PiHee265BUcSdDCVSjs6ZDdU3jlyIm0fj6BQOSQ1hRVg0ovRPCM/iMeBs3ruQn3eGl0+foXfjKXgBhaJA0r5Wieir00l0gFoG16NQBeHKis8nmcM2SFKgwnnxdNWPVQW+p6IhTW5Q+dXT3TaJ5Opm9ZVfBHhYoWFdjee8iePQihvynPpBJkTGYuuwLdu/5hqC2Dd47szrLGdYDjLHsNfEtm6CB8le8ecMzjDBZefNhsU97hp0c9Af7JEbFr+FNYw5fiuYLbYsyCp1DvRKC0rIOLy2bcbKgbBPyAQ9NqPb3jmPLCdfW6+5Nxc8eqIqznFkzwKHErRagBq3eJUwfN3snlv+ZEzrhF5CyjEy7brhkJme5mLZrVN74MAewtgr6EjjI/fenCTbX/FawWtPJ1fPUDTqtR/ZoGCFJNVZAhNstV2z1jPTRKycsB/GRnBmigKugnnFqLbHkE2jbz5N68uxT5IvtSf56J8Y4/E4b5mrCYXbZw5O8X+gwOZu0dP0B/YWS+5Wi/dqjRXIzihedThEgxRWeF8CrUTl03O22wS5KaXBOdEsCdgNUPbEF8cHGY0q1ZtW1ElU9C2sCLuzuRGGsogmtLQkeHyqOAze+YCMrCsWCKK8UcC7DaFu5Ouf4S+c/LDPJ9Sv7j0kBXn1GmO+dRbUIpn2aUqtAVYLdvGebSkZ/+azpUeHesYq3ks60FViLFiu+SBKJ1ZJOEEsOXeVMI3lF+gLUpy6ZiDscj44UUK44c29OtertYU0lD2NXkJb5elwZEGHu28+gugNsH2GGf8U+p231R7dGCs0U5TnRAhEfzq9x0z4BfHLQP5hAa7hjMGt/lHhF3lMjphX1OW60q4EmXTaFurO8XACXNRNuJg4HW7XEMSt5Nj/8d0SQKiXExe1VUGQv4qR0v5+4LDn9T9Jz/HCyTwYlUn4Zx/vxQPiqnuQmt0tTonAC1HnpXC9IHeFbHqA=="
+          }
+        ]
+      },
+      "finishReason": "STOP"
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 634,
+    "candidatesTokenCount": 134,
+    "totalTokenCount": 1299,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 634
+      }
+    ],
+    "candidatesTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 134
+      }
+    ],
+    "thoughtsTokenCount": 531
+  },
+  "modelVersion": "gemini-3.8-flash",
+  "createTime": "2026-11-10T23:52:07.058233Z",
+  "responseId": "J67zavnGA_3eusEPnqeCKA"
+}

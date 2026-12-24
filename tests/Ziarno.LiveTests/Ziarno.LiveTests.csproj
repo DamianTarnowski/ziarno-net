@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Tests on real models. They run only with ZIARNO_LIVE=1, and each provider only when its credentials are present (user secrets with the id
+    ziarno-dev, environment variables, or a Google ADC file). A whole run costs a few cents; the run stops at ZIARNO_LIVE_BUDGET_USD (default 1).
+    See docs/testing.md.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>true</IsTestProject>
+    <UserSecretsId>ziarno-dev</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Ziarno.Generators\Ziarno.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\Ziarno\Ziarno.csproj" />
+    <ProjectReference Include="..\..\src\Ziarno.OpenAI\Ziarno.OpenAI.csproj" />
+    <ProjectReference Include="..\..\src\Ziarno.Anthropic\Ziarno.Anthropic.csproj" />
+    <ProjectReference Include="..\..\src\Ziarno.Google\Ziarno.Google.csproj" />
+    <ProjectReference Include="..\..\src\Ziarno.Ollama\Ziarno.Ollama.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Compile Include="..\Ziarno.Tests\Tokens\TokenCorpus.cs" Link="Tokens\TokenCorpus.cs" />
+  </ItemGroup>
+
+</Project>

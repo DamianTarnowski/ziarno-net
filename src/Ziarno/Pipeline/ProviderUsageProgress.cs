@@ -1,0 +1,227 @@
+using System.Diagnostics.CodeAnalysis;
+using Microsoft.Extensions.AI;
+
+namespace Ziarno.Pipeline;
+
+/// <summary>
+/// State of one model call above the retry layer. The provider passes only HTTP metrics, without content.
+/// It emits no MEAI updates, so it changes neither the retry boundary nor the nullable usage of the response.
+/// </summary>
+[Experimental(ZiarnoDiagnostics.ProviderKit)]
+public sealed class ProviderUsageProgress
+{
+    private readonly string _provider;
+    private readonly string _model;
+    private static readonly AsyncLocal<ProviderUsageProgress?> Current = new();
+    private readonly Lock _gate = new();
+    private readonly List<Invocation> _invocations = [];
+    private long _nextRequest;
+    private long _retried;   // the last request of the attempts that a retry has replaced
+    private UsageDetails? _unread;
+
+    internal ProviderUsageProgress(string provider, string model)
+    {
+        _provider = provider;
+        _model = model;
+    }
+
+    /// <summary>The last request of the current attempt; 0 when it has not reported any.</summary>
+    internal long CurrentRequest { get { lock (_gate) return _nextRequest > _retried ? _nextRequest : 0; } }
+    internal string? ProviderModel { get { lock (_gate) return _invocations.SelectMany(value => value.Requests).LastOrDefault(value => value.Model is not null)?.Model; } }
+
+    /// <summary>At least one request was accepted, so there may be usage to settle besides that of the returned response.</summary>
+    internal bool HasAccepted { get { lock (_gate) return _invocations.Any(value => value.Requests.Any(request => request.Accepted)); } }
+
+    /// <summary>The provider reported the current attempt here itself, so an interruption is not added separately.</summary>
+    internal bool CurrentAttemptCounted
+    {
+        get { lock (_gate) return _invocations.Any(value => value.Requests.Any(request => request.Id > _retried && !request.Rejected)); }
+    }
+
+    /// <summary>
+    /// Usage that the provider had sent before the caller stopped reading the stream. It goes to the caller with the end of the response, so
+    /// without this note the settlement of a stopped stream would have only an estimate. It is not used when the caller got the usage itself.
+    /// </summary>
+    public static void StoppedAfter(UsageDetails? received)
+    {
+        if (Current.Value is { } owner && BilledUsage.Charged(received))
+        {
+            lock (owner._gate) owner._unread = received;
+        }
+    }
+
+    internal UsageDetails? Unread { get { lock (_gate) return _unread; } }
+
+    internal IDisposable Enter()
+    {
+        var previous = Current.Value;
+        Current.Value = this;
+        return new Restore(previous);
+    }
+
+    public static Invocation? BeginInvocation(string provider, string model)
+    {
+        if (Current.Value is not { } owner || owner._provider != provider || owner._model != model) return null;
+        lock (owner._gate)
+        {
+            var invocation = new Invocation(owner);
+            owner._invocations.Add(invocation);
+            return invocation;
+        }
+    }
+
+    /// <summary>
+    /// Usage attached to the error of an attempt that a retry replaces: of the whole response, or received before the stream broke. A provider
+    /// that reports to the progress itself attaches nothing, so no attempt is counted twice. After a timeout without any usage the request may
+    /// still be running at the provider, so its input is charged from the estimate, as when no retry follows.
+    /// </summary>
+    internal static void AddRetried(Exception error)
+    {
+        var (billed, received, answered) = BilledUsage.TakeAll(error);
+        if (answered) ModelTransportObservation.MarkAnswered();
+        if (Current.Value is not { } owner) return;
+        if ((billed ?? received) is { } usage)
+        {
+            BeginInvocation(owner._provider, owner._model)!.BeginHttp().Update(usage, null, completed: billed is not null);
+        }
+        else if ((error is LlmException { Kind: LlmErrorKind.Timeout } || ModelTransportObservation.LastLiteLlmMayBeCharged)
+            && !owner.AcceptUnanswered() && !owner.CurrentAttemptCounted)
+        {
+            BeginInvocation(owner._provider, owner._model)!.BeginHttp().Accept();
+        }
+
+        lock (owner._gate)
+        {
+            owner._retried = owner._nextRequest;
+            owner._unread = null;
+        }
+    }
+
+    /// <summary>A request of the current attempt that the provider itself reported here, without any answer so far, may be charged.</summary>
+    private bool AcceptUnanswered()
+    {
+        lock (_gate)
+        {
+            var open = _invocations.SelectMany(value => value.Requests).LastOrDefault(value => value.Id > _retried && value is { Accepted: false, Rejected: false });
+            open?.Accept();
+            return open is not null;
+        }
+    }
+
+    internal ChatAccounting? FailedUsage(ModelRoute route, long estimatedInput, long reservedOutput, long estimatedOutput,
+        long sampledRequest, bool previousOnly, bool useConfiguredPricing = false)
+    {
+        List<Snapshot> snapshots;
+        lock (_gate)
+        {
+            if (!_invocations.Any(value => value.Requests.Any(request => request.Accepted))) return null;
+            var returned = previousOnly ? _invocations.LastOrDefault(value => value.Returned) : null;
+            snapshots = _invocations.Where(value => value != returned)
+                .SelectMany(value => value.Requests).Where(value => !value.Rejected)
+                .Select(value => new Snapshot(value.Id, value.Completed, ChatUsageAccounting.Copy(value.Usage))).ToList();
+        }
+        ChatAccounting? result = null;
+        foreach (var snapshot in snapshots)
+        {
+            // Only the current HTTP request may use the sample of unfinished output. Earlier segments have their own usage.
+            var output = snapshot.Completed ? reservedOutput
+                : snapshot.Id == sampledRequest ? estimatedOutput : 0;
+            if (!snapshot.Completed)
+            {
+                // Even a counter from message_delta does not end the HTTP request. It is a lower bound, not proof of the full output.
+                const string key = "ziarno.internal.chat_known_output_tokens";
+                ChatUsageAccounting.SplitTotal(snapshot.Usage, estimatedInput);
+                var known = Math.Max(snapshot.Usage.OutputTokenCount ?? 0, snapshot.Usage.AdditionalCounts?.GetValueOrDefault(key) ?? 0);
+                if (known > 0) (snapshot.Usage.AdditionalCounts ??= [])[key] = known;
+                snapshot.Usage.OutputTokenCount = null;
+                snapshot.Usage.TotalTokenCount = null;
+            }
+            var part = ChatUsageAccounting.Resolve(route, snapshot.Usage, estimatedInput, output, useConfiguredPricing);
+            result = result is { } prior ? Combine(prior, part) : part;
+        }
+        return result;
+    }
+
+    internal static ChatAccounting Combine(ChatAccounting left, ChatAccounting right)
+    {
+        var input = Sum(left.Input, right.Input);
+        var cached = Sum(left.Cached, right.Cached);
+        var written = Sum(left.Written, right.Written);
+        var written1h = Math.Min(Sum(left.CacheWrite1h, right.CacheWrite1h), written);
+        var output = Sum(left.Output, right.Output);
+        var reasoning = Sum(left.Reasoning, right.Reasoning);
+        var source = left.Source == right.Source ? left.Source : UsageTokenSource.Mixed;
+        decimal? cost = left.Cost is { } a && right.Cost is { } b ? checked(a + b) : null;
+        var usage = new UsageDetails { InputTokenCount = input, CachedInputTokenCount = cached, OutputTokenCount = output, ReasoningTokenCount = reasoning };
+        if (written > 0) (usage.AdditionalCounts ??= [])[ZiarnoKeys.CacheWriteTokens] = written;
+        if (written1h > 0) (usage.AdditionalCounts ??= [])[ZiarnoKeys.CacheWrite1hTokens] = written1h;
+        return new(left.Model, left.Provider, input, cached, written, output, reasoning, source, cost, left.Currency ?? right.Currency, false, usage);
+    }
+
+    private static long Sum(long left, long right) => right > long.MaxValue - left ? long.MaxValue : left + right;
+
+    [Experimental(ZiarnoDiagnostics.ProviderKit)]
+    public sealed class Invocation
+    {
+        private readonly ProviderUsageProgress _owner;
+        internal Invocation(ProviderUsageProgress owner) => _owner = owner;
+        internal List<Request> Requests { get; } = [];
+        internal bool Returned { get; private set; }
+        public Request BeginHttp()
+        {
+            lock (_owner._gate)
+            {
+                var value = new Request(_owner, ++_owner._nextRequest);
+                Requests.Add(value);
+                return value;
+            }
+        }
+        public void Return() { lock (_owner._gate) Returned = true; }
+    }
+
+    [Experimental(ZiarnoDiagnostics.ProviderKit)]
+    public sealed class Request
+    {
+        private readonly ProviderUsageProgress _owner;
+        internal Request(ProviderUsageProgress owner, long id) { _owner = owner; Id = id; }
+        internal long Id { get; }
+        internal UsageDetails? Usage { get; private set; }
+        internal string? Model { get; private set; }
+        internal bool Completed { get; private set; }
+        internal bool Accepted { get; private set; }
+        internal bool Rejected { get; private set; }
+        public void Accept() { lock (_owner._gate) Accepted = true; }
+        public void Reject() { lock (_owner._gate) Rejected = true; }
+        public void Update(UsageDetails usage, string? model, bool completed)
+        {
+            if (completed) ModelTransportObservation.MarkAnswered();
+            lock (_owner._gate)
+            {
+                var copy = ChatUsageAccounting.Copy(usage);
+                if (Usage is { } previous)
+                {
+                    Floor(copy, previous, "ziarno.internal.chat_known_input_tokens", previous.InputTokenCount, copy.InputTokenCount);
+                    Floor(copy, previous, "ziarno.internal.chat_known_output_tokens", previous.OutputTokenCount, copy.OutputTokenCount);
+                    Floor(copy, previous, "ziarno.internal.chat_known_cached_input_tokens", previous.CachedInputTokenCount, copy.CachedInputTokenCount);
+                    Floor(copy, previous, "ziarno.internal.chat_known_cache_write_tokens", ModelPricing.CacheWriteTokens(previous), ModelPricing.CacheWriteTokens(copy));
+                    Floor(copy, previous, "ziarno.internal.chat_known_cache_write_1h_tokens", ModelPricing.CacheWrite1hTokens(previous), ModelPricing.CacheWrite1hTokens(copy));
+                }
+                Usage = copy;
+                Accepted = true;
+                Model = model ?? Model;
+                Completed |= completed;
+            }
+        }
+        private static void Floor(UsageDetails next, UsageDetails previous, string key, long? before, long? after)
+        {
+            var known = Math.Max(before ?? 0, previous.AdditionalCounts?.GetValueOrDefault(key) ?? 0);
+            if (known > (after ?? 0)) (next.AdditionalCounts ??= [])[key] = Math.Max(known, next.AdditionalCounts?.GetValueOrDefault(key) ?? 0);
+        }
+    }
+
+    private sealed record Snapshot(long Id, bool Completed, UsageDetails Usage);
+    private sealed class Restore(ProviderUsageProgress? previous) : IDisposable
+    {
+        public void Dispose() => Current.Value = previous;
+    }
+}

@@ -1,0 +1,116 @@
+# Costs and budgets
+
+## What a call costs
+
+Ziarno calculates the cost of every call from token counts reported by the provider and from a price list. Tool rounds, fallback models and embeddings are included.
+
+```csharp
+using var scope = UsageScope.Begin();
+
+var response = await ai.Chat("assistant").GetResponseAsync(question);
+
+Console.WriteLine(response.GetCost());      // this call, all tool rounds included
+Console.WriteLine(scope.TotalCost);         // everything since Begin, also other tasks and embeddings
+```
+
+Prices come from two places. `UseKnownPricing: true` turns on a built-in list for common models. A `Pricing` section on a model always wins:
+
+```json
+{
+  "Ziarno": {
+    "Models": {
+      "gpt": {
+        "Provider": "openai",
+        "Model": "gpt-6-luna",
+        "Pricing": { "InputPerMillion": 0.1, "CachedInputPerMillion": 0.01, "OutputPerMillion": 0.5 }
+      }
+    }
+  }
+}
+```
+
+The numbers above are an example, not a current price. Every entry of the built-in list has a `VerifiedAt` date, and providers change prices. Treat the calculated cost as a good estimate and the provider's invoice as the truth. A call to a model without a price has a cost of `null`. The total of a `UsageScope` can only add up the calls that have a price.
+
+The built-in list contains global prices, and for Azure OpenAI also the EU data zone. Regional endpoints often cost more, so any other model with a `Residency` stays without a price until you add your own `Pricing`.
+
+## Store usage
+
+Implement `ILlmUsageSink` to write records wherever you keep such data:
+
+```csharp
+builder.Services.AddZiarno(builder.Configuration).AddOpenAI().AddUsageSink<DatabaseUsageSink>();
+
+public sealed class DatabaseUsageSink(IUsageStore store) : ILlmUsageSink
+{
+    public ValueTask RecordAsync(LlmUsageRecord record, CancellationToken cancellationToken) =>
+        store.AddAsync(record.Tenant, record.User, record.Task, record.Model, record.InputTokens, record.OutputTokens, record.Cost, cancellationToken);
+}
+```
+
+A chat call leaves a record for every model round. An answer that broke off or that the user abandoned is recorded as well, because the provider usually charges for it. A round that needed a fallback model or a hedged call can leave more than one record. Retries of the same request do not get their own; usage that the provider reported for them is part of the round's record.
+
+Embeddings, speech, images and videos follow the same rule: usage that the provider reported before an error or a cancellation is recorded and charged, also when Ziarno rejects the answer afterwards.
+
+Ziarno creates one sink and gives it records from many calls at the same time. If it needs a scoped service, such as an EF Core `DbContext`, inject `IServiceScopeFactory` and create a scope for each record. A sink that throws does not break the call. Records contain no prompts and no answers.
+
+## Limit spending
+
+A budget needs two things: limits, and a payer for each call.
+
+```csharp
+using Ziarno.Budgets;
+
+builder.Services.AddSingleton<ILlmBudget>(new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m, TenantMonthly: 50m, UserDaily: 1m)));
+builder.Services.AddSingleton(new BudgetOptions { RequireSubject = true });
+```
+
+```csharp
+using System.Security.Claims;
+
+app.Use(async (http, next) =>
+{
+    using var payer = LlmBudget.For(new BudgetSubject(TenantOf(http), http.User.FindFirstValue(ClaimTypes.NameIdentifier)));
+    await next(http);
+});
+```
+
+Limits are in the currency of your prices, which is US dollars for the built-in list. Give all models the same currency: `InMemoryLlmBudget` refuses a call priced in another currency than the spending it already holds. A cost that is already incurred in another currency, for example of a collected batch, is kept in a separate sum that the limit does not cover; read it with `Spent(tenant, user, currency)`. Put the middleware after `UseAuthentication`, and use an identifier that does not change, not a display name. A payer without a user has only the limits of the tenant.
+
+Before each request Ziarno reserves an estimated amount, and afterwards it settles the real cost. Calls running at the same time count against the same limit. The reservation is an estimate, so spending can end slightly above the limit, mostly when an answer is longer than expected. Set `MaxOutputTokens` in the task to keep the estimate close. When the limit is reached, the call fails with `LlmErrorKind.BudgetExceeded` before anything is sent, and `LlmException.Budget` tells you which limit it was.
+
+`RequireSubject` makes a call without a payer fail with an `InvalidOperationException`. Without it, a forgotten payer means a call without a limit, which is easy to miss in a background job.
+
+`InMemoryLlmBudget` counts inside one process and starts from zero after a restart. With several instances, implement `ILlmBudget` on your database. A PostgreSQL version is on the [roadmap](../ROADMAP.md).
+
+A budget does not see the calls to a model without a price; they go through with one warning per model in the log. Check that every paid model has a price. The [experimental](experimental-apis.md) option `RequirePricing` in `BudgetOptions` (`ZIARNO006`) refuses chat and embeddings of models without one. It looks only at calls with a payer, so use it together with `RequireSubject`.
+
+## Background jobs
+
+The payer follows the asynchronous flow, and a job queue breaks that flow. Capture the context when you add the job and restore it when the job runs:
+
+```csharp
+var context = ZiarnoContext.Capture();     // while handling the request
+// … put it into the in-process queue together with the job …
+using var restored = context?.Use();       // in the worker
+```
+
+If the job went through an external queue, compare the tenant and user with your own job record before you call `Use()`.
+
+## Batches
+
+Work that can wait up to a day costs half as much through the Batch API of OpenAI or Anthropic:
+
+```csharp
+var batch = ai.Batch("summarize");
+var job = await batch.SubmitAsync(documents.Select(d => new BatchRequest(d.Id, d.Text)));
+// store job.Id, and later, also after a restart:
+var status = await batch.GetAsync(jobId);
+if (status.HasResults)
+{
+    var results = await batch.GetResultsAsync(jobId);
+}
+```
+
+Reading the results writes the usage records and charges the budget. If you read them a second time, pass `recordUsage: false`, so that the cost is not counted twice.
+
+The budget is checked when you submit a batch, but nothing stays reserved while the provider works on it. Several batches sent one after another can therefore cost more together than the limit allows. If that matters, keep your own count of unfinished batches.

@@ -1,0 +1,42 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "**My Inward Calculation Process**\n\nAh, right, the task is to perform a multiplication and then present only the numerical result, framed as my own internal thought process. So, the calculation is 17 multiplied by 23. My approach here is to break down one of the numbers to make the arithmetic more manageable. I'll decompose 23 into 20 plus 3. So, 17 times 20 is 340. Then, I need to add 17 times 3, which is 51. Combining those two parts, 340 plus 51, gives me 391. The instruction is clear: \"Podaj samą liczbę\" – provide only the number. Therefore, the final output is indeed 391.\n\n",
+            "thought": true
+          },
+          {
+            "text": "391",
+            "thoughtSignature": "AY89a18taran+6k1bG5qcfYykbiZe+Al404RFc6HyQ8Vwc4V/co0pO/OsK8qhsDs4YfC4KGx4VN7KrBXwGcQLi2m2yzQ4sqaEZXlY9K0U8CyAj3n0IB7ldGshs1oVbLNphjWMKBF39tP3lYS2cNIC1F9/6dufbOgcat8EBBl4YjWDMsAsv8m8rk1E7B003itlgYSo2eUMx4vL36TFirpVhpfb3N+Ba23"
+          }
+        ]
+      },
+      "finishReason": "STOP"
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 47,
+    "candidatesTokenCount": 7,
+    "totalTokenCount": 98,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 47
+      }
+    ],
+    "candidatesTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 7
+      }
+    ],
+    "thoughtsTokenCount": 44
+  },
+  "modelVersion": "gemini-4-hydrogen",
+  "createTime": "2026-11-13T16:26:39.089564Z",
+  "responseId": "Pzr3aty7BYH0stMPzquh6QI"
+}

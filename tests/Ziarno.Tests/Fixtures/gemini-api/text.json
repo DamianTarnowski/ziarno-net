@@ -1,0 +1,32 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "Warszawa, Kraków, Wrocław",
+            "thoughtSignature": "ErQHCrEHAWkUfRORm9qI88uEa+pw8XsQo333PH5NNUpe4VQbG8TQt3lBul4Qms82iJoERTWKpnptH+bpefRDLNTQXjEWVR5Tqa4UM54YzmSfDFrS0i0/A7irniGm5fs1Sl8d5VhmQpJpYt+YRMwLwGnbUUkPLcabSXlXoZlJSmGugI77Q/TcXnyiUhbhBqvw/JM//SU6BBhikXU6yfPnm4NVhfjKqmmRmqJPhgiCm7U+gT054sPk9NkGu+CtgUTH5Le9kT0GT4QhuOTuGZkOPK1qk9+s6iEXqKKpuLK7ZuQao4ZAJN+WYiFzrcAlTrrjKJtWPwnORFRkmQe5IzzqcD4jDD2ro1RFPb6TjDAqZnuHwiVR6LymbjGSz3RVLSA/J22IM3buS10X3KEcYUAchHa33/y+uyWeEvf/h06QAWiScsrKp7exlR8DfJHR8ya7x80qeOEDjs+1xY8kPaR3FzFN+6dRA4UvH67Ii1ObgTNz3rJnlbydgGJp6reiRR1me0XELCAzdDbxj7z1QwUy3mY2QrlM3z/dhSGvv0ZbcRkY6z9pIdQcbN04Lo5JVCxiMB15VBeIF7WzeS3Wg6QqW4cbiiRZhhOsaxCHQVFPEA/9T1JNAKGxTVvGjPwuihryozntecUD1y8gKaqWnGP/TgI70jNe6OuE2UVYGzbHmumkmGZsvXytflZyms/5eawO80sdOLhTdSNS6ZK5sL/1QhKszWsi2rs0iC8hdic48jA+jESVUtHR43oz9SUtsXPEzIBc7Hu/j/jrABg3uU0/+Ca0Dikx6TnRE13XHv48pdqb143UW4rQTjaYfGI6qibpv3ftt0GgeNBtjxOrmgLFnxHZClwWQKkrrvPecZ7QIgSY7cQvWhCDZMXv+nI9GB+wnaDBeJwxf3IBBsJ8z/ptkPwOQYC1NHBYmnzJOtwQZheKP/rX7HoLm30ilpZAwnReJ2lZU4AM3lh+2rGm34WTvKfdEE2dykb1ZGA66qVbZKzWMdOvMqCaYdPcYJuq4ji6hYybhhY0hFkRNRjscNKNo0zLWXgFeAbTCcmRanpcEvkAnG6gLQeaHHcP7bVNAWa6pE2xmbSsNP185xmOsheeShwr28TxbFq0Y3E6IBjNNq9lj6kJxpglHrNuBHuzSnH+eobWel9Sy4kTBzcCl2/y6nfcpJ2D3BY6xq7NRsnhGAv3hk9uSu0b3Y4Ltw8hTdHiad5C2duD9axlD3SuoZuZgNV8/8eXswnEXSV1IXBIBHiQSykN7Zcd"
+          }
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 14,
+    "candidatesTokenCount": 5,
+    "totalTokenCount": 287,
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 14
+      }
+    ],
+    "thoughtsTokenCount": 268,
+    "serviceTier": "standard"
+  },
+  "modelVersion": "gemini-3.6-flash",
+  "responseId": "plTuatbjF9Hf7M8P55OwqQ8"
+}

@@ -1,0 +1,8 @@
+data: {"id":"chatcmpl-HNAEoKkDLM8qHAkjTKl25RGhsfICDd0s","created":1796576444,"model":"qa-fault-sse","object":"chat.completion.chunk","system_fingerprint":"b12774-171527522","choices":[{"index":0,"delta":{"role":"assistant"}}]}
+
+data: {"id":"chatcmpl-HNAEoKkDLM8qHAkjTKl25RGhsfICDd0s","created":1796576444,"model":"qa-fault-sse","object":"chat.completion.chunk","system_fingerprint":"b12774-171527522","choices":[{"index":0,"delta":{"content":""}}]}
+
+data: {"error": {"message": "litellm.APIConnectionError: APIConnectionError: OpenAIException - Response payload is not completed: <TransferEncodingError: 400, message='Not enough data to satisfy transfer length header.'>. ConnectionResetError(104, 'Connection reset by peer')", "type": "internal_server_error", "param": null, "code": "500"}}
+
+data: [DONE]
+

@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.nupkg binary
+*.snupkg binary
+*.wav binary
+
+# Raw PCM audio (input of realtime tests): no line ending conversion
+*.pcm binary
+# Recorded SDP answer of a provider (fixture): CRLF line endings as in the protocol
+*.sdp -text
+# Headers of image files returned by models: bytes unchanged
+*.head binary

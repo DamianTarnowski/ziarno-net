@@ -1,0 +1,1004 @@
+#pragma warning disable ZIARNO033
+#pragma warning disable ZIARNO026
+#pragma warning disable ZIARNO013
+#pragma warning disable ZIARNO022
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Ziarno.Activities;
+using Ziarno.Agents;
+using Ziarno.OpenAI;
+using Ziarno.Testing;
+using Ziarno.Tools;
+using Ziarno.Tools.Execution;
+using static Ziarno.Tests.DurableAgentRunSafetyTests;
+
+namespace Ziarno.Tests;
+
+/// <summary>
+/// One step of a durable run seen from outside: calls the client has already run, the cost of a turn without an answer, a cancellation and
+/// the deadline. Model responses are recordings served by a local server; the clients around them only pass them on in another shape.
+/// </summary>
+public sealed class DurableAgentRunModelTurnTests
+{
+    private const string OpenAIAnswer = "responses-commentary-json.json";
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    // ---------- calls run by the client ----------
+
+    /// <summary>A client with its own tool loop returns the call, its result and the answer; the loop of MEAI marks such a call as informational.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Call_already_run_by_the_client_is_saved_and_not_run_again(bool informational, bool cutOffAnswer)
+    {
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            var first = await ask(history);
+            var call = Assert.Single(Calls(first));
+            var result = Result(call.CallId);
+            var last = await ask([.. history, .. first.Messages, result]);
+            call.InformationalOnly = informational;
+            return Joined(last, [.. first.Messages, result, .. last.Messages], cutOffAnswer ? ChatFinishReason.Length : last.FinishReason);
+        });
+
+        var (run, writes) = await RunAsync(client);
+
+        Assert.Equal((AgentRunStatus.Completed, 0), (run.Status, writes));
+        Assert.Equal(["user", "assistant", "tool", "assistant"], run.Messages.Select(m => m.Role));
+        Assert.Equal(Assert.Single(run.Messages[1].ToolCalls!).CallId, Assert.Single(run.Messages[2].ToolResults!).CallId);
+    }
+
+    [Fact]
+    public async Task Loop_of_the_MEAI_client_leaves_a_call_with_its_result_in_the_history()
+    {
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var chat = Client(host).Chat("default");
+        var write = WriteFunction(() => writes++);
+        var declared = new ChatOptions { Tools = [write.AsDeclarationOnly()] };
+        using var client = new FunctionInvokingChatClient(new LoopClient(chat, (history, _) => chat.GetResponseAsync(history, declared, Ct))) { AdditionalTools = [write] };
+
+        var result = await new DurableAgentRunner(client, new InMemoryAgentRunStore()).StartOrResumeAsync(Request(), Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 1), (result.Run.Status, writes));
+        Assert.Equal(["user", "assistant", "tool", "assistant"], result.Run.Messages.Select(m => m.Role));
+        Assert.Equal(Assert.Single(result.Run.Messages[1].ToolCalls!).CallId, Assert.Single(result.Run.Messages[2].ToolResults!).CallId);
+    }
+
+    /// <summary>A model that calls a tool although the application forbade calls: the run ends with the answer and the tool does not run.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Call_despite_ToolMode_None_does_not_run(bool ownClient)
+    {
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var request = Request() with { ChatOptions = new ChatOptions { ToolMode = ChatToolMode.None } };
+        IChatClient client = Client(host).Chat("default");
+        if (ownClient)
+        {
+            // A client without the round layer of Ziarno does not mark the calls.
+            client = new LoopClient(client, async (history, ask) =>
+            {
+                var response = await ask(history);
+                Calls(response).ForEach(call => call.InformationalOnly = false);
+                return response;
+            });
+        }
+
+        var result = await new DurableAgentRunner(client, new InMemoryAgentRunStore(), new Toolbox().Write(WriteFunction(() => writes++), trusted: true))
+            .StartOrResumeAsync(request, Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 0), (result.Run.Status, writes));
+        Assert.Empty(result.Run.PendingToolCalls);
+        Assert.Single(provider.Bodies);
+    }
+
+    [Fact]
+    public async Task Call_does_not_run_when_the_client_removes_ToolMode_None_from_the_options()
+    {
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        using var client = new OptionsEditor(Client(host).Chat("default"), options => options.ToolMode = ChatToolMode.Auto);
+
+        var result = await new DurableAgentRunner(client, new InMemoryAgentRunStore(), new Toolbox().Write(WriteFunction(() => writes++), trusted: true))
+            .StartOrResumeAsync(Request() with { ChatOptions = new ChatOptions { ToolMode = ChatToolMode.None } }, Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 0), (result.Run.Status, writes));
+        Assert.Empty(result.Run.PendingToolCalls);
+    }
+
+    // ---------- a required function ----------
+
+    private static AgentRunRequest Requiring(string function) => Request() with { ChatOptions = new ChatOptions { ToolMode = ChatToolMode.RequireSpecific(function) } };
+
+    private static FaultyReply RequiredCall() => Changed(WriteCall, root => Named(root["content"]![0]!, "toolu_required", ReadTool, new() { ["letter"] = "a" }));
+
+    private static void Named(System.Text.Json.Nodes.JsonNode call, string id, string tool, System.Text.Json.Nodes.JsonObject arguments)
+    {
+        call["id"] = id;
+        call["name"] = tool;
+        call["input"] = arguments;
+    }
+
+    private static AIFunction ReadFunction(Action onCall) => AIFunctionFactory.Create((string letter) => { onCall(); return "opened " + letter; }, ReadTool);
+
+    /// <summary>Some models call another function than the required one. The run tells the model which one it has to call and goes on.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Call_of_another_function_than_the_required_one_does_not_run(bool clientChangesOptions)
+    {
+        int reads = 0, writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        IChatClient client = Client(host).Chat("default");
+        if (clientChangesOptions)
+        {
+            client = new OptionsEditor(client, options => options.ToolMode = ChatToolMode.Auto);
+        }
+
+        var result = await new DurableAgentRunner(client, new InMemoryAgentRunStore(),
+            new Toolbox().Read(ReadFunction(() => reads++), trusted: true).Write(WriteFunction(() => writes++), trusted: true)).StartOrResumeAsync(Requiring(ReadTool), Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 0, 0), (result.Run.Status, reads, writes));
+        Assert.Equal(["user", "assistant", "tool", "assistant"], result.Run.Messages.Select(m => m.Role));
+        var refusal = Assert.Single(result.Run.Messages[2].ToolResults!);
+        Assert.Equal((Assert.Single(result.Run.Messages[1].ToolCalls!).CallId, ToolLoopChatClient.RequiredFunctionNotice(ReadTool), true),
+            (refusal.CallId, refusal.ResultText, refusal.IsError));
+        Assert.Equal(2, provider.Bodies.Count);
+    }
+
+    [Fact]
+    public async Task Required_function_runs_and_another_one_next_to_it_does_not()
+    {
+        int reads = 0, writes = 0;
+        await using var provider = new FaultyProvider(
+            Changed(WriteCall, root =>
+            {
+                var content = root["content"]!.AsArray();
+                content.Add(content[0]!.DeepClone());
+                Named(content[1]!, "toolu_required", ReadTool, new() { ["letter"] = "a" });
+            }), Recorded(FinalText));
+        using var host = Host(provider);
+
+        var result = await new DurableAgentRunner(Client(host), new InMemoryAgentRunStore(),
+            new Toolbox().Read(ReadFunction(() => reads++), trusted: true).Write(WriteFunction(() => writes++), trusted: true)).StartOrResumeAsync(Requiring(ReadTool), Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 1, 0), (result.Run.Status, reads, writes));
+        Assert.Equal(2, result.Run.Messages.Sum(m => m.ToolResults?.Count ?? 0));
+    }
+
+    /// <summary>The request of every step names the same function, but once the run has called it, the model may use the others.</summary>
+    [Fact]
+    public async Task Another_function_runs_after_the_required_one()
+    {
+        int reads = 0, writes = 0;
+        await using var provider = new FaultyProvider(RequiredCall(), Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+
+        var result = await new DurableAgentRunner(Client(host), new InMemoryAgentRunStore(),
+            new Toolbox().Read(ReadFunction(() => reads++), trusted: true).Write(WriteFunction(() => writes++), trusted: true)).StartOrResumeAsync(Requiring(ReadTool), Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 1, 1), (result.Run.Status, reads, writes));
+        Assert.Equal(["tool", null, null], provider.Bodies.Select(ToolChoice));
+    }
+
+    /// <summary>As in a tool loop, the provider is told to call a function only until the run has a call; otherwise it could never answer.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Provider_is_not_made_to_call_a_function_again(bool anyFunction)
+    {
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var tool = WriteFunction(() => writes++);
+        var request = Request() with { ChatOptions = new ChatOptions { ToolMode = anyFunction ? ChatToolMode.RequireAny : ChatToolMode.RequireSpecific(tool.Name) } };
+
+        var result = await new DurableAgentRunner(Client(host), new InMemoryAgentRunStore(), new Toolbox().Write(tool, trusted: true)).StartOrResumeAsync(request, Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 1), (result.Run.Status, writes));
+        Assert.Equal([anyFunction ? "any" : "tool", null], provider.Bodies.Select(ToolChoice));
+    }
+
+    /// <summary>What the request forces; null for "auto", also when it is not named.</summary>
+    private static string? ToolChoice(string body) =>
+        (string?)System.Text.Json.Nodes.JsonNode.Parse(body)!["tool_choice"]?["type"] is { } type and not "auto" ? type : null;
+
+    /// <summary>A client can return a sequence that gives its elements only once.</summary>
+    [Fact]
+    public async Task Arguments_of_a_pending_call_are_read_once()
+    {
+        List<int[]> received = [];
+        var ids = new Queue<int>([7]);
+        IEnumerable<int> Drain()
+        {
+            while (ids.TryDequeue(out var id))
+            {
+                yield return id;
+            }
+        }
+
+        var replace = AIFunctionFactory.Create((string pozycja, string ilosc, int[] uzasadnienie) => { received.Add(uzasadnienie); return "replaced"; }, WriteTool);
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            var response = await ask(history);
+            Calls(response).ForEach(call => call.Arguments!["uzasadnienie"] = Drain());
+            return response;
+        });
+
+        var run = (await new DurableAgentRunner(client, new InMemoryAgentRunStore(), new Toolbox().Write(replace, trusted: true)).StartOrResumeAsync(Request(), Ct)).Run;
+
+        Assert.Equal(AgentRunStatus.Completed, run.Status);
+        Assert.Equal([7], Assert.Single(received));
+        Assert.Contains("[7]", Assert.Single(run.Messages[1].ToolCalls!).ArgumentsJson, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_does_not_wait_for_the_approval_of_a_call_without_a_required_argument(bool complete)
+    {
+        var writes = 0;
+        await using var provider = new FaultyProvider(
+            complete ? Recorded(WriteCall) : Changed(WriteCall, root => root["content"]![0]!["input"]!.AsObject().Remove("ilosc")), Recorded(FinalText));
+        using var host = Host(provider);
+
+        var result = await new DurableAgentRunner(Client(host), new InMemoryAgentRunStore(), new Toolbox().Write(WriteFunction(() => writes++), trusted: true))
+            .StartOrResumeAsync(Request(ToolWriteMode.Suggest), Ct);
+
+        Assert.Equal((complete ? AgentRunStatus.WaitingForApproval : AgentRunStatus.Completed, 0), (result.Run.Status, writes));
+        if (!complete)
+        {
+            Assert.Contains("ilosc", Assert.Single(result.Run.Messages[2].ToolResults!).ResultText, StringComparison.Ordinal);
+        }
+    }
+
+    private sealed class OptionsEditor(IChatClient inner, Action<ChatOptions> edit) : DelegatingChatClient(inner)
+    {
+        public override Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            edit(options!);
+            return base.GetResponseAsync(messages, options, cancellationToken);
+        }
+    }
+
+    /// <summary>The text that decides whether the result counts as untrusted data must be the one that goes into the history.</summary>
+    [Fact]
+    public async Task Result_of_a_call_run_by_the_client_is_turned_into_text_once()
+    {
+        var text = new CountedText();
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            var first = await ask(history);
+            var call = Assert.Single(Calls(first));
+            var last = await ask([.. history, .. first.Messages, Result(call.CallId)]);
+            return Joined(last, [.. first.Messages, new(ChatRole.Tool, [new FunctionResultContent(call.CallId, text)]), .. last.Messages], last.FinishReason);
+        });
+
+        var run = (await new DurableAgentRunner(client, new InMemoryAgentRunStore(), new Toolbox().Write(WriteFunction(() => { }), trusted: false)).StartOrResumeAsync(Request(), Ct)).Run;
+
+        Assert.Equal("read 1", Assert.Single(run.Messages[2].ToolResults!).ResultText);
+        Assert.Equal(1, text.Reads);
+    }
+
+    private sealed class CountedText
+    {
+        public int Reads { get; private set; }
+
+        public override string ToString() => $"read {++Reads}";
+    }
+
+    /// <summary>Everything in one assistant message is split in the history, because a provider reads tool results only from their own message.</summary>
+    [Fact]
+    public async Task Call_and_result_in_one_message_are_saved_as_separate_messages()
+    {
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            var first = await ask(history);
+            var call = Assert.Single(Calls(first));
+            var last = await ask([.. history, .. first.Messages, Result(call.CallId)]);
+            return Joined(last, [new ChatMessage(ChatRole.Assistant, [call, .. Result(call.CallId).Contents, new TextContent(last.Text)])], last.FinishReason);
+        });
+
+        var (run, writes) = await RunAsync(client);
+
+        Assert.Equal((AgentRunStatus.Completed, 0, "106838"), (run.Status, writes, run.FinalText));
+        Assert.Equal(["user", "assistant", "tool", "assistant"], run.Messages.Select(m => m.Role));
+    }
+
+    [Fact]
+    public async Task Unresolved_call_next_to_a_finished_one_runs_once()
+    {
+        await using var provider = new FaultyProvider(TwoCalls("toolu_first", "toolu_second"), Recorded(FinalText));
+        using var host = Host(provider);
+        var first = true;
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            var response = await ask(history);
+            return Interlocked.Exchange(ref first, false)
+                ? Joined(response, [.. response.Messages, Result("toolu_first")], response.FinishReason)
+                : response;
+        });
+
+        var (run, writes) = await RunAsync(client);
+
+        Assert.Equal((AgentRunStatus.Completed, 1), (run.Status, writes));
+        Assert.Equal(["toolu_first", "toolu_second"], run.Messages.SelectMany(m => m.ToolResults ?? []).Select(r => r.CallId));
+        Assert.Equal("toolu_second", Assert.Single(run.Steps, s => s.Kind == AgentRunStepKind.ToolCall).CallId);
+    }
+
+    /// <summary>Some servers number the calls from the beginning, so the next turn of the client's loop repeats the identifier.</summary>
+    [Fact]
+    public async Task Same_identifier_in_a_later_turn_of_the_client_is_another_call()
+    {
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var first = true;
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            var response = await ask(history);
+            if (!Interlocked.Exchange(ref first, false))
+            {
+                return response;
+            }
+
+            var result = Result(Assert.Single(Calls(response)).CallId);
+            var next = await ask([.. history, .. response.Messages, result]);
+            return Joined(next, [.. response.Messages, result, .. next.Messages], next.FinishReason);
+        });
+
+        var (run, writes) = await RunAsync(client);
+
+        Assert.Equal((AgentRunStatus.Completed, 1), (run.Status, writes));
+        Assert.Equal(["user", "assistant", "tool", "assistant", "tool", "assistant"], run.Messages.Select(m => m.Role));
+    }
+
+    /// <summary>Which call has run cannot be told, so nothing runs.</summary>
+    [Theory]
+    [InlineData("toolu_a", "toolu_b", "toolu_c", false)]   // a result of a call that is not there
+    [InlineData("toolu_a", "toolu_b", "", false)]          // a result without an identifier
+    [InlineData("toolu_a", "toolu_a", "toolu_a", false)]   // one result for two calls with the same identifier
+    [InlineData("toolu_a", "toolu_b", "toolu_a", true)]    // the conversation went on with a call left open
+    public async Task Results_that_cannot_be_matched_with_their_calls_are_refused(string call1, string call2, string result, bool goesOn)
+    {
+        await using var provider = new FaultyProvider(TwoCalls(call1, call2));
+        using var host = Host(provider);
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            var response = await ask(history);
+            return Joined(response,
+                [.. response.Messages, Result(result), .. goesOn ? [new ChatMessage(ChatRole.Assistant, "Next")] : Array.Empty<ChatMessage>()], response.FinishReason);
+        });
+
+        var (run, writes) = await RunAsync(client);
+
+        Assert.Equal((AgentRunStatus.Failed, "InvalidTurnState", 0), (run.Status, run.ErrorCode, writes));
+        Assert.True(run.TotalCost > 0m);
+        Assert.Equal(1, provider.Connections);
+    }
+
+    /// <summary>The client read external data with a tool the Toolbox does not trust, so a later automatic write is held.</summary>
+    [Fact]
+    public async Task Result_of_a_tool_run_by_the_client_counts_as_untrusted_data()
+    {
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(ReadCall), Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var first = true;
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            var response = await ask(history);
+            if (!Interlocked.Exchange(ref first, false))
+            {
+                return response;
+            }
+
+            var result = Result(Assert.Single(Calls(response)).CallId);
+            var next = await ask([.. history, .. response.Messages, result]);
+            return Joined(next, [.. response.Messages, result, .. next.Messages], next.FinishReason);
+        });
+        var toolbox = new Toolbox { UntrustedWritePolicy = UntrustedDataWritePolicy.HoldWrites }.Write(WriteFunction(() => writes++), trusted: true);
+
+        var run = (await new DurableAgentRunner(client, new InMemoryAgentRunStore(), toolbox).StartOrResumeAsync(Request(), Ct)).Run;
+
+        Assert.Equal((AgentRunStatus.Completed, 0, true), (run.Status, writes, run.HasUntrustedToolData));
+    }
+
+    /// <summary>The identifier of a trusted read that the client ran comes back in a write that has not run yet and has no result.</summary>
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public async Task Result_counts_as_untrusted_by_its_own_call_and_not_by_a_repeated_identifier(bool trustedRead, int expected)
+    {
+        var writes = 0;
+        static FaultyReply SameId(string name) => Changed(name, static root => root["content"]!.AsArray()[^1]!["id"] = "call_0");
+        await using var provider = new FaultyProvider(SameId(ReadCall), SameId(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var first = true;
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            var response = await ask(history);
+            if (!Interlocked.Exchange(ref first, false))
+            {
+                return response;
+            }
+
+            var next = await ask([.. history, .. response.Messages, Result("call_0")]);
+            return Joined(next, [.. response.Messages, Result("call_0"), .. next.Messages], next.FinishReason);
+        });
+        var toolbox = new Toolbox { UntrustedWritePolicy = UntrustedDataWritePolicy.HoldWrites }
+            .Read(AIFunctionFactory.Create((string litera) => litera, ReadTool), trusted: trustedRead).Write(WriteFunction(() => writes++));
+
+        var run = (await new DurableAgentRunner(client, new InMemoryAgentRunStore(), toolbox).StartOrResumeAsync(Request(), Ct)).Run;
+
+        Assert.Equal((AgentRunStatus.Completed, expected), (run.Status, writes));
+    }
+
+    // ---------- calls refused before the tool ----------
+
+    /// <summary>The worker crashes before it saves the refusal. The tool was never entered, so nothing about the call is uncertain.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Call_refused_before_the_tool_leaves_no_start_marker(bool checkFails)
+    {
+        var writes = 0;
+        var store = new InMemoryAgentRunStore();
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var write = checkFails
+            ? new UnreadableSchemaOnce(WriteFunction(() => writes++))
+            : AIFunctionFactory.Create((string pozycja, string ilosc, string powod = "") => { writes++; return pozycja + ilosc + powod; }, WriteTool);
+        var client = new SlowClient(Client(host).Chat("default"), () => (write as UnreadableSchemaOnce)?.Arm());
+        var toolbox = new Toolbox().Write(write, trusted: true);
+
+        await Assert.ThrowsAsync<IOException>(() => new DurableAgentRunner(
+            client, new DurableAgentRunRecoveryTests.CrashOnceOnToolCheckpointStore(store), toolbox).StartOrResumeAsync(Request(), Ct));
+        Assert.Null(Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct)).ActiveToolCall);
+
+        (write as UnreadableSchemaOnce)?.Arm();
+        var done = await new DurableAgentRunner(client, store, toolbox).StartOrResumeAsync(Request(), Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 0), (done.Run.Status, writes));
+        Assert.True(Assert.Single(done.Run.Messages, m => m.ToolResults is not null).ToolResults![0].IsError);
+    }
+
+    // ---------- the cost of a turn without an answer ----------
+
+    /// <summary>The recorded response with the status changed to <c>failed</c>: a transient error of a generation that was charged for.</summary>
+    [Theory]
+    [InlineData("PLN", "10", AgentRunLimitReason.CurrencyMismatch, "currency_mismatch")]
+    [InlineData(null, "10", AgentRunLimitReason.UnknownStepCost, "unknown_step_cost")]
+    [InlineData("USD", "0.000001", AgentRunLimitReason.MaxTotalCost, "max_total_cost")]
+    public async Task Failed_turn_that_was_charged_for_goes_through_the_cost_limits(string? currency, string max, AgentRunLimitReason reason, string code)
+    {
+        await using var provider = new FaultyProvider(FailedAnswer(), Recorded(OpenAIAnswer));
+        using var host = OpenAIHost(provider, currency);
+        var store = new InMemoryAgentRunStore();
+        var request = Budgeted(max);
+
+        var stopped = await new DurableAgentRunner(Client(host), store).StartOrResumeAsync(request, Ct);
+
+        Assert.Equal((AgentRunStatus.LimitExceeded, reason, code), (stopped.Run.Status, stopped.Run.LimitReason, stopped.Run.ErrorCode));
+        Assert.Equal(currency == "USD", stopped.Run.TotalCost > 0m);
+        Assert.True(stopped.Run.TotalInputTokens > 0);
+        Assert.Equal(currency is not null, stopped.Run.Steps[^1].StepCost > 0m);
+        Assert.False((await new DurableAgentRunner(Client(host), store).StartOrResumeAsync(request, Ct)).ExecutedAnyStep);
+        Assert.Equal(1, provider.Connections);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_turn_within_the_limits_or_free_of_charge_waits_to_be_resumed(bool rejected)
+    {
+        // A rejected request costs nothing, also when the price of the model is not known.
+        await using var provider = new FaultyProvider(rejected ? FaultyReply.ServerError() : FailedAnswer());
+        using var host = OpenAIHost(provider, rejected ? null : "USD");
+        var store = new InMemoryAgentRunStore();
+
+        await Assert.ThrowsAsync<LlmException>(() => new DurableAgentRunner(Client(host), store).StartOrResumeAsync(Budgeted("10"), Ct));
+
+        var run = Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct));
+        Assert.Equal((AgentRunStatus.Running, !rejected), (run.Status, run.TotalCost > 0m));
+    }
+
+    [Fact]
+    public async Task Successful_retry_counts_the_tokens_of_the_charged_attempt_too()
+    {
+        await using var provider = new FaultyProvider(FailedAnswer(), Recorded(OpenAIAnswer));
+        using var host = OpenAIHost(provider, "USD", retries: 1);
+
+        var run = (await new DurableAgentRunner(Client(host), new InMemoryAgentRunStore()).StartOrResumeAsync(Budgeted("10"), Ct)).Run;
+
+        var usage = System.Text.Json.Nodes.JsonNode.Parse(Fixture(OpenAIAnswer))!["usage"]!;
+        var expected = (2 * (long)usage["input_tokens"]!, 2 * (long)usage["output_tokens"]!);
+        Assert.Equal((2, AgentRunStatus.Completed), (provider.Requests.Count, run.Status));
+        Assert.Equal(expected, (run.TotalInputTokens, run.TotalOutputTokens));
+        Assert.Equal(expected, (run.Steps[^1].InputTokens!.Value, run.Steps[^1].OutputTokens!.Value));
+    }
+
+    [Fact]
+    public async Task Error_of_the_client_after_a_paid_call_keeps_the_cost()
+    {
+        await using var provider = new FaultyProvider(Recorded(FinalText));
+        using var host = Host(provider);
+        var store = new InMemoryAgentRunStore();
+        var client = new SlowClient(Client(host).Chat("default"), static () => throw new InvalidOperationException("client"));
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new DurableAgentRunner(client, store).StartOrResumeAsync(Request(), Ct));
+
+        Assert.Equal("client", error.Message);
+        await AssertPaidAndReadyAsync(store);
+    }
+
+    [Fact]
+    public async Task Pause_by_the_AI_switch_after_a_paid_call_keeps_the_cost()
+    {
+        await using var provider = new FaultyProvider(Recorded(FinalText));
+        using var host = Host(provider);
+        var store = new InMemoryAgentRunStore();
+        var client = new SlowClient(Client(host).Chat("default"), static () => throw new LlmException(LlmErrorKind.Unavailable, "paused") { IsAiSwitchPaused = true });
+
+        var result = await new DurableAgentRunner(client, store).StartOrResumeAsync(Request(), Ct);
+
+        Assert.True(result.AiSwitchPaused);
+        Assert.True(result.Run.TotalCost > 0m);
+        await AssertPaidAndReadyAsync(store);
+    }
+
+    // ---------- cancellation by the caller ----------
+
+    [Theory]
+    [InlineData("10", AgentRunStatus.Running)]
+    [InlineData("0.000000001", AgentRunStatus.LimitExceeded)]
+    public async Task Cancellation_by_the_caller_keeps_the_cost_of_the_interrupted_call(string max, AgentRunStatus expected)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(FaultyReply.Silent());
+        using var host = Host(provider);
+        var store = new InMemoryAgentRunStore();
+
+        var running = new DurableAgentRunner(Client(host), new TokenHonouringStore(store)).StartOrResumeAsync(Budgeted(max), stop.Token);
+        await provider.WaitForRequestsAsync(1, Wait, Ct);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(Wait, Ct));
+
+        var run = Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct));
+        Assert.Equal((expected, null), (run.Status, run.LeaseOwner));
+        Assert.True(run.TotalCost > 0m);
+        Assert.True(run.TotalInputTokens > 0);
+    }
+
+    /// <summary>The answer arrives together with the cancellation: it is paid for, so the next worker finds it in the store.</summary>
+    [Fact]
+    public async Task Answer_that_arrives_after_the_cancellation_is_saved()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(Recorded(WriteCall));
+        using var host = Host(provider);
+        var store = new InMemoryAgentRunStore();
+        var client = new SlowClient(Client(host).Chat("default"), stop.Cancel);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new DurableAgentRunner(client, new TokenHonouringStore(store), new Toolbox()).StartOrResumeAsync(Request(), stop.Token));
+
+        var run = Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct));
+        Assert.Equal((AgentRunStatus.Running, null), (run.Status, run.LeaseOwner));
+        Assert.Single(run.PendingToolCalls);
+        Assert.True(run.TotalCost > 0m);
+    }
+
+    /// <summary>Recording the usage takes longer than the store has for saving; the time for saving starts only after it.</summary>
+    [Fact]
+    public async Task Slow_accounting_of_a_cancelled_call_does_not_use_up_the_time_for_saving()
+    {
+        var clock = Clock();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(FaultyReply.Silent());
+        using var host = Host(provider, sink: new SlowSink(() => clock.Advance(TimeSpan.FromSeconds(11))));
+        var store = new InMemoryAgentRunStore(clock);
+
+        var running = new DurableAgentRunner(Client(host), new TokenHonouringStore(store), time: clock).StartOrResumeAsync(Budgeted("10"), stop.Token);
+        await provider.WaitForRequestsAsync(1, Wait, Ct);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(Wait, Ct));
+
+        await AssertPaidAndReadyAsync(store);
+    }
+
+    /// <summary>The caller cancels while the write is finishing: its result is known, so the next worker finds it instead of an open marker.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Result_of_a_tool_that_ends_after_the_cancellation_is_saved(bool approved)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(Recorded(WriteCall));
+        using var host = Host(provider);
+        var store = new InMemoryAgentRunStore();
+        var request = Request(approved ? ToolWriteMode.Suggest : ToolWriteMode.AutoExecute);
+        var runner = new DurableAgentRunner(Client(host), new TokenHonouringStore(store), new Toolbox().Write(WriteFunction(stop.Cancel), trusted: true));
+
+        if (approved)
+        {
+            var paused = (await runner.StartOrResumeAsync(request, Ct)).Run;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.ResolveApprovalAndResumeAsync(
+                "firma", "jan", paused.RunId, new AgentRunApprovalDecision(paused.PendingApproval!.ApprovalId, Approved: true), request, stop.Token));
+        }
+        else
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.StartOrResumeAsync(request, stop.Token));
+        }
+
+        var run = Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct));
+        Assert.Equal((AgentRunStatus.Running, null, null), (run.Status, run.ActiveToolCall, run.LeaseOwner));
+        Assert.StartsWith("done:", Assert.Single(run.Messages, m => m.ToolResults is not null).ToolResults![0].ResultText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Store_that_does_not_answer_holds_a_cancellation_only_for_a_short_time()
+    {
+        var clock = Clock();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(FaultyReply.Silent());
+        using var host = Host(provider);
+        var store = new StuckStore(new InMemoryAgentRunStore(clock));
+
+        var running = new DurableAgentRunner(Client(host), store, time: clock).StartOrResumeAsync(Request(), stop.Token);
+        await provider.WaitForRequestsAsync(1, Wait, Ct);
+        await stop.CancelAsync();
+        await store.Saving.Task.WaitAsync(Wait, Ct);
+        Assert.False(running.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(15));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(Wait, Ct));
+    }
+
+    [Fact]
+    public async Task Cancellation_after_the_lease_was_taken_over_changes_nothing_in_the_run()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(FaultyReply.Silent());
+        using var host = Host(provider);
+        var store = new InMemoryAgentRunStore();
+
+        var running = new DurableAgentRunner(Client(host), store).StartOrResumeAsync(Request(), stop.Token);
+        await provider.WaitForRequestsAsync(1, Wait, Ct);
+        var run = Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct));
+        await store.ReleaseLeaseAsync("firma", run.RunId, run.LeaseFence, Ct);
+        Assert.NotNull(await store.TryAcquireLeaseAsync("firma", run.RunId, "other", TimeSpan.FromMinutes(2), Ct));
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(Wait, Ct));
+
+        run = Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct));
+        Assert.Equal(("other", 0m, 0), (run.LeaseOwner, run.TotalCost, run.Steps.Count));
+    }
+
+    /// <summary>A cancelled turn between two failed ones neither counts as a failure nor starts the count again.</summary>
+    [Fact]
+    public async Task Cancelled_turn_does_not_change_the_count_of_provider_failures()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider([.. Enumerable.Repeat(FaultyReply.ServerError(), 19), FaultyReply.Silent(), FaultyReply.ServerError()]);
+        using var host = Host(provider, breakAfterFailures: 1000);
+        var runner = new DurableAgentRunner(Client(host), new InMemoryAgentRunStore());
+        for (var i = 0; i < 19; i++)
+        {
+            await Assert.ThrowsAsync<LlmException>(() => runner.StartOrResumeAsync(Request(), Ct));
+        }
+
+        var running = runner.StartOrResumeAsync(Request(), stop.Token);
+        await provider.WaitForRequestsAsync(20, Wait, Ct);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(Wait, Ct));
+
+        Assert.Equal(AgentRunStatus.Failed, (await runner.StartOrResumeAsync(Request(), Ct)).Run.Status);
+    }
+
+    // ---------- the deadline ----------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Waiting_for_the_admission_of_a_step_ends_at_the_deadline(bool activity)
+    {
+        var clock = Clock();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task HangAsync(CancellationToken ct)
+        {
+            waiting.SetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        }
+
+        await using var provider = new FaultyProvider(Recorded(FinalText));
+        using var host = Host(provider);
+        var runner = new DurableAgentRunner(Client(host), new InMemoryAgentRunStore(clock), time: clock,
+            activityCoordinator: activity ? new HangingActivities(HangAsync) : null,
+            contextVerifier: activity ? null : Verifier(async (_, ct) => await HangAsync(ct)));
+
+        var running = runner.StartOrResumeAsync(Limited() with { ActivityOwner = activity ? new AiActivityOwner("app", "jan") : null }, Ct);
+        await waiting.Task.WaitAsync(Wait, Ct);
+        clock.Advance(TimeSpan.FromSeconds(20));
+        var result = await running.WaitAsync(Wait, Ct);
+
+        AssertDeadline(result.Run, "max_duration");
+        Assert.Null(result.Run.LeaseOwner);
+        Assert.Equal(0, provider.Connections);
+    }
+
+    /// <summary>The verification ignores the cancellation and comes back after the deadline, and so does the client.</summary>
+    [Fact]
+    public async Task Model_call_does_not_start_after_the_deadline()
+    {
+        var clock = Clock();
+        await using var provider = new FaultyProvider(Recorded(FinalText));
+        using var host = Host(provider);
+        var client = new SlowClient(Client(host).Chat("default"), static () => { });
+        var runner = new DurableAgentRunner(client, new InMemoryAgentRunStore(clock), time: clock,
+            contextVerifier: Verifier((_, _) => { clock.Advance(TimeSpan.FromSeconds(20)); return Task.CompletedTask; }));
+
+        var result = await runner.StartOrResumeAsync(Limited(), Ct);
+
+        AssertDeadline(result.Run, "max_duration");
+        Assert.Equal(0, provider.Connections);
+    }
+
+    [Theory]
+    [InlineData("verification", false)]
+    [InlineData("marker", false)]
+    [InlineData("marker", true)]
+    [InlineData("claim", true)]
+    [InlineData("policy", false)]
+    public async Task Tool_does_not_start_after_the_deadline(string late, bool journal)
+    {
+        var clock = Clock();
+        var writes = 0;
+        var step = 0;
+        var steps = new ClaimRecorder(new InMemoryToolExecutionJournal(clock), () => Pass("claim"));
+        void Pass(string where)
+        {
+            if (where == late)
+            {
+                clock.Advance(TimeSpan.FromSeconds(20));
+            }
+        }
+
+        await using var provider = new FaultyProvider(Recorded(WriteCall));
+        using var host = Host(provider);
+        var runner = new DurableAgentRunner(Client(host), new SlowMarkerStore(new InMemoryAgentRunStore(clock), () => Pass("marker")),
+            new Toolbox().Write(WriteFunction(() => writes++), trusted: true), time: clock,
+            toolJournal: journal ? steps : null,
+            contextVerifier: Verifier((_, _) => { if (++step == 2) { Pass("verification"); } return Task.CompletedTask; }));
+
+        var result = await runner.StartOrResumeAsync(Limited() with
+        {
+            WritePolicyVerifierAsync = (_, _) =>
+            {
+                Pass("policy");
+                return ValueTask.FromResult<ToolWritePolicySnapshot?>(new ToolWritePolicySnapshot(ToolWriteMode.AutoExecute, "v1"));
+            },
+        }, Ct);
+
+        Assert.Equal(0, writes);
+        Assert.Equal((AgentRunStatus.LimitExceeded, AgentRunLimitReason.MaxDuration), (result.Run.Status, result.Run.LimitReason));
+        if (late != "policy")
+        {
+            AssertDeadline(result.Run, "max_duration");
+        }
+
+        if (journal)
+        {
+            Assert.Null(await steps.GetAsync(result.Run.Tenant, Assert.Single(steps.Claimed), Ct));   // nothing to recover
+        }
+    }
+
+    [Fact]
+    public async Task Call_started_by_another_worker_stays_uncertain_when_the_verification_passes_the_deadline()
+    {
+        var clock = Clock();
+        var store = new InMemoryAgentRunStore(clock);
+        var writes = 0;
+        var toolbox = new Toolbox().Write(WriteFunction(() => writes++), trusted: true);
+        await using var provider = new FaultyProvider(Recorded(WriteCall));
+        using var host = Host(provider);
+        await Assert.ThrowsAsync<IOException>(() => new DurableAgentRunner(
+            Client(host), new DurableAgentRunRecoveryTests.CrashOnceOnToolCheckpointStore(store), toolbox, time: clock).StartOrResumeAsync(Limited(), Ct));
+
+        var result = await new DurableAgentRunner(Client(host), store, toolbox, time: clock,
+            contextVerifier: Verifier(async (_, ct) => { clock.Advance(TimeSpan.FromSeconds(20)); await Task.Delay(Timeout.Infinite, ct); }))
+            .StartOrResumeAsync(Limited(), Ct).WaitAsync(Wait, Ct);
+
+        AssertDeadline(result.Run, "ToolExecutionUncertain");
+        Assert.Equal(1, writes);
+    }
+
+    // ---------- helpers ----------
+
+    private static AgentRunRequest Budgeted(string max) => Request() with
+    {
+        Limits = new AgentRunLimits { MaxTotalCost = decimal.Parse(max, System.Globalization.CultureInfo.InvariantCulture), Currency = "USD" },
+    };
+
+    private static async Task AssertPaidAndReadyAsync(InMemoryAgentRunStore store)
+    {
+        var run = Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct));
+        Assert.Equal((AgentRunStatus.Running, null), (run.Status, run.LeaseOwner));
+        Assert.True(run.TotalCost > 0m);
+    }
+
+    private static async Task<(AgentRunRecord Run, int Writes)> RunAsync(IChatClient client)
+    {
+        var writes = 0;
+        var toolbox = new Toolbox().Write(WriteFunction(() => writes++), trusted: true);
+        var result = await new DurableAgentRunner(client, new InMemoryAgentRunStore(), toolbox).StartOrResumeAsync(Request(), Ct);
+        return (result.Run, writes);
+    }
+
+    private static List<FunctionCallContent> Calls(ChatResponse response) => [.. response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>()];
+
+    private static ChatMessage Result(string callId) => new(ChatRole.Tool, [new FunctionResultContent(callId, "done by the client")]);
+
+    private static ChatResponse Joined(ChatResponse last, IList<ChatMessage> messages, ChatFinishReason? finish) =>
+        new(messages) { FinishReason = finish, Usage = last.Usage, ModelId = last.ModelId, AdditionalProperties = last.AdditionalProperties };
+
+    /// <summary>The recorded response with its write call repeated under other identifiers.</summary>
+    private static FaultyReply TwoCalls(string first, string second) => Changed(WriteCall, root =>
+    {
+        var content = root["content"]!.AsArray();
+        content.Add(content[0]!.DeepClone());
+        content[0]!["id"] = first;
+        content[1]!["id"] = second;
+    });
+
+    private static FaultyReply FailedAnswer() => Changed(OpenAIAnswer, static root => root["status"] = "failed");
+
+    private static ServiceProvider OpenAIHost(FaultyProvider provider, string? currency, int retries = 0)
+    {
+        var services = new ServiceCollection();
+        services.AddZiarno(o =>
+        {
+            o.Retry.MaxRetries = retries;
+            o.Retry.BaseDelayMs = o.Retry.MaxDelayMs = 1;
+            o.Providers["p"] = new() { Type = "OpenAI", Endpoint = provider.Url, ApiKey = "test-key" };
+            o.Models["m"] = new()
+            {
+                Provider = "p",
+                Model = "gpt-6-luna",
+                Pricing = currency is null ? null : new() { Currency = currency, InputPerMillion = 1.00m, OutputPerMillion = 5.00m },
+            };
+            o.Tasks["default"] = new() { Model = "m" };
+        }).AddOpenAI();
+        return services.BuildServiceProvider();
+    }
+
+    private static ZiarnoContextVerifier Verifier(Func<ZiarnoContext, CancellationToken, Task> wait) => new(async (context, ct) =>
+    {
+        await wait(context, ct);
+        return ZiarnoContextVerification.Verified(context);
+    });
+
+    /// <summary>A client that asks the model several times, or returns the answer in another shape.</summary>
+    private sealed class LoopClient(
+        IChatClient inner, Func<IReadOnlyList<ChatMessage>, Func<IEnumerable<ChatMessage>, Task<ChatResponse>>, Task<ChatResponse>> loop) : DelegatingChatClient(inner)
+    {
+        public override Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            loop([.. messages], m => InnerClient.GetResponseAsync(m, options, cancellationToken));
+    }
+
+    private sealed class SlowSink(Action wait) : ILlmUsageSink
+    {
+        public ValueTask RecordAsync(LlmUsageRecord record, CancellationToken cancellationToken)
+        {
+            wait();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class ClaimRecorder(IToolExecutionJournal inner, Action claimed) : IToolExecutionJournal
+    {
+        public List<string> Claimed { get; } = [];
+
+        public Task<ToolExecutionClaim> ClaimAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default)
+        {
+            Claimed.Add(request.ExecutionId);
+            var claim = inner.ClaimAsync(request, lease, ct);
+            claimed();
+            return claim;
+        }
+
+        public Task<ToolExecutionClaim> ClaimUndoAsync(string tenant, string executionId, string? actor, TimeSpan lease, CancellationToken ct = default) =>
+            inner.ClaimUndoAsync(tenant, executionId, actor, lease, ct);
+
+        public Task CompleteAsync(string tenant, string executionId, Guid fence, ToolStoredResult result, CancellationToken ct = default) =>
+            inner.CompleteAsync(tenant, executionId, fence, result, ct);
+
+        public Task MarkUncertainAsync(string tenant, string executionId, Guid fence, ToolExecutionFailure failure, CancellationToken ct = default) =>
+            inner.MarkUncertainAsync(tenant, executionId, fence, failure, ct);
+
+        public Task<bool> ReleaseAsync(string tenant, string executionId, Guid fence, CancellationToken ct = default) =>
+            inner.ReleaseAsync(tenant, executionId, fence, ct);
+
+        public Task<ToolExecutionSnapshot?> GetAsync(string tenant, string executionId, CancellationToken ct = default) => inner.GetAsync(tenant, executionId, ct);
+
+        public Task<IReadOnlyList<ToolExecutionEvent>> GetEventsAsync(string tenant, string executionId, CancellationToken ct = default) =>
+            inner.GetEventsAsync(tenant, executionId, ct);
+
+        public Task<int> PurgeResultsAsync(string tenant, DateTimeOffset olderThan, CancellationToken ct = default) => inner.PurgeResultsAsync(tenant, olderThan, ct);
+    }
+
+    /// <summary>A function whose schema cannot be read once after <see cref="Arm"/>, so the check of its arguments fails.</summary>
+    private sealed class UnreadableSchemaOnce(AIFunction inner) : DelegatingAIFunction(inner)
+    {
+        private int _armed;
+
+        public void Arm() => Volatile.Write(ref _armed, 1);
+
+        public override System.Text.Json.JsonElement JsonSchema =>
+            Interlocked.Exchange(ref _armed, 0) == 1 ? throw new InvalidOperationException("schema") : base.JsonSchema;
+    }
+
+    /// <summary>A store that refuses to save with a cancelled token, like a database driver.</summary>
+    private sealed class TokenHonouringStore(IAgentRunStore inner) : DelegatingAgentRunStore(inner)
+    {
+        public override Task<AgentRunRecord?> AppendCheckpointAsync(string tenant, string runId, AgentRunCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return base.AppendCheckpointAsync(tenant, runId, checkpoint, cancellationToken);
+        }
+    }
+
+    /// <summary>A store that never finishes saving and ignores the cancellation.</summary>
+    private sealed class StuckStore(IAgentRunStore inner) : DelegatingAgentRunStore(inner)
+    {
+        public TaskCompletionSource Saving { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override Task<AgentRunRecord?> AppendCheckpointAsync(string tenant, string runId, AgentRunCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        {
+            Saving.TrySetResult();
+            return new TaskCompletionSource<AgentRunRecord?>().Task;
+        }
+    }
+
+    private sealed class SlowMarkerStore(IAgentRunStore inner, Action wait) : DelegatingAgentRunStore(inner)
+    {
+        public override async Task<AgentRunRecord?> MarkToolCallStartedAsync(string tenant, string runId, int expectedVersion, Guid leaseFence,
+            AgentRunActiveToolCall activeToolCall, DateTimeOffset? extendLeaseUntilUtc = null, CancellationToken cancellationToken = default)
+        {
+            var marked = await base.MarkToolCallStartedAsync(tenant, runId, expectedVersion, leaseFence, activeToolCall, extendLeaseUntilUtc, cancellationToken);
+            wait();
+            return marked;
+        }
+    }
+
+    private sealed class HangingActivities(Func<CancellationToken, Task> wait) : IAiActivityCoordinator
+    {
+        public async ValueTask<AiActivityAdmission> TryBeginAsync(AiActivityOwner owner, CancellationToken cancellationToken = default)
+        {
+            await wait(cancellationToken);
+            throw new InvalidOperationException("The wait ends only with a cancellation.");
+        }
+
+        public ValueTask BlockAsync(AiActivityOwner owner, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public ValueTask<AiActivityDrainResult> DrainAsync(AiActivityOwner owner, TimeSpan timeout, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public ValueTask<AiActivityDecision> ForgetBlockedOwnerAsync(AiActivityOwner owner, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+}

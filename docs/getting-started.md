@@ -1,0 +1,143 @@
+# Getting started
+
+This guide builds a small web service with one endpoint. You need .NET 10 or .NET 11 and an OpenAI API key. Any other [provider](providers.md) works the same way.
+
+## Create the project
+
+```sh
+dotnet new web -o AskService
+cd AskService
+dotnet add package Ziarno
+dotnet add package Ziarno.OpenAI
+dotnet user-secrets init
+dotnet user-secrets set "Ziarno:Providers:openai:ApiKey" "<key>"
+```
+
+## Describe the task
+
+Put this in `appsettings.json`:
+
+```json
+{
+  "Ziarno": {
+    "UseKnownPricing": true,
+    "Providers": {
+      "openai": { "Type": "OpenAI" }
+    },
+    "Models": {
+      "small": { "Provider": "openai", "Model": "gpt-6-luna", "Reasoning": "low" }
+    },
+    "Tasks": {
+      "assistant": {
+        "Model": "small",
+        "Instructions": "Answer briefly.",
+        "MaxOutputTokens": 500
+      }
+    }
+  }
+}
+```
+
+There are three levels. A provider is an account and an address. A model is a name you choose (`small`) for a model at that provider. A task is something your application does. Code only knows the task.
+
+## Use it
+
+`Program.cs`:
+
+```csharp
+using Microsoft.Extensions.AI;
+using Ziarno;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddZiarno(builder.Configuration).AddOpenAI();
+var app = builder.Build();
+
+app.MapPost("/ask", async (Question question, IZiarno ai, CancellationToken cancellationToken) =>
+{
+    var response = await ai.Chat("assistant").GetResponseAsync(question.Text, cancellationToken: cancellationToken);
+    return Results.Ok(new { answer = response.Text, model = response.GetModelAlias(), cost = response.GetCost() });
+});
+
+app.Run();
+
+internal sealed record Question(string Text);
+```
+
+Run it and ask something:
+
+```sh
+dotnet run --urls http://localhost:5080
+curl http://localhost:5080/ask -H "Content-Type: application/json" -d '{"text":"What is sourdough?"}'
+```
+
+`ai.Chat("assistant")` returns a normal `IChatClient`, so streaming, tools, images and typed answers work as described in the [Microsoft.Extensions.AI documentation](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai). You can also inject the client directly with `[FromKeyedServices("assistant")] IChatClient chat`.
+
+## Get a typed answer
+
+```csharp
+var response = await ai.Chat("assistant").GetResponseAsync<Invoice>(invoiceText);
+Invoice invoice = response.Result;
+
+public sealed record Invoice(string Number, DateOnly IssuedOn, decimal TotalDue, string Currency);
+```
+
+The JSON schema comes from the record. For documents where a mistake is expensive, use `ExtractAsync`: your code checks the result, and a second model reads the document again when the check fails. The example assumes two more tasks in the configuration, each with a different model.
+
+```csharp
+using System.Text.Json;
+using Ziarno.Extraction;
+
+var result = await ai.ExtractAsync<Invoice>(
+    [new ChatMessage(ChatRole.User, invoiceText)],
+    invoice => invoice.TotalDue > 0 ? [] : [new ExtractionIssue("TotalDue", "The total must be positive.")],
+    JsonSerializerOptions.Web,
+    new ExtractionOptions { Tasks = ["read-invoice", "read-invoice-second-opinion"] });
+
+if (result.HasErrors)
+{
+    // show the document to a person, together with result.Issues
+}
+```
+
+The second model does not see the first result or the list of errors. Asking a model to fix a checksum teaches it to invent a number that passes.
+
+With Native AOT, pass options with your own `JsonSerializerContext` instead of `JsonSerializerOptions.Web`, also to `GetResponseAsync<T>`.
+
+## Handle errors
+
+Every provider error arrives as an `LlmException` with a `Kind`, after retries and fallback models have been tried:
+
+```csharp
+try
+{
+    var response = await ai.Chat("assistant").GetResponseAsync(question);
+}
+catch (LlmException ex) when (ex.Kind == LlmErrorKind.BudgetExceeded)
+{
+    // tell the user that the limit has been reached; ex.Budget has the details
+}
+catch (LlmException ex) when (ex.Kind is LlmErrorKind.RateLimited or LlmErrorKind.Unavailable or LlmErrorKind.ServerError or LlmErrorKind.Timeout
+    or LlmErrorKind.QuotaExhausted or LlmErrorKind.Unauthorized)
+{
+    // no model could answer: try again later, and look at the log when it repeats
+}
+```
+
+## Check a deployment
+
+`CheckAsync` sends a very short question to every task and tells you what does not work: a wrong key, a missing deployment, a task answered only by its fallback. Run it after a deployment or from an admin page. It costs as much as one short question to each task, instructions included, usually a fraction of a cent.
+
+```csharp
+foreach (var check in await ai.CheckAsync())
+{
+    Console.WriteLine($"{check.Kind} {check.Name}: {(check.Ok ? $"answered by {check.AnsweredBy}" : check.Error)}");
+}
+```
+
+`builder.Services.AddZiarnoHealthChecks()` adds a health check that reports the current state of the models without calling them.
+
+## Next
+
+- [Configuration](configuration.md): fallback models, limits, data residency
+- [Tools](tools.md): let the model call your code
+- [Costs and budgets](budgets.md)

@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Tool source generator: [ZiarnoTool] on a method becomes an AIFunction without reflection (the schema is a constant string, arguments are
+    read with System.Text.Json), also in Native AOT. The package contains only the analyzer; add it next to Ziarno, which holds the
+    attributes and the tool base class (Ziarno.Tools).
+    A Roslyn analyzer must target netstandard2.0, so the library settings from Directory.Build.props (AOT, symbols) are switched off here.
+  -->
+  <PropertyGroup>
+    <!-- Directory.Build.props sets TargetFrameworks (plural), which wins over TargetFramework. Clear it, otherwise the analyzer would be
+         built for net10.0 and net11.0, and neither the SDK compiler nor Visual Studio would load it. -->
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <Description>Source generator for Ziarno tools: [ZiarnoTool] on a method becomes an AIFunction without reflection, with the JSON schema built at compile time. Works with Native AOT.</Description>
+    <PackageTags>$(PackageTags);source-generator;analyzer;aot</PackageTags>
+    <IsAotCompatible>false</IsAotCompatible>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <!-- RS2008: analyzer release tracking is not used while the generator is experimental. NU5128: the package has no lib/ folder. -->
+    <NoWarn>$(NoWarn);RS2008;NU5128</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ziarno.Tests" />
+  </ItemGroup>
+
+</Project>

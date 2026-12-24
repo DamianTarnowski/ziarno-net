@@ -1,0 +1,26 @@
+{
+ "created": 1793980571,
+ "background": "opaque",
+ "data": [
+  {
+   "b64_json": "/9j/4AAQSkZJRgABAQAAAQABAAD/60wuSlACEQAAAAEAAEwkanVtYgAAAB5qdW1kYzJwYQARABCAAACqADibcQNjMnBhAAAAS/5qdW1iAAAAR2p1bWRjMm1hABEAEIAAAKoAOJtxA3VybjpjMnBhOjU5MjZhYTZmLTkxMGYtNDZkNy1iY2Y1LTA4MmU3MTE2MDhjMAAAAAP7anVtYgAAAClqdW1kYzJhcwARABCAAACqADibcQNjMnBhLmFzc2VydGlvbnMAAAAB8Gp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNoxTt1dIwYndnW5ENiw366qwAAAadjYm9yomdhY3Rpb25zgqVmYWN0aW9ubGMycGEuY3JlYXRlZGR3aGVueBkyMDI2LTExLTA2VDE1OjU2OjA4KzAwOjAwbXNvZnR3YXJlQWdlbnS/ZG5hbWV1QXp1cmUgT3BlbkFJIEltYWdlR2Vu/3FkaWdpdGFsU291cmNlVHlwZXhGaHR0cDovL2N2LmlwdGMub3JnL25ld3Njb2Rlcy9kaWdpdGFsc291cmNldHlwZS90cmFpbmVkQWxnb3JpdGhtaWNNZWRpYWtkZXNjcmlwdGlvbnFHZW5lcmF0ZWQgd2l0aCBBSaRmYWN0aW9ucGMycGEud2F0ZXJtYXJrZWRkd2hlbnghMjAyNi0xMS0wNlQxNTo1NjowOC4yMjM5OTc2KzAwOjAwbXNvZnR3YXJlQWdlbnS/ZG5hbWVpTWljcm9zb2Z0Z3ZlcnNpb25jMS4w/2tkZXNjcmlwdGlvbngvQ29udGVudCB3YXRlcm1hcmtlZCBieSBNaWNyb3NvZnQgUmVzcG9uc2libGUgQUlyYWxsQWN0aW9uc0luY2x1ZGVk9QAAARdqdW1iAAAAQ2p1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuc29mdC1iaW5kaW5nAAAAABhjMnNoMAWiizAOPbN5+NyesF6GnwAAAMxjYm9yo2NhbGd4GWNvbS5taWNyb3NvZnQuaW52aXNtYXJrLjFjcGFkgGZibG9ja3OBomVzY29wZaFmcmVnaW9uoWZyZWdpb26BomR0eXBlZ3NwYXRpYWxlc2hhcGWlZHR5cGVpcmVjdGFuZ2xlZHVuaXRqcGVyY2VudGFnZWV3"
+  }
+ ],
+ "output_format": "jpeg",
+ "quality": "low",
+ "safety_identifier": null,
+ "size": "1024x1024",
+ "usage": {
+  "input_tokens": 24,
+  "input_tokens_details": {
+   "image_tokens": 0,
+   "text_tokens": 24
+  },
+  "output_tokens": 414,
+  "output_tokens_details": {
+   "image_tokens": 272,
+   "text_tokens": 142
+  },
+  "total_tokens": 438
+ }
+}

@@ -1,0 +1,37 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "{\"prompt\":\"Rozwi\\u0105\\u017C r\\u00F3wnanie liniowe: 3x \\u002B 4 = 25. Oblicz warto\\u015B\\u0107 x.\",\"coefficientA\":3,\"constantB\":4,\"rightSide\":25,\"answerKey\":7,\"hint\":\"Najpierw odejmij 4 od obu stron r\\u00F3wnania, a nast\\u0119pnie podziel otrzymany wynik przez 3.\",\"distractors\":[{\"wrongValue\":10,\"misconceptionId\":\"dodanie_zamiast_odjecia_stalej\"},{\"wrongValue\":21,\"misconceptionId\":\"brak_dzielenia_przez_wspolczynnik\"}]}",
+            "thoughtSignature": "AY89a1/AuqSrV35s1L5FwfqZhmVUJCTp7GeN2gA/gsdyuhw/Xj7UhkLPHu7RymwoCeyqU5dB73q73NNViP+E3wnZby04NOjoCwDA+AGq+wExwA61il1E"
+          }
+        ]
+      },
+      "finishReason": "STOP"
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 634,
+    "candidatesTokenCount": 180,
+    "totalTokenCount": 814,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 634
+      }
+    ],
+    "candidatesTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 180
+      }
+    ]
+  },
+  "modelVersion": "gemini-3.8-flash",
+  "createTime": "2026-11-12T23:46:03.187584Z",
+  "responseId": "u0_2asC5C8SRusEP89n5MA"
+}

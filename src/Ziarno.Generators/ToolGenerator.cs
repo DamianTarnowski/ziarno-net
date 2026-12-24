@@ -1,0 +1,228 @@
+using System.Collections.Immutable;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
+
+namespace Ziarno.Generators;
+
+/// <summary>
+/// Ziarno tool generator: for every <c>[ZiarnoTool]</c> method it emits a class derived from <c>GeneratedAIFunction</c> with a constant
+/// schema and reflection-free argument reading, and in the class with the methods, <c>{Method}Tool()</c> and <c>ZiarnoTools()</c>.
+/// </summary>
+[Generator(LanguageNames.CSharp)]
+public sealed class ToolGenerator : IIncrementalGenerator
+{
+    private const string AttributeName = "Ziarno.Tools.ZiarnoToolAttribute";
+
+    public void Initialize(IncrementalGeneratorInitializationContext context)
+    {
+        var methods = context.SyntaxProvider.ForAttributeWithMetadataName(
+                AttributeName,
+                static (node, _) => node is Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax,
+                static (syntax, cancellationToken) => ToolAnalyzer.Analyze(syntax, cancellationToken))
+            .Where(static m => m is not null)
+            .Select(static (m, _) => m!);
+
+        // Code is generated from the model without file locations, so an edit above the method does not regenerate it. Diagnostics are produced
+        // separately, with the syntax tree from the compilation, so #pragma warning disable ZTG009 at the method works.
+        // One output per class: a change in one class leaves the generated files of the others as they are.
+        var types = methods
+            .Select(static (m, _) => m with
+            {
+                Location = null,
+                Diagnostics = m.Diagnostics.Select(d => d with { Location = null }).ToImmutableArray(),
+            })
+            .Collect()
+            .SelectMany(static (all, _) => all
+                .GroupBy(m => m.TypeKey)
+                .OrderBy(g => g.Key, StringComparer.Ordinal)
+                .Select(g => new ToolType(g.Key, g.ToImmutableArray())));
+        context.RegisterSourceOutput(types, static (output, type) => Emit(output, type));
+        context.RegisterSourceOutput(methods.Collect().Combine(context.CompilationProvider), static (output, pair) => Report(output, pair.Left, pair.Right));
+    }
+
+    private static void Report(SourceProductionContext output, ImmutableArray<ToolMethod> all, Compilation compilation)
+    {
+        Location Locate(LocationInfo? info)
+        {
+            if (info is null)
+            {
+                return Location.None;
+            }
+
+            if (string.IsNullOrEmpty(info.Path))
+            {
+                return info.ToLocation();
+            }
+
+            var tree = compilation.SyntaxTrees.FirstOrDefault(t => t.FilePath == info.Path);
+            return tree is not null && info.Span.End <= tree.Length ? Location.Create(tree, info.Span) : info.ToLocation();
+        }
+
+        foreach (var group in all.GroupBy(m => m.TypeKey))
+        {
+            var duplicates = new HashSet<string>(group.GroupBy(m => m.ToolName).Where(g => g.Count() > 1).Select(g => g.Key), StringComparer.Ordinal);
+            foreach (var method in group)
+            {
+                foreach (var diagnostic in method.Diagnostics)
+                {
+                    output.ReportDiagnostic(Diagnostic.Create(ToolDiagnostics.ById(diagnostic.Id), Locate(diagnostic.Location), [.. diagnostic.Arguments]));
+                }
+
+                if (duplicates.Contains(method.ToolName))
+                {
+                    output.ReportDiagnostic(Diagnostic.Create(ToolDiagnostics.DuplicateName, Locate(method.Location), method.ToolName, method.TypeDisplay));
+                }
+            }
+        }
+    }
+
+    private static void Emit(SourceProductionContext output, ToolType type)
+    {
+        var duplicates = new HashSet<string>(type.Methods.GroupBy(m => m.ToolName).Where(g => g.Count() > 1).Select(g => g.Key), StringComparer.Ordinal);
+        var emitted = type.Methods.Where(m => !m.HasErrors && !duplicates.Contains(m.ToolName)).ToList();
+        if (emitted.Count > 0 && emitted[0].TypeIsPartial)
+        {
+            output.AddSource(HintName(type.Key), SourceText.From(Source(emitted), Encoding.UTF8));
+        }
+    }
+
+    /// <summary>File name of a class. Roslyn compares these names without case, so a hash of the exact name separates <c>Desk</c> from <c>DesK</c>.</summary>
+    private static string HintName(string typeKey)
+    {
+        var hash = 2166136261u;
+        foreach (var c in typeKey)
+        {
+            hash = unchecked((hash ^ c) * 16777619u);
+        }
+
+        return typeKey.Replace("global::", "").Replace("@", "").Replace('<', '_').Replace('>', '_')
+            + "." + hash.ToString("x8", System.Globalization.CultureInfo.InvariantCulture) + ".ZiarnoTools.g.cs";
+    }
+
+    internal static string Source(List<ToolMethod> methods)
+    {
+        var first = methods[0];
+        var code = new CodeWriter();
+        code.Line("// <auto-generated/>");
+        code.Line("// Ziarno.Generators: [ZiarnoTool] tools without reflection; the schema is built at compile time, arguments are read with System.Text.Json.");
+        code.Line("#nullable enable");
+        // CS0108/CS0114: the members of a derived class hide those of a base class that has tools too. CS0612/CS0618: a tool may be [Obsolete].
+        code.Line("#pragma warning disable CS1591, CS0108, CS0114, CS0612, CS0618");
+        if (first.Namespace is not null)
+        {
+            code.Line("namespace " + first.Namespace);
+            code.Open();
+        }
+
+        foreach (var header in first.TypeHeaders)
+        {
+            code.Line(header);
+            code.Open();
+        }
+
+        foreach (var method in methods)
+        {
+            code.Line($"/// <summary>Tool \"{Xml(method.ToolName)}\" from method {Xml(method.MethodName)} (generated by Ziarno.Generators, without reflection).</summary>");
+            code.Line($"{method.FactoryModifiers} {ToolAnalyzer.BaseType} {method.FactoryName}() => new {method.ClassName}({(method.IsStatic ? "" : "this")});");
+            code.Line("");
+            EmitClass(code, method);
+            code.Line("");
+        }
+
+        var allStatic = methods.All(m => m.IsStatic);
+        code.Line("/// <summary>All [ZiarnoTool] tools declared in this class (without those of a base class), for <c>Toolbox.Add(...)</c>.</summary>");
+        code.Line($"public {(allStatic ? "static " : "")}global::System.Collections.Generic.IReadOnlyList<{ToolAnalyzer.BaseType}> ZiarnoTools() => new {ToolAnalyzer.BaseType}[] {{ {string.Join(", ", methods.Select(m => m.FactoryName + "()"))} }};");
+
+        foreach (var _ in first.TypeHeaders)
+        {
+            code.Close();
+        }
+
+        if (first.Namespace is not null)
+        {
+            code.Close();
+        }
+
+        return code.ToString();
+    }
+
+    private static void EmitClass(CodeWriter code, ToolMethod method)
+    {
+        var className = method.ClassName;
+        code.Line("[global::System.CodeDom.Compiler.GeneratedCode(\"Ziarno.Generators\", \"1.0\")]");
+        code.Line($"private sealed class {className} : {ToolAnalyzer.BaseType}");
+        code.Open();
+        code.Line($"private static readonly global::System.Text.Json.JsonElement s_schema = ParseSchema({ToolAnalyzer.Literal(method.Schema)});");
+        if (method.Shapes.Length > 0)
+        {
+            code.Line($"private static readonly global::System.Text.Json.JsonElement s_shapes = ParseSchema({ToolAnalyzer.Literal(method.Shapes)});");
+        }
+
+        foreach (var field in method.InfoFields)
+        {
+            var info = $"global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<{field.Type}>";
+            code.Line($"private static {info}? s_{field.Name};");
+            code.Line($"private static {info} {field.Name} => s_{field.Name} ??= TypeInfo<{field.Type}>({field.Context}.Default);");
+        }
+
+        var arguments = $"{ToolAnalyzer.Literal(method.ToolName)}, {ToolAnalyzer.Literal(method.Description)}, s_schema, writes: {(method.Writes ? "true" : "false")}, trusted: {(method.Trusted ? "true" : "false")}";
+        if (method.IsStatic)
+        {
+            code.Line($"public {className}() : base({arguments})");
+            code.Open();
+            code.Close();
+        }
+        else
+        {
+            code.Line($"private readonly {method.TypeDisplay} _target;");
+            code.Line("");
+            code.Line($"public {className}({method.TypeDisplay} target) : base({arguments}) => _target = target;");
+        }
+
+        code.Line("");
+        if (method.PreflightBody.Length > 0)
+        {
+            code.Line("protected override bool? PreflightArgumentsCore(global::Microsoft.Extensions.AI.AIFunctionArguments arguments)");
+            code.Open();
+            code.Line("var v0 = new ArgumentPreflight();");
+            foreach (var line in method.PreflightBody.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)) code.Line(line);
+            code.Line(method.PreflightReadsArguments ? "return true;" : "return null;");
+            code.Close();
+            code.Line("");
+        }
+        code.Line($"protected override {(method.IsAsync ? "async " : "")}global::System.Threading.Tasks.ValueTask<object?> InvokeCoreAsync(global::Microsoft.Extensions.AI.AIFunctionArguments arguments, global::System.Threading.CancellationToken cancellationToken)");
+        code.Open();
+        foreach (var line in method.Body.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            code.Line(line);
+        }
+
+        code.Close();
+        code.Close();
+    }
+
+    private static string Xml(string text) => text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\r", "&#xD;").Replace("\n", "&#xA;");
+
+    private sealed class CodeWriter
+    {
+        private readonly StringBuilder _builder = new();
+        private int _indent;
+
+        public void Line(string text) => _builder.Append(text.Length == 0 ? "" : new string(' ', _indent * 4)).Append(text).Append('\n');
+
+        public void Open()
+        {
+            Line("{");
+            _indent++;
+        }
+
+        public void Close()
+        {
+            _indent--;
+            Line("}");
+        }
+
+        public override string ToString() => _builder.ToString();
+    }
+}

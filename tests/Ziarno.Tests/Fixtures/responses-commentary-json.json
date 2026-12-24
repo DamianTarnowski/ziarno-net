@@ -1,0 +1,148 @@
+{
+  "access_programs": null,
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1797955895,
+  "created_at": 1797955894,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_0bbde36086f73e5d016b2aa1360bd487d2b7cf216516173f87",
+  "image": {
+    "context_compression": "disabled"
+  },
+  "incomplete_details": null,
+  "input_transformations": [],
+  "instructions": null,
+  "max_output_tokens": null,
+  "max_tool_calls": null,
+  "model": "gpt-6-luna",
+  "moderation": null,
+  "object": "response",
+  "output": [
+    {
+      "content": [],
+      "encrypted_content": "gAAAAABrKqE2ptqEJBHiWE3bLf9u4yvK6R9wQQ9XfcsptliF-G1n44EWTTRE-lpv24mnZaAzZRKkosNO1ovjZS7b28Re_ML1orDH7Md-jrfnp5FyPMZd9SfWHoIQJKS7EgOCT1VIk_8zAMdKryxzvXARYI0aW5iTBAU61nL6r29WXPy9tN30jOaknvCLJorFcQ_yRpHDvUdPWlziaP-n68VE6R3A0IaV0foyye3TSv4HIsekdhyl_aVIlt9EBEaP10hXOl51VDFEiK-o2wJadKNl_qXKNvGo91W-8CRyvqP7P4dEe38jNKnQmCvbDapv8XUNvcuSsnL5Qlx-9X83b1dBZ9fRFcmElNkTe1ha_iOq4sIO822xatSWhTHXR_BE0rjS8-cTWJ2sT-sOwtJ0E1lEhtPFFuPe-ZSWycvDkETs0_bZ9rxetteu1fLOQ14qreUzI6F0kuNwh2_CP7uOTAo6iDU5AEQdbayYdOJqHxLrvkf-Lq3O4tT718QxLdDO-9qwrSjG4yIsQHg_2cOAq_03yLHZlskBExySW-bV7v67kJ29JTplf2mb0Mw_9EZFB11Cw9q7RKEe8EyXzzbgxtdgI2yD6zFGPRylVDx6gd47H98C5ZLD1MW1FS6m0EprF37muiLsZ4J0-C11gCEFZXUCBibSWbGqc_ah-77M1RyvX_4Xl48GwC3rqCqbaRDZpWH2CShMsbv7ytk-6PYlHD01_2euiN03MUEOUdmLpyQsyUMOsg5vPaI7n2BU6WSEAAQyskEYJD6LnBZwsxoR5e1dscuU6taGp8eue3bzXGdCMbnYyEFY2gYkBWc2zgQLHbNAAKRLEAQwecuFbEltR3KUJ96Df5E9TfC0VsOfsTgIu2rSc56npJ-G0YTXqD1OMdOIbfRqEF5Gm1l2Q3WsaTUs5bKDwQC19z5fWifgTUZiDtOkpTY2oT47nX7qUd6mvVm1FYVDYk-ECp2UOQF1a_NT4z2VMc8pl52_hOho55pRB0g8ROde7RtEAQ06hdpDl8TJ0QirWroctjUKyd6Tn79wHKUdL5CgxFp7ozt0-SF0BqcBZO9Y8OgMcl-N2LEj4wC64CQaFwMImqjr4LHIZTS1IM4DQZnSfb8k8rnD57Nn_YVst7GZY05o5HtZjl2ktQgQa4mvemTHkID_pqwC4lLr55DrSK4EPVh516QUAVLeOsaBoJqrwW9pSjmI1pRUXOxycob68TlsqQCDBS3S0Wq3IWQAF1aGKdeoXlnqOofC49zn34uXkORJ6kzqZzDzmFdxX0oSuNy9TYOkOQlYhtbqL58k0NhhtPB0yjCTCoNAKH4oAc3btC5-Rpg-wpSJBkwu2Mnt85Ow5Y2m6DlqnuRZfioLl7A_P-51ERghePrRYf1vmu5d7S5oH4DYYTBCd6fBfY7wHV5q5FKMvZ2pHKGIVZ0bKtYKTYSEbHrx4EeiRvR2j6PsAr-1-pCN0zTSTee5wtZ7gTDG_ZfyqRvS-HFbmke7oxgVoTOLo4ddxFQRB1b-63nYb5nHTdE2Rbsb87dVuccHJ_xfRQshePfHYgqX3IXfLD5jb-JI5y3ylZZztfQIydU7FnNY9tpJtlfcmriqHy28K8FPIUYJ8-0hCLiapdoE2bjxOvvqjUjZawij4vpX22v5HOrt-FDVw65U90vc9XfhE1aJc_Bk1wVqg1Y9Fq3zuLhgan92QiAUdRCwDfk6G1SFRzBuFAQ44BWrUFxaVQfskhXKEvPijhTu5tCYEdJHtIQPxTglW740Bp361mVALi7iQVypC7lMX7-QhgqTiBj9Rr7UF81NJQcfVCv-j7fsGVszCjyW1g48z9iu73sgh6x3oesTu3z-nGUOzaiFr8rqHHLnywsSiTiHhl52NKmpgX2f0-Pu6Jx6Nb7EL2nZvA_9IDJw1QbXX_WNmSw1-PcxHlWEtgl8UXuFtaSz3CahuSPWE3Nlr6-O-DxANqPwfaXKHu4FcLAKl1eQ3E7VIlNcdfIJsS7bnXj3asH-2jv467s522FsMxWdxzeJ1_SFhF-JC-RuopEXzTw7tyk_sy94AB_6OOB2G5SHGrNW3NdmJfhOhAKkv0f6jQk5CFA95cGC8G8OzE_MiXY9HVljK757n98B_suD6L4CDpQfLmCmIou7k19DZNTXBfCwyPwALaC0Z2Pef_XFFAkj52rlwCXVI6EMsi0OQHnxu538E0S4zQ5djRL11hBPcy5danJg9wPlWHfvqyK3_kA10z_PefxA6bO2dr7yiRnie0wOZLJUeSzTHbn1pjEkz1dI_1vRx2I1bieeTjPRZCQrW3CbyWlwoxDsj2Fri_8L0P21s-yYzI0oxHOfN9l_YqzhiZbyDvm2mhfvjwfiWfJosH_lli3DGXB_4pQYa4y-k7qkPQzVtnSQe0dL8YSsmWzBal7YDqfhdtVJaEm9JqW1mpE6E7z4aW0tVs97zOwp0G4ji94J_syiipKv8HI5IF8Zw_SLZKKnU7vf8OO0ALjGuhNi5_QWHw-dwPVsQJr5H2KwptuzIxgYOyff8N61XIt2TLfpY-eGfn61itowoAiEq2yUcyc--IvgPcXw8KjJKiXrIBOdMfYINYaK8ajTBCftPubXkADO8DmzPM9Mruu4hrCqyf4xKMDNtEuP8GiQdO9muKoOzbKIV6nKSfiYZFquxKaFD6YmBcsiPLjsWykgB1Ev7iwlXjYJ_tirq2Q5Dmc34elQrycVaDFkFbRv3R0OIrx-CBfhfJ8Qrdd44d8XWAd7bLptn9Rxjfb_dGkzdHpLRKx9oLCVqbvejNNY65gCYUL_v_fFfs0GmYPGaJdPgvfpb5beqqRu6u7e7CbutX7fy9tV1FICmLPy_R72X4N7XxGD8-IaDxaUK6cvM6NB9SNjyPRfbnYRcbS1MLutFOCgV1FgmMxlkTKWoqh-j6I_TS4bpNqIcCYfKnRNYwzeXI15fSSFWVTDBik6AiH9CYq0OGj7d8HXf5zP_bABpQVh4xAf4LfFuxSF1SojFgZdGNOPiU-pXMR9KGfhjDJ7qQM_lnb4GocyjIPDvO4qHxaZMtV-Wc70jHSbkbBv1-ZLyxA8AwzvgBp0g9qn-obZXorOJaPjC8bnk2FkPwQcoljUvIf-cvjGMZntfeGUjQYj0Jh4U9uRlqnxfkukDftYen3mWOoVj_7HhYmWl7I76sq81Hz8BuMvwQShn-X086gL4MzGAQfoxRjYPXZ_OmngvwYN6bi_5jtblJzULYZv-YgKsM2px9evQ0E=",
+      "id": "rs_0bbde36086f73e5d016b2aa1367fd887d28a8906b0395f1d9c",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "Sprawdzę przepisy dotyczące konsultacji kodeksu branżowego.",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_0bbde36086f73e5d016b2aa13687f487d282f70ee828a5fdb3",
+      "phase": "commentary",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "{\"odpowiedz\":\"W dostępnych wynikach nie ma przepisu o skutkach uznania, że konsultacje projektu kodeksu branżowego były zbyt wąskie. Jest jedynie fragment ustawy o ochronie danych osobowych dotyczący zastrzeżeń do protokołu kontroli, który nie odpowiada na to pytanie.\",\"znaleziono\":false,\"czescWynikowPominieta\":true}",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_0bbde36086f73e5d016b2aa136b16487d2a503c7e5551610a0",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "24h",
+  "reasoning": {
+    "context": "all_turns",
+    "effort": "low",
+    "mode": "standard",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": false,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "description": null,
+      "name": "Answer",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "odpowiedz": {
+            "type": "string"
+          },
+          "znaleziono": {
+            "type": "boolean"
+          },
+          "czescWynikowPominieta": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "odpowiedz",
+          "znaleziono",
+          "czescWynikowPominieta"
+        ],
+        "additionalProperties": false
+      },
+      "strict": true,
+      "type": "json_schema"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tool_usage": {
+    "image_gen": {
+      "input_tokens": 0,
+      "input_tokens_details": {
+        "image_tokens": 0,
+        "text_tokens": 0
+      },
+      "output_tokens": 0,
+      "output_tokens_details": {
+        "image_tokens": 0,
+        "text_tokens": 0
+      },
+      "total_tokens": 0
+    },
+    "web_search": {
+      "num_requests": 0
+    }
+  },
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 2153,
+    "input_tokens_details": {
+      "cache_write_tokens": 0,
+      "cache_write_tokens_details": {
+        "ttl_12h_tokens": 0,
+        "ttl_30m_tokens": 0
+      },
+      "cached_tokens": 2150
+    },
+    "output_tokens": 154,
+    "output_tokens_details": {
+      "reasoning_tokens": 30
+    },
+    "total_tokens": 2307
+  },
+  "user": null,
+  "metadata": {}
+}

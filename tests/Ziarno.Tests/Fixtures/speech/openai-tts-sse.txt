@@ -1,0 +1,14 @@
+data: {"type":"speech.audio.delta","audio":"BwAIAAgABwAIAAgACAAIAAgABwAIAAgACAAIAAgACAAJAAkACQAJAAkACQAJAAkA"}
+
+data: {"type":"speech.audio.delta","audio":"tfg+/6IANAXn/c/5yAE0AZUD8f/G+K39wgWNA4ABAwCT+0MCB/1CAAEF1/6xCPf+"}
+
+data: {"type":"speech.audio.delta","audio":"HAAcABwAHQAcAB4AHQAdAB4AHQAdAB0AHQAdAB0AHQAcAB0AHAAbABwAGgAbABoA"}
+
+data: {"type":"speech.audio.delta","audio":"GAE6AV0BcgGZAa8BvQHRAd0B+wELAjECVQJ7ApMCtwLQAvACGgM5A1wDewOIA54D"}
+
+data: {"type":"speech.audio.delta","audio":"CAAIAAkACAAIAAoACQAJAAoACQAJAAkACQAKAAoACgAKAAoACgAKAAsACQALAAsA"}
+
+data: {"type":"speech.audio.done","usage":{"input_tokens":6,"output_tokens":47,"total_tokens":53}}
+
+data: [DONE]
+

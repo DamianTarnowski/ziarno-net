@@ -1,0 +1,17 @@
+{
+  "id": "ChBjOGFiOGM5Y2I4MDAyZTM2EAgaAmYwKgRtYWlu",
+  "status": "in_progress",
+  "steps": [
+    {
+      "type": "user_input",
+      "content": [
+        {
+          "text": "Macro shot inside a sunlit green leaf: sunlight enters, green chloroplasts glow inside plant cells, tiny bubbles of oxygen escape from the leaf surface into water. Style: realistic educational documentary for school children, natural light, steady camera. Absolutely no text, letters, numbers, captions, labels, subtitles, logos or watermarks anywhere in the frame. No real or recognizable people.",
+          "type": "text"
+        }
+      ]
+    }
+  ],
+  "object": "interaction",
+  "model": "gemini-omni-1.2-flash"
+}

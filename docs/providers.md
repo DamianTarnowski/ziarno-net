@@ -1,0 +1,75 @@
+# Providers
+
+A provider is an entry in `Ziarno:Providers` with a `Type`. You can have several providers of the same type, for example two Azure resources.
+
+| Package and registration | `Type` | Required settings |
+|---|---|---|
+| `Ziarno.OpenAI`, `.AddOpenAI()` | `OpenAI` | `ApiKey` |
+| | `AzureOpenAI` | `Endpoint`, and `ApiKey` or a [managed identity](experimental-apis.md) |
+| | `OpenAICompatible` | `Endpoint`, usually `ApiKey` |
+| | `AzureSpeech` | `Endpoint` or `Settings:Region`, `ApiKey` |
+| `Ziarno.Anthropic`, `.AddAnthropic()` | `Anthropic` | `ApiKey` |
+| `Ziarno.Google`, `.AddGoogle()` | `Vertex` | A Google credentials file; `Settings:ProjectId` when the file has no quota project |
+| | `GeminiApi` | `ApiKey` |
+| `Ziarno.Ollama`, `.AddOllama()` | `Ollama` | none; `Endpoint` defaults to `http://localhost:11434` |
+| | `WhisperCpp`, `Piper` | `Endpoint` |
+
+All of them are plain HTTP clients. The `Settings` of each type are described in the XML documentation of the provider class (`OpenAIProvider`, `AnthropicProvider` and so on), so your editor shows them. The most useful ones are below.
+
+## OpenAI and Azure OpenAI
+
+Chat uses the Responses API. Responses are not stored at the provider (`Store` is false by default), and reasoning travels between tool rounds in encrypted form.
+
+```json
+{
+  "openai": { "Type": "OpenAI" },
+  "azure": { "Type": "AzureOpenAI", "Endpoint": "https://my-resource.openai.azure.com" }
+}
+```
+
+For Azure, `Model` is the name of the deployment. Ziarno recognizes GPT-6 by a name that starts with `gpt-6`, so keep the name of the model in the name of the deployment. For these models `Reasoning` is sent as the levels they accept (`none` and `minimal` become `low` for Sol and Astra), and `Temperature` and `TopP` are left out while the model reasons.
+
+## OpenAI-compatible servers
+
+`OpenAICompatible` talks to `POST {Endpoint}/chat/completions`: OpenRouter, vLLM, llama.cpp, LM Studio, Mistral, DeepSeek, Groq and others. It supports chat only.
+
+```json
+{
+  "openrouter": { "Type": "OpenAICompatible", "Endpoint": "https://openrouter.ai/api/v1" },
+  "vllm": { "Type": "OpenAICompatible", "Endpoint": "http://localhost:8000/v1", "Settings": { "RequireApiKey": "false" } }
+}
+```
+
+Servers differ in what they accept. `StructuredOutput` chooses how a JSON schema is sent: `JsonSchema` lets the server enforce it, while `JsonObject` and `Instructions` only describe it to the model. `MaxTokensParameter` changes the name of the output limit.
+
+## Anthropic
+
+Prompt caching is on by default. Thinking blocks and their signatures are kept between tool rounds. Claude limits how complex the schemas of strict tools may be. If a request goes over the limit, Ziarno sends it again with fewer strict tools and remembers which set worked. The limits depend on the model; `Settings:MaxStrictTools`, `MaxStrictUnionParameters` and `MaxStrictOptionalParameters` replace the built-in ones.
+
+When a newer Claude model refuses a request for safety reasons, Anthropic can let another Claude model answer it. Ziarno asks for that by default. The usage record then holds the tokens of the model that answered, at the prices of the model you configured. When the first model refuses partway through its answer, Anthropic charges for that part as well, and Ziarno does not count it. If your budget must cover every attempt, set `Settings:RefusalFallback` to `false`; the refusal then ends the answer, and `FinishReason` is `ContentFilter`.
+
+## Google
+
+`Vertex` reads a credentials file: the one from `gcloud auth application-default login`, the path in `GOOGLE_APPLICATION_CREDENTIALS` or `Settings:CredentialsPath`. The file may belong to a user or to a service account. The metadata server of Cloud Run or GKE and workload identity federation are not supported directly; there, set `Settings:TokenSource` to `Application` and register your own `IGoogleAccessTokenSource`. `Settings:Location` can be `global`, a multi-region such as `eu`, or a single region.
+
+`GeminiApi` uses a key from Google AI Studio.
+
+## Ollama, whisper.cpp and Piper
+
+Images for Ollama are passed as `DataContent`; an address of an image is refused, because Ollama does not download it. So are tools that run at the provider, such as `HostedWebSearchTool`. Fields that Ziarno does not know, for example `num_ctx`, can be sent with the standard `RawRepresentationFactory`:
+
+```csharp
+options.RawRepresentationFactory = _ => new JsonObject { ["options"] = new JsonObject { ["num_ctx"] = 32768 } };
+```
+
+The other chat providers accept a `JsonObject` with fields of their request in the same way. The fields `model` and `stream` are refused with `InvalidRequest` in all of them. To use another model, add it to the configuration and use it in a task or by its alias. For a stream, call `GetStreamingResponseAsync`.
+
+Mark models that run on your own hardware with `"Local": true`. Only such models are allowed in tasks with `Sensitive: true`. For a server in a private network, `Settings:PrivateNetwork` set to `true` refuses connections that resolve to a public address. It also turns off redirects and proxies.
+
+## Dates in typed answers
+
+OpenAI, Ollama and OpenAI-compatible servers in the `JsonSchema` mode force the answer to match your schema while the model is writing it. With a `DateOnly` field, a small model then sometimes returns a wrong year in a valid format, for example 3113 instead of 2026. No error is raised. Ziarno adds the expected format to the description of date and time fields for these providers. In our measurement with `gpt-6-luna` and invoices with the date written in words, 20 of 30 dates were correct without the description and 30 of 30 with it. The sample is small, so keep checking important dates in code.
+
+## Your own provider
+
+Implement `IZiarnoProvider` and register it with `AddProvider<T>()`. The helpers for HTTP, streaming and errors are public but [experimental](experimental-apis.md) (`ZIARNO006`), because their shape may still change.

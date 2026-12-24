@@ -1,0 +1,37 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "Oto zawartość skrzynek, które udało się otworzyć:\n\n* **Skrzynka A:** moneta\n* **Skrzynka B:** moneta\n* **Skrzynka C:** moneta\n\nSkrzynki **D** i **E** nie zostały otwarte ze względu na osiągnięcie limitu wywołań narzędzi w jednej turze.",
+            "thoughtSignature": "AY89a1/GntjDDYXMsnm2N2F/qrG7XATvU5MJHbchQuLC5tKdqdoSq9ne8N5nEoeHxkjandHFu1L4jybsFzn3jSMKBNTdE6RSMQCCxttocEv/xdoqEwCm"
+          }
+        ]
+      },
+      "finishReason": "STOP"
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 401,
+    "candidatesTokenCount": 84,
+    "totalTokenCount": 485,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 401
+      }
+    ],
+    "candidatesTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 84
+      }
+    ]
+  },
+  "modelVersion": "gemini-3.6-flash",
+  "createTime": "2026-11-06T11:42:10.292674Z",
+  "responseId": "Er3tasLuEYGFstMPgaiJ6Q8"
+}

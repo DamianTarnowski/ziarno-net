@@ -1,0 +1,9 @@
+{"setupComplete":{}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAA="}}],"role":"model"},"outputTranscription":{"text":"Cztery."}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"///+//7//v////z//P///wAAAAABAP///v/+//7/AAACAAYABwAEAAIAAAAAAAIA"}}],"role":"model"}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"hf/8/or/gP9G/7//ov///pv/VwA2/3L/EwB4/3L/EwCD/0b/yv94//X/CgB//+v/"}}],"role":"model"}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"6AtP+TsAvfcsAKARtRnsMfMsFjVgKkMq1ieKKUAy6TRoPUg3XjgaMfwwZjGZMTc0"}}],"role":"model"}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"DQAKAAUACQAHAAUAAwADAAEAAQACAP7///////v/+//9//r/9v/+//j/9P/6//P/"}}],"role":"model"}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}],"role":"model"}}}
+{"serverContent":{"generationComplete":true}}
+{"serverContent":{"turnComplete":true},"usageMetadata":{"promptTokenCount":655,"responseTokenCount":28,"totalTokenCount":683,"promptTokensDetails":[{"modality":"TEXT","tokenCount":333},{"modality":"AUDIO","tokenCount":297}],"responseTokensDetails":[{"modality":"AUDIO","tokenCount":28}],"thoughtsTokenCount":50}}

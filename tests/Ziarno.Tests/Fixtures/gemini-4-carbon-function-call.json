@@ -1,0 +1,43 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "name": "otworz_skrzynke",
+              "args": {
+                "litera": "B"
+              },
+              "id": "call_6009326436273444439"
+            },
+            "thoughtSignature": "AY89a1/VbriLqup3xsjBqOYjKeQnRoLkPghZ107VXYL9iK2E11t38jvlyzLbQne3lrDm82GFBiGuJoH7BLQGGm4e1aTeM5FLcwm9+mQrtcZhsC3klU7n6KokSWDp8YYhLw=="
+          }
+        ]
+      },
+      "finishReason": "STOP"
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 102,
+    "candidatesTokenCount": 28,
+    "totalTokenCount": 130,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 102
+      }
+    ],
+    "candidatesTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 28
+      }
+    ]
+  },
+  "modelVersion": "gemini-4-carbon",
+  "createTime": "2026-11-11T06:06:21.880235Z",
+  "responseId": "3QX0auvcNf3eusEPnqeCKA"
+}

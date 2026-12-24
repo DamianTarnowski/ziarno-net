@@ -1,0 +1,64 @@
+<Project>
+  <!-- Shared settings for every Ziarno.* package, test and sample. The whole family ships with one version. -->
+  <PropertyGroup>
+    <!-- Libraries and tests build for .NET 10 (LTS) and .NET 11. Building net11.0 requires the .NET 11 SDK;
+         with only the .NET 10 SDK pass -p:ZiarnoTargetFrameworks=net10.0. -->
+    <ZiarnoTargetFrameworks Condition="'$(ZiarnoTargetFrameworks)' == ''">net10.0;net11.0</ZiarnoTargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <IsPackable>false</IsPackable>
+
+    <Version>0.2.0</Version>
+    <Authors>Damian Tarnowski</Authors>
+    <Company>Damian Tarnowski</Company>
+    <Product>Ziarno</Product>
+    <Copyright>Copyright 2026 Damian Tarnowski</Copyright>
+    <ZiarnoRepositoryUrl>https://github.com/DamianTarnowski/ziarno-net</ZiarnoRepositoryUrl>
+    <RepositoryUrl>$(ZiarnoRepositoryUrl)</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>$(ZiarnoRepositoryUrl)</PackageProjectUrl>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageTags>ziarno;llm;ai;genai;microsoft-extensions-ai</PackageTags>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+  </PropertyGroup>
+
+  <!-- The project area is resolved relative to this file, so cloning into a folder called "src" changes nothing. -->
+  <PropertyGroup>
+    <_ZiarnoProjectArea>$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)').Replace('\', '/'))</_ZiarnoProjectArea>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(_ZiarnoProjectArea.StartsWith('src/')) Or $(_ZiarnoProjectArea.StartsWith('tests/'))">
+    <TargetFrameworks>$(ZiarnoTargetFrameworks)</TargetFrameworks>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(_ZiarnoProjectArea.StartsWith('samples/'))">
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <!-- Libraries: NuGet packages, AOT and trimming analyzers on, XML documentation, SourceLink and symbol packages. -->
+  <PropertyGroup Condition="$(_ZiarnoProjectArea.StartsWith('src/'))">
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <!-- Release binaries contain no folder names of the machine that built them. The mapping comes from Git, so a copy without .git is built without it. -->
+    <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release' And Exists('$(MSBuildThisFileDirectory).git')">true</ContinuousIntegrationBuild>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReleaseNotes>$(ZiarnoRepositoryUrl)/blob/main/CHANGELOG.md</PackageReleaseNotes>
+  </PropertyGroup>
+  <ItemGroup Condition="$(_ZiarnoProjectArea.StartsWith('src/'))">
+    <None Include="$(MSBuildThisFileDirectory)src/README.md" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)src/icon.png" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)NOTICE" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+
+  <!-- Young API areas carry [Experimental("ZIARNO0xx")] (docs/experimental-apis.md). Tests exercise them on purpose. -->
+  <PropertyGroup Condition="$(_ZiarnoProjectArea.StartsWith('tests/'))">
+    <NoWarn>$(NoWarn);MEAI001;ZIARNO006;ZIARNO008;ZIARNO009;ZIARNO010;ZIARNO012;ZIARNO013;ZIARNO014;ZIARNO015;ZIARNO017;ZIARNO018;ZIARNO019;ZIARNO026;ZIARNO027;ZIARNO033</NoWarn>
+  </PropertyGroup>
+</Project>

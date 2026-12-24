@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Google Gemini provider for Ziarno over raw HTTP, for Vertex AI (Application Default Credentials) and Gemini API keys: thought signatures across tool rounds, tools and JSON Schema output, thinking, Google Search, context caching, streaming, embeddings, Gemini Live voice, speech, images and Vertex AI ranking.</Description>
+    <PackageTags>$(PackageTags);gemini;vertex-ai;google</PackageTags>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- The Ziarno provider contract is used without InternalsVisibleTo (ZIARNO006); live voice uses MEAI001, video ZIARNO019. -->
+    <NoWarn>$(NoWarn);MEAI001;ZIARNO006;ZIARNO019</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ziarno\Ziarno.csproj" />
+    <Compile Include="..\Ziarno\ZiarnoDiagnostics.cs" Link="ZiarnoDiagnostics.cs" />
+    <Compile Include="..\Ziarno\PartialEmbeddings.cs" Link="PartialEmbeddings.cs" />
+    <Compile Include="..\Ziarno\BilledUsage.cs" Link="BilledUsage.cs" />
+    <Compile Include="..\Ziarno\Providers\RawRequest.cs" Link="Providers\RawRequest.cs" />
+    <Compile Include="..\Ziarno\Realtime\FinishedResponse.cs" Link="Realtime\FinishedResponse.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ziarno.Tests" />
+    <InternalsVisibleTo Include="Ziarno.LiveTests" />
+  </ItemGroup>
+
+</Project>

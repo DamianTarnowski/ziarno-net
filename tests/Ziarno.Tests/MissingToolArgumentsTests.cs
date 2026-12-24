@@ -1,0 +1,134 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
+using Ziarno.OpenAI;
+using Ziarno.Providers;
+using Ziarno.Tools;
+
+namespace Ziarno.Tests;
+
+/// <summary>
+/// A call whose arguments are missing or are not a JSON object is not a call without arguments: a tool with optional parameters would
+/// run without any of the restrictions the model meant. The calls are recorded ones with the <c>arguments</c> field changed.
+/// </summary>
+public sealed class MissingToolArgumentsTests
+{
+    private static string Fixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
+
+    /// <summary>The recorded call read by the provider's parser; <paramref name="arguments"/> is the JSON of the field, null leaves it out.</summary>
+    private static FunctionCallContent Read(string provider, string? arguments)
+    {
+        void Change(JsonNode owner)
+        {
+            var call = owner.AsObject();
+            Assert.True(call.Remove("arguments"));
+            if (arguments is not null)
+            {
+                call["arguments"] = JsonNode.Parse(arguments);
+            }
+        }
+
+        static JsonElement Element(JsonNode node) => JsonDocument.Parse(node.ToJsonString()).RootElement;
+        static JsonNode Item(JsonNode output) => output.AsArray().Single(i => (string?)i!["type"] == "function_call")!;
+        switch (provider)
+        {
+            case "responses":
+                var response = JsonNode.Parse(Fixture("responses-reasoning-function-call.json"))!;
+                Change(Item(response["output"]!));
+                return ResponsesParser.Parse(Element(response), "openai", "test-model").Messages[0].Contents.OfType<FunctionCallContent>().Single();
+            case "responses-stream":
+                var state = new ResponsesStreamState("openai", "test-model");
+                List<ChatResponseUpdate> updates = [];
+                foreach (var line in Fixture("responses-reasoning-function-call.sse").Split('\n').Where(l => l.StartsWith("data: {", StringComparison.Ordinal)))
+                {
+                    var data = JsonNode.Parse(line["data: ".Length..])!;
+                    if ((string?)data["type"] == "response.completed")
+                    {
+                        Change(Item(data["response"]!["output"]!));
+                    }
+
+                    updates.AddRange(state.Apply(Element(data)));
+                }
+
+                return updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Single();
+            case "realtime":
+                var done = JsonNode.Parse(Fixture("realtime-tool-call.jsonl").Split('\n').First(l => l.StartsWith("{\"type\":\"response.done\"", StringComparison.Ordinal)))!;
+                var item = Item(done["response"]!["output"]!);
+                Change(item);
+                return OpenAIRealtimeProtocol.Item(Element(item)).Contents.OfType<FunctionCallContent>().Single();
+            case "chat":
+                var completion = JsonNode.Parse(Fixture("chat-completions/ollama-v1-tool-call.json"))!;
+                Change(completion["choices"]![0]!["message"]!["tool_calls"]![0]!["function"]!);
+                return ChatCompletionsParser.Parse(Element(completion), "local", "test-model").Messages[0].Contents.OfType<FunctionCallContent>().Single();
+            default:
+                var stream = new ChatCompletionsStreamState("local", "test-model");
+                List<ChatResponseUpdate> chunks = [];
+                foreach (var line in Fixture("chat-completions/ollama-v1-tool-call.sse").Split('\n').Where(l => l.StartsWith("data: {", StringComparison.Ordinal)))
+                {
+                    var data = JsonNode.Parse(line["data: ".Length..])!;
+                    if (data["choices"] is JsonArray { Count: > 0 } choices && choices[0]!["delta"]!["tool_calls"] is JsonArray calls)
+                    {
+                        Change(calls[0]!["function"]!);
+                    }
+
+                    chunks.AddRange(stream.Apply(Element(data)));
+                }
+
+                chunks.AddRange(stream.Complete());
+                return chunks.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Single();
+        }
+    }
+
+    public static TheoryData<string, string?> Unusable()
+    {
+        var data = new TheoryData<string, string?>();
+        foreach (var provider in new[] { "responses", "responses-stream", "realtime", "chat", "chat-stream" })
+        {
+            foreach (var arguments in new[] { null, "null", "7", "true", "[]", "\"null\"", "\"[]\"", "\"7\"" })
+            {
+                data.Add(provider, arguments);
+            }
+        }
+
+        return data;
+    }
+
+    [Theory, MemberData(nameof(Unusable))]
+    public void Arguments_that_are_not_an_object_never_become_an_empty_object(string provider, string? arguments)
+    {
+        var call = Read(provider, arguments);
+
+        Assert.True(ToolArguments.IsUnreadable(call));
+        Assert.NotNull(call.Exception);
+        Assert.Null(call.Arguments);
+        Assert.True(call.AdditionalProperties!.ContainsKey(ZiarnoKeys.RawToolArguments));
+    }
+
+    [Theory]
+    [InlineData("responses")]
+    [InlineData("responses-stream")]
+    [InlineData("realtime")]
+    [InlineData("chat")]
+    [InlineData("chat-stream")]
+    public void Explicit_empty_object_and_an_object_instead_of_text_are_read(string provider)
+    {
+        var empty = Read(provider, "\"{}\"");
+        Assert.Null(empty.Exception);
+        Assert.Empty(empty.Arguments!);
+
+        // Some proxies and local servers send the object itself.
+        var given = Read(provider, """{"litera":"B"}""");
+        Assert.Null(given.Exception);
+        Assert.Equal("B", given.Arguments!["litera"]!.ToString());
+    }
+
+    [Fact]
+    public void Text_null_is_unreadable_and_a_missing_element_is_a_call_without_arguments()
+    {
+        Assert.NotNull(ZiarnoJson.CreateFunctionCall("c", "f", "null").Exception);
+        Assert.Throws<JsonException>(() => ZiarnoJson.ParseArguments(" null "));
+
+        // Gemini and Ollama leave the object out when the function takes no arguments.
+        Assert.Empty(ZiarnoJson.CreateFunctionCall("c", "f", default(JsonElement)).Arguments!);
+    }
+}

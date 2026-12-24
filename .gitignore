@@ -1,0 +1,17 @@
+bin/
+obj/
+artifacts/
+TestResults/
+.vs/
+.idea/
+*.user
+*.suo
+*.swp
+
+# Local secrets. Keep keys in user secrets or environment variables.
+appsettings.Local.json
+appsettings.*.Local.json
+*.env
+
+# Raw recordings of provider responses (ZIARNO_CAPTURE_DIR). Review them before adding any as a test fixture.
+captures/

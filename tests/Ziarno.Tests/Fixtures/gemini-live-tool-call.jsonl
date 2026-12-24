@@ -1,0 +1,43 @@
+{"setupComplete":{}}
+{"voiceActivity":{"type":"ACTIVITY_START","audioOffset":"0.560s"}}
+{"serverContent":{"inputTranscription":{"text":"Jaka jest teraz pogoda w Krakowie?"}}}
+{"voiceActivity":{"type":"ACTIVITY_END","audioOffset":"4.240s"}}
+{"serverContent":{}}
+{"toolCall":{"functionCalls":[{"name":"pogoda","args":{"miasto":"Kraków"},"id":"call_122739"}]}}
+{"serverContent":{"generationComplete":true}}
+{"serverContent":{"turnComplete":true},"usageMetadata":{"promptTokenCount":156,"candidatesTokenCount":25,"totalTokenCount":215,"promptTokensDetails":[{"modality":"AUDIO","tokenCount":86},{"modality":"TEXT","tokenCount":70}],"candidatesTokensDetails":[{"modality":"TEXT","tokenCount":25}],"thoughtsTokenCount":34}}
+{"sessionResumptionUpdate":{"newHandle":"REDACTED","resumable":true}}
+{"serverContent":{}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAA="}}]},"outputTranscription":{"text":"W Krakowie jest "}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"wv/o/wgADwD//wsAGADz//r/4//J/7X/vP/t/+z/AQD5/9r/uv/f//v/6//m/+T/"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"Nf4CAKkAgwAf/2oCjQBL/43/0f5gAF38t/69/hgANAG+/xUB5QKn/awA0f6l/g3/"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"igeuCccEJwYBBZIJRAXbBFgIMA24DAgS4hj9DtAQXg1aBVX8yPxM+uIDVwWxABcH"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"2v/l/+3/+/8EAAkAEgAZABwAIwAoACgAKwAwAC4ALwAzADEAOAA9ADkAPgBBAEIA"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"Ffa89m/76P9DAzwDLAD5/Tn7kvcf88bsQ+fx41jhoeD636nf4OAs5oDvsPn5BDUN"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"TQJ8AK0B6ATsBQAEIv+U96Pxhu7z7aXsOfCA8uj0dfbP9dv0WvKb8DHytPbb/oME"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"qiD9Lc4rdQRs9U/5qiIbRDRAZzp6LCoh2Q58/TQPwR8LHzEhtxr3FhESuAD29cL4"}}]},"outputTranscription":{"text":"słonecznie, 17"}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"9fh08+7sEezN2uzUhM1p0j7t1fiq9zH2yvta+Knuut/23szuLvqtBaQK4g4sFKsP"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"1vom/zYAzP0XBXEBN/d/Aq38axUR6qcFDwFa/D8AiQKq/GfwPSFT1g0WxAaT5acT"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"NgCA/9b+7vyF/C78Nfwp/OD79PzH/XT/EwEYA2cFjQWJBawEpwRpBIgEJwVKA3wD"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"wdQU2DfdVuJX6Nvse/BO9Kv2OPo4/6kEhwplEEMVcBeJGB0aAR09ImUm7CgkK+Ys"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"ygckAmH+HP5V9pj5VgSKBnUCE/1u/P3/KAA5AfQDXQfNAB70OP4JCiQLyQRG+F7/"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"avbM9yP4svrS/SABQgOYBfIGYgeiCI4M4A/fEWcTpRS2FfsWChjTGVwaIxuLHN0c"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"lg8ODrYHdARiBAQJWwymCZEDyv+d+Zz00PioAdQGNQUrAIn6U/WS8s314/pM/AP9"}}]},"outputTranscription":{"text":" stopni"}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"1QHzAtgJbAltBn4G0QVwAzACLAVwByUH3AZABsQDgAKQAo4DJgaRB7EETwISA/YB"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"DC8+LcEstSwLLcwtjy2FLVwsWSuCKIAk6SGjHy0esRywGcsVzBGJDl4MmwuOC+EK"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"gBc1Fj4PTwxODOMMkQ3GEKcSoA9xDI4KRQdGAh8FrwPjAbX+Jv9c/U766fgL+Nj1"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"B/HdC+ELjfoF/ysVd+3M2u4p+B0z1Fz6axUt6XL30C3HCrrQk/WpEX8Nfv+T+LAG"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"TvPhBJf/nwQ/9xkKSfTuCWD14goy+OECZQY5+AAJn/VcCAz81/9yAuT/MwAbBJz3"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"fv8lBMf+KAA+AEH+cP4EAbv9Cf5j/4H8rgIuA20B6AL7ABIBFgD6+yP9rv4h/VIA"}}]},"outputTranscription":{"text":" i słaby wiatr."}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"APyY/Bb+2v+0/r77oPwz/6H/4QAlALT6JvsE/l78U/1X/TX5gfh3+Db2OvaB+HX1"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"+v/2//b/9//2//j/+f/4//f/+v/4//j/+P/6//n/+f/5//n/+f/7//r/+//7//v/"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"SQCzA7X8S/sDAi0E0fm99psGaPsg7rr+GAKo/RfzLu2w/wT6PPLo+ukBafM37YL2"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"jv64/ZP+Bf/e/4H/M//z/tL+ZQDJAbMBZgCbAM3/if8D/4r/TwDlALkAawAaAA3/"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"9AeEBxQHlgYUBpIFGQWcBCEEqQMzA7kCRgLZAWUB7gCAABUAqf9G//D+of5a/iD+"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"vP5m/4YBUALo/5b+x/3X/m3+iPqy/oz/Ev+h/Wz+uf+vAMkBp//TANj/aP0P+xr+"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"gANSBMEECgT+A0EDrgJvAdAA5wEDAokBjgGBATYB6wC0APcAHAE2AcYAIwCjAEUA"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"eAIqBdQIRvkj+BYC0gqa/Nv5RQDW+UwEVQA2/9oFYPe74tgGtS9vAZ3ZcP6eENvx"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"EAANAAsACwAQAAwADQAPAA4ADQAPAA8ADgANAA4ADQAPAA4AEAAOAA4AEAAPABAA"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}]}}}
+{"serverContent":{"generationComplete":true}}
+{"serverContent":{"turnComplete":true},"usageMetadata":{"promptTokenCount":186,"candidatesTokenCount":139,"totalTokenCount":390,"promptTokensDetails":[{"modality":"TEXT","tokenCount":100},{"modality":"AUDIO","tokenCount":86}],"candidatesTokensDetails":[{"modality":"AUDIO","tokenCount":121},{"modality":"TEXT","tokenCount":18}],"thoughtsTokenCount":65}}

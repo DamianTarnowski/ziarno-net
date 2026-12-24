@@ -1,0 +1,81 @@
+[
+  {
+    "case": "invalid_key",
+    "status": 401,
+    "body": "{\"error\":{\"message\":\"Authentication Error, Invalid API key provided.\",\"type\":\"token_not_found_in_db\",\"param\":\"key\",\"code\":\"401\"}}",
+    "probe": "ZQA_fc9e52b9420844f9a868e785ee938573",
+    "attempts": 0,
+    "headers": {
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "denied_model",
+    "status": 403,
+    "body": "{\"error\":{\"message\":\"The requested model 'app-analysis' is not available for this API key, or the model name is invalid. Check the models available to you and try again.\",\"type\":\"key_model_access_denied\",\"param\":\"model\",\"code\":\"403\"}}",
+    "probe": "ZQA_e23d8937e2cb4eeaaa84b0d85d642b23",
+    "attempts": 0,
+    "headers": {
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "budget",
+    "status": 429,
+    "body": "{\"error\":{\"message\":\"Budget has been exceeded! Key=qa-zero ([redacted]) Current cost: 0.0, Max budget: 0.0\",\"type\":\"budget_exceeded\",\"param\":null,\"code\":\"429\"}}",
+    "probe": "ZQA_8cc426dd2fd9489f8ad5fcf31f712cce",
+    "attempts": 0,
+    "headers": {
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "guard",
+    "status": 400,
+    "body": "{\"error\":{\"message\":\"Content blocked: keyword 'ziarno_qa_filter' detected\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"400\",\"provider_specific_fields\":{\"error\":\"Content blocked: keyword 'ziarno_qa_filter' detected\",\"keyword\":\"ziarno_qa_filter\",\"description\":null,\"guardrail_name\":\"qa-pre_call\",\"guardrail_mode\":\"pre_call\"}}}",
+    "probe": "ZQA_8b8cbf0ca58e4404bba7f0d278752be5",
+    "attempts": 0,
+    "headers": {
+      "x-litellm-call-id": "bdd959c3-3330-4872-9529-0625493092c1",
+      "x-litellm-applied-guardrails": "qa-pre_call",
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "expired_key",
+    "status": 401,
+    "body": "{\"error\":{\"message\":\"Authentication Error - Expired Key. Key Expiry time 2026-12-06T16:25:15.184Z and current time 2026-12-06T16:25:16.198742Z\",\"type\":\"expired_key\",\"param\":\"[redacted]\",\"code\":\"401\"}}",
+    "probe": "ZQA_722bb9f9e7424c1d875350677610f6d2",
+    "attempts": 0,
+    "headers": {
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "rpm_control",
+    "status": 200,
+    "body": null,
+    "probe": "ZQA_ef02034f763d436f870fc4dc7c420daf",
+    "attempts": 1,
+    "headers": {
+      "content-type": "application/json",
+      "x-litellm-call-id": "5a3c2a5e-2539-4a6b-9b5b-afc0783e1d17",
+      "x-litellm-version": "1.112.2",
+      "x-litellm-applied-guardrails": "qa-pre_call,qa-post_call"
+    }
+  },
+  {
+    "case": "rpm",
+    "status": 429,
+    "body": "{\"error\":{\"message\":\"Rate limit exceeded for api_key: [redacted]. Limit type: requests. Current limit: 1, Remaining: 0. Limit resets at: 2026-12-06 16:26:17 UTC\",\"type\":\"throttling_error\",\"param\":null,\"code\":\"429\"}}",
+    "probe": "ZQA_f3bb2e3e76814ed5a8d672765914fb97",
+    "attempts": 0,
+    "headers": {
+      "retry-after": "60",
+      "rate_limit_type": "requests",
+      "rate_limited_by": "api_key",
+      "reset_at": "2026-12-06 16:26:17 UTC",
+      "content-type": "application/json"
+    }
+  }
+]

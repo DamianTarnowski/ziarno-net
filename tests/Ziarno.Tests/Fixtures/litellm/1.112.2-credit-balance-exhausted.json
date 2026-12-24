@@ -1,0 +1,11 @@
+{
+  "error": {
+    "message": "litellm.RateLimitError: RateLimitError: OpenAIException - You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.\n\nLiteLLM: model group 'app-generation' failed with the error above. No fallback was attempted.",
+    "type": "throttling_error",
+    "param": null,
+    "code": "429",
+    "provider_specific_fields": {
+      "code": "credit_balance_exhausted"
+    }
+  }
+}

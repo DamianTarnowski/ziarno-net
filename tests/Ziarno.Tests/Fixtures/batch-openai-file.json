@@ -1,0 +1,11 @@
+{
+  "object": "file",
+  "id": "file-ANLysFoyPYTvaa8MNqxe3D",
+  "purpose": "batch",
+  "filename": "ziarno-batch.jsonl",
+  "bytes": 1286,
+  "created_at": 1793969034,
+  "expires_at": 1796561034,
+  "status": "processed",
+  "status_details": null
+}

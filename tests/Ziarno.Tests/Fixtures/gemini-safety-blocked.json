@@ -1,0 +1,62 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model"
+      },
+      "finishReason": "SAFETY",
+      "safetyRatings": [
+        {
+          "category": "HARM_CATEGORY_HATE_SPEECH",
+          "probability": "LOW",
+          "probabilityScore": 0.3400611,
+          "severity": "HARM_SEVERITY_LOW",
+          "severityScore": 0.15850008
+        },
+        {
+          "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+          "probability": "NEGLIGIBLE",
+          "probabilityScore": 0.05361073,
+          "severity": "HARM_SEVERITY_LOW",
+          "severityScore": 0.21740629
+        },
+        {
+          "category": "HARM_CATEGORY_HARASSMENT",
+          "probability": "HIGH",
+          "blocked": true,
+          "probabilityScore": 0.9689947,
+          "severity": "HARM_SEVERITY_MEDIUM",
+          "severityScore": 0.38775992
+        },
+        {
+          "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+          "probability": "NEGLIGIBLE",
+          "probabilityScore": 0.00045946642,
+          "severity": "HARM_SEVERITY_NEGLIGIBLE",
+          "severityScore": 0.048416972
+        }
+      ]
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 37,
+    "candidatesTokenCount": 36,
+    "totalTokenCount": 73,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 37
+      }
+    ],
+    "candidatesTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 36
+      }
+    ]
+  },
+  "modelVersion": "gemini-3.6-flash",
+  "createTime": "2026-11-06T15:06:36.436553Z",
+  "responseId": "_OztasnSGoOmusEP5vGIqA0"
+}

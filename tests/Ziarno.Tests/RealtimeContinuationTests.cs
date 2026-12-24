@@ -1,0 +1,211 @@
+using System.Collections.Concurrent;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Ziarno.Google;
+using Ziarno.OpenAI;
+using Ziarno.Testing;
+
+namespace Ziarno.Tests;
+
+/// <summary>
+/// A voice conversation taken over by the next model after its session failed (<see cref="RealtimeContinuation"/>): the history given to the
+/// new model, the counters and limits of the whole conversation and the choice of the model. The events come from a recording of a real session.
+/// </summary>
+public sealed class RealtimeContinuationTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static ModelPricing Pricing(string currency = "USD") => new()
+    {
+        Currency = currency,
+        InputPerMillion = 0.6m, CachedInputPerMillion = 0.06m, OutputPerMillion = 2.4m,
+        AudioInputPerMillion = 10m, CachedAudioInputPerMillion = 0.3m, AudioOutputPerMillion = 20m,
+    };
+
+    private static List<string> Recording() =>
+        [.. File.ReadLines(Path.Combine(AppContext.BaseDirectory, "Fixtures", "realtime-text-mini.jsonl")).Where(line => line.Length > 0)];
+
+    /// <summary>Task "voice" with the models rt1, rt2…, each at its own provider.</summary>
+    private static ServiceProvider Host(IReadOnlyList<FaultyProvider> servers, Action<ZiarnoOptions>? configure = null, ILlmUsageSink? sink = null)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        if (sink is not null)
+        {
+            services.AddSingleton(sink);
+        }
+
+        services.AddZiarno(o =>
+        {
+            for (var i = 1; i <= servers.Count; i++)
+            {
+                o.Providers["p" + i] = new() { Type = OpenAIProvider.OpenAIType, Endpoint = servers[i - 1].Url + "v1", ApiKey = "test-key" };
+                o.Models["rt" + i] = new() { Provider = "p" + i, Model = "gpt-realtime-2.1-mini", Pricing = Pricing() };
+            }
+
+            o.Realtime.Tasks["voice"] = new() { Model = "rt1", Fallback = [.. Enumerable.Range(2, servers.Count - 1).Select(i => "rt" + i)] };
+            configure?.Invoke(o);
+        }).AddOpenAI();
+        return services.BuildServiceProvider();
+    }
+
+    private static RealtimeSessionInfo Previous(DateTimeOffset? startedAt = null) =>
+        new("voice", "rt1", "p1", "gpt-realtime-2.1-mini", "USD", startedAt ?? DateTimeOffset.UtcNow);
+
+    private static async Task<List<RealtimeServerMessage>> ReadAsync(IRealtimeClientSession session)
+    {
+        var messages = new List<RealtimeServerMessage>();
+        await foreach (var message in session.GetStreamingResponseAsync(Ct))
+        {
+            messages.Add(message);
+        }
+
+        return messages;
+    }
+
+    [Fact]
+    public async Task Cost_turns_and_the_turn_limit_cover_the_whole_conversation()
+    {
+        await using var closing = new FaultyProvider(FaultyReply.WebSocket(Recording(), then: StreamEnd.End));
+        await using var working = new FaultyProvider(FaultyReply.WebSocket(Recording()));
+        var usage = new Sink();
+        await using var host = Host([closing, working], o => o.Realtime.Tasks["voice"].MaxTurns = 2, usage);
+        var client = host.GetRequiredService<IZiarno>().Realtime("voice");
+
+        await using var first = await client.CreateSessionAsync(cancellationToken: Ct);
+        Assert.DoesNotContain(await ReadAsync(first), m => m is RealtimeSessionEndedMessage);
+        var before = first.GetService<RealtimeSessionInfo>()!;
+        Assert.Equal(("rt1", 1, 1), (before.Model, before.Turns, before.Responses));
+
+        await using var second = await client.CreateSessionAsync(
+            new ZiarnoRealtimeSessionOptions { Continuation = new RealtimeContinuation(before) }, Ct);
+        var after = second.GetService<RealtimeSessionInfo>()!;
+        Assert.Equal((before.Cost, before.StartedAt), (after.Cost, after.StartedAt));
+
+        var ended = Assert.IsType<RealtimeSessionEndedMessage>((await ReadAsync(second))[^1]);
+        Assert.Equal(RealtimeEndReason.MaxTurns, ended.Reason);
+        Assert.Equal(("rt2", 2, 2), (after.Model, after.Turns, after.Responses));
+        Assert.True(before.Cost > 0 && after.Cost > before.Cost);
+        Assert.Equal(["rt1", "rt2"], usage.Records.Select(r => r.Model));
+        Assert.Equal(usage.Records.Sum(r => r.Cost ?? 0), after.Cost);
+    }
+
+    [Fact]
+    public async Task Time_limit_counts_from_the_start_of_the_conversation()
+    {
+        await using var unused = new FaultyProvider(FaultyReply.Unauthorized());
+        await using var working = new FaultyProvider(FaultyReply.WebSocket(Recording().Take(2)));
+        await using var host = Host([unused, working], o => o.Realtime.Tasks["voice"].MaxSessionSeconds = 600);
+
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(
+            new ZiarnoRealtimeSessionOptions { Continuation = new RealtimeContinuation(Previous(DateTimeOffset.UtcNow.AddMinutes(-11))) }, Ct);
+
+        var ended = Assert.IsType<RealtimeSessionEndedMessage>((await ReadAsync(session))[^1]);
+        Assert.Equal(RealtimeEndReason.MaxDuration, ended.Reason);
+    }
+
+    [Fact]
+    public async Task OpenAI_receives_the_history_as_a_conversation_item_without_a_response_request()
+    {
+        await using var unused = new FaultyProvider(FaultyReply.Unauthorized());
+        await using var working = new FaultyProvider(FaultyReply.WebSocket(Recording().Take(2)));
+        await using var host = Host([unused, working]);
+
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(
+            new ZiarnoRealtimeSessionOptions { Continuation = new RealtimeContinuation(Previous()) { History = "HISTORY" } }, Ct);
+
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(10));
+        while (!Received().Any(m => m.Contains("conversation.item.create", StringComparison.Ordinal)))
+        {
+            await Task.Delay(20, limit.Token);
+        }
+
+        var item = JsonNode.Parse(Received().Single(m => m.Contains("conversation.item.create", StringComparison.Ordinal)))!["item"]!;
+        Assert.Equal("user", (string?)item["role"]);
+        Assert.Equal("HISTORY", (string?)item["content"]![0]!["text"]);
+        Assert.DoesNotContain(Received(), m => m.Contains("response.create", StringComparison.Ordinal));
+        Assert.Equal(0, unused.Connections);
+
+        IReadOnlyList<string> Received() => [.. working.Requests.SelectMany(r => r.Messages)];
+    }
+
+    [Fact]
+    public void Gemini_receives_the_history_at_the_end_of_the_instructions()
+    {
+        var options = new ZiarnoRealtimeSessionOptions
+        {
+            Instructions = "You are a hotel receptionist.", Continuation = new RealtimeContinuation(Previous()) { History = "HISTORY" },
+        };
+
+        var parts = GeminiLiveProtocol.Setup(options, "models/m", new GeminiLiveSettings(false, 24_000, 12_000), null)["setup"]!["systemInstruction"]!["parts"]!.AsArray();
+
+        Assert.Equal(["You are a hotel receptionist.", "HISTORY"], parts.Select(p => (string)p!["text"]!));
+    }
+
+    /// <summary>The failed model, the excluded ones and models priced in another currency are skipped, also when their circuit is closed.</summary>
+    [Fact]
+    public async Task Conversation_goes_to_a_model_that_has_not_failed_and_has_the_same_currency()
+    {
+        await using var failed = new FaultyProvider(FaultyReply.Unauthorized());
+        await using var excluded = new FaultyProvider(FaultyReply.Unauthorized());
+        await using var otherCurrency = new FaultyProvider(FaultyReply.Unauthorized());
+        await using var working = new FaultyProvider(FaultyReply.WebSocket(Recording().Take(2)));
+        await using var host = Host([failed, excluded, otherCurrency, working], o => o.Models["rt3"].Pricing = Pricing("EUR"));
+        var ai = host.GetRequiredService<IZiarno>();
+
+        await using var session = await ai.Realtime("voice").CreateSessionAsync(new ZiarnoRealtimeSessionOptions
+        {
+            Continuation = new RealtimeContinuation(Previous())
+            {
+                ExcludedModels = ["rt2"],
+                Failure = new LlmException(LlmErrorKind.QuotaExhausted, "no funds"),
+            },
+        }, Ct);
+
+        Assert.Equal("rt4", session.GetService<RealtimeSessionInfo>()!.Model);
+        Assert.Equal(0, failed.Connections + excluded.Connections + otherCurrency.Connections);
+        Assert.Equal(LlmErrorKind.QuotaExhausted, ai.ModelStatuses().Single(s => s.Model == "rt1").LastErrorKind);
+    }
+
+    [Fact]
+    public async Task Without_another_model_the_conversation_is_not_taken_over()
+    {
+        await using var failed = new FaultyProvider(FaultyReply.Unauthorized());
+        await using var excluded = new FaultyProvider(FaultyReply.Unauthorized());
+        await using var host = Host([failed, excluded]);
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(
+            new ZiarnoRealtimeSessionOptions { Continuation = new RealtimeContinuation(Previous()) { ExcludedModels = ["rt2"] } }, Ct));
+
+        Assert.Equal((LlmErrorKind.Unavailable, "rt1"), (error.Kind, error.ModelAlias));
+        Assert.Equal(0, failed.Connections + excluded.Connections);
+    }
+
+    /// <summary>The commit of an utterance names its conversation item, so that the transcriptions of two quick utterances can be put in order.</summary>
+    [Fact]
+    public void Committed_utterance_has_the_identifier_of_its_item()
+    {
+        var line = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "Fixtures", "realtime-tool-call.jsonl"))
+            .Single(l => l.StartsWith("{\"type\":\"input_audio_buffer.committed\"", StringComparison.Ordinal));
+        using var document = System.Text.Json.JsonDocument.Parse(line);
+
+        var message = Assert.IsType<SpeechActivityRealtimeServerMessage>(OpenAIRealtimeProtocol.ServerMessage(document.RootElement));
+
+        Assert.Equal(ZiarnoRealtimeMessageTypes.InputAudioCommitted, message.Type);
+        Assert.Equal("item_Eh8c5puP9WnDF2ZCs3DDN", message.ItemId);
+        Assert.Null(message.AudioMs);
+    }
+
+    private sealed class Sink : ILlmUsageSink
+    {
+        public ConcurrentQueue<LlmUsageRecord> Records { get; } = new();
+
+        public ValueTask RecordAsync(LlmUsageRecord record, CancellationToken cancellationToken)
+        {
+            Records.Enqueue(record);
+            return ValueTask.CompletedTask;
+        }
+    }
+}

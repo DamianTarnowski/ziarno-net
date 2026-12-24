@@ -1,0 +1,8 @@
+data: {"id":"chatcmpl-15","object":"chat.completion.chunk","created":1794630188,"model":"gemma4:26b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"","tool_calls":[{"id":"call_wl2ccc1s","index":0,"type":"function","function":{"name":"pobierz_kurs","arguments":"{\"waluta\":\"EUR\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-15","object":"chat.completion.chunk","created":1794630188,"model":"gemma4:26b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"tool_calls"}]}
+
+data: {"id":"chatcmpl-15","object":"chat.completion.chunk","created":1794630188,"model":"gemma4:26b","system_fingerprint":"fp_ollama","choices":[],"usage":{"prompt_tokens":277,"completion_tokens":18,"total_tokens":295}}
+
+data: [DONE]
+

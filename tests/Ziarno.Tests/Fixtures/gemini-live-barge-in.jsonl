@@ -1,0 +1,38 @@
+{"setupComplete":{}}
+{"serverContent":{}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAA="}}]},"outputTranscription":{"text":"Historia Krakowa zaczyna "}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"DAD7/+j/5//w//j/BQAFAOv/2//p//z/CQAAAN7/4f/u/+f/6f8CAAMA4P/F/8X/"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"nQNk+8r4rwCEBq4DjP8T/y/83P3h/QIA0gI3AID8iv/vAr7/Hv+u/U0EMgXD+v34"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"kvtSDbPwNgps+8v+hwNoA0n8GQGgAeECigFd+GwGwAFc88IG0APb9cEG+fsN/ycE"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BSXbHA8anReDD4MK0wZ/ALL8H/yD+pf3yfWS9h/2pPXk+OP6bfri/Z0BSgPWBVoI"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"NdZR3Dfdw9ww1CLKtrzutfG5HNJc6zftpezR9CLr0eaL+3AFQQmZFTMiYibNLmw2"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"uv0w/hcBiQM6A+YFMAMOAKUATvzi/Uv8uP3i/Qn/gwDiA7gCuwQkA6cADQE4/xD9"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"qQ8OD7sOUQzgCkELCgt1C6kLlgugC78L7gp2CKoH/QUlA2UD/gEGAMUAGf9U/6D/"}}]},"outputTranscription":{"text":"się w średniowieczu,"}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"rgUYCI0JOQ2oEIYQVRAHD5YO8g4ADd8IkAV8A8f/pfva+FX3pvZA9X/yEvKM8lry"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"7gGLBRf/JAjuAVUEmgEzBNP/igN1ACcB5ge3/xEJBAMjBPgJJAN1Bc8F1ACCBDUA"}}]}}}
+{"voiceActivity":{"type":"ACTIVITY_START","audioOffset":"0.240s"}}
+{"serverContent":{"interrupted":true}}
+{"serverContent":{"turnComplete":true},"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":51,"totalTokenCount":259,"promptTokensDetails":[{"modality":"TEXT","tokenCount":50}],"candidatesTokensDetails":[{"modality":"AUDIO","tokenCount":38},{"modality":"TEXT","tokenCount":13}],"thoughtsTokenCount":158}}
+{"sessionResumptionUpdate":{"newHandle":"REDACTED","resumable":true}}
+{"serverContent":{"inputTranscription":{"text":"Przepraszam, że przerywam, ale zmieniłem zdanie. Powiedz mi lepiej, jaka jest stolica Francji?"}}}
+{"voiceActivity":{"type":"ACTIVITY_END","audioOffset":"7.320s"}}
+{"serverContent":{}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAA="}}]},"outputTranscription":{"text":"Stolicą Francji "}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAHAAYA//8AAAQAAQD7//z//P8AAAQA/v/8/wEA+v/1///////3//n/+//7//j/"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"aPzWAkj+qAK8AVD6WgXj/Y75fQjv/AMBiAAK/kQBQ/6M/3cDzftOAfYAX/x6BIEA"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"X0bUQzg+4jCdH6oO3ADU9xXyuu1T6mrpo+pj61HoC9+s09/JbsOYv6O9h73Vv/7G"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"5P0q/NUIOfQl/6oSGfnA/2H93QScBPf4UP1CBHwEFPsA/wMO0O4nARkYG+q5AUUS"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"ognYCbIKiAq/CfcIKggMB78FnwXfBXcE7wAa/fj7efwd/D/6zPhe+Hr37fYT+MP6"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"7usx7/Pvxe6C8jvxCe/B74bu3PL/8+juaPae/vkGugo4AXz3rOSPu1ejjqKCsdXg"}}]},"outputTranscription":{"text":"jest Paryż."}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"8wAK/78AuADK/g4BwgBS/1D/cwD2/wz/hgAV/7j/FgAM/Y8BLQC3/agBvf2S/or/"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"6vxjCakGBP7w/i0HOQ1eDLoEXgbREjQWGxEbC+oJshGLFUUPqQ3JFTIbmBZCDQoL"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"jgXRA5oBLv/H/nb/of87/8X+A/3K+9X78Prv+Q/6O/qD+dr4/fjZ+I/4u/d19kf2"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"twBK/yIQkODuC9EQXdsOB/UMf9mJH+0RX9PoJ38IIdXyCsP/uvVQ/4EGZwz57t3q"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"8AEH//UAVgPp/Tb6aP2z+1r7EQXtAY7+qAG8AMz+Wf2L/HL9OgHHAWP+jv25/Sr9"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"PAgBCMYEIgMZBZAP6yHbKiIqCSsVKlwkPB0gFpkPkQS69ubqmN1H1DLXb+Di6875"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"8vN4+M0AygTR+b7zzPJO62rxLAf9FHIgGC5fLNEklCVZI+0gGSaYJ0MmySkVKzkr"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"+yOlHm72kOs984j1ZgB8GOMZ/Pqr5fbrZAFhELAUigxD9K3i9PHMC0UUHhQCAijv"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BAAFAAYAAQADAAYABAADAAIAAQABAAEAAQACAAIAAQACAAIAAAABAAEAAAAAAAEA"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"8//w//H/8f/z//L/8f/w//L/8v/y//L/8v/z//P/8//0//X/9f/1//T/9//1//b/"}}]}}}
+{"serverContent":{"generationComplete":true}}
+{"serverContent":{"turnComplete":true},"usageMetadata":{"promptTokenCount":310,"candidatesTokenCount":106,"totalTokenCount":454,"promptTokensDetails":[{"modality":"TEXT","tokenCount":91},{"modality":"AUDIO","tokenCount":219}],"candidatesTokensDetails":[{"modality":"TEXT","tokenCount":37},{"modality":"AUDIO","tokenCount":69}],"thoughtsTokenCount":38}}

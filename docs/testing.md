@@ -1,0 +1,50 @@
+# Testing
+
+## Offline tests
+
+```sh
+dotnet test tests/Ziarno.Tests
+```
+
+About 4,800 tests on each of .NET 10 and .NET 11. They need no network and no keys and take one or two minutes.
+
+Parsers are tested on recorded responses of real providers in `tests/Ziarno.Tests/Fixtures`. A test may cut or damage a copy of a recording to check an error path. Ziarno's own logic, such as the order of fallback models or the limits of the tool loop, is tested with scripted clients and short invented responses. Such a test never proves how a model behaves; that is what the live tests are for.
+
+## Live tests
+
+Live tests call real models and cost money, usually a few cents for the whole run. They are skipped unless you turn them on:
+
+```sh
+dotnet user-secrets set "Ziarno:Providers:openai:ApiKey" "<key>" --project tests/Ziarno.LiveTests
+ZIARNO_LIVE=1 dotnet test tests/Ziarno.LiveTests -f net11.0
+```
+
+In PowerShell, run `$env:ZIARNO_LIVE = 1` first.
+
+| Setting | For |
+|---|---|
+| `Ziarno:Providers:openai:ApiKey` | OpenAI |
+| `Ziarno:Providers:anthropic:ApiKey` | Claude |
+| `Ziarno:Providers:gemini:ApiKey`, or `GOOGLE_APPLICATION_CREDENTIALS` for Vertex AI | Gemini |
+| `Ziarno:Providers:ollama:Endpoint` | A local Ollama with `gemma4:26b` |
+
+Tests of a provider without credentials are skipped. All tests share a budget of 1 USD, calculated by Ziarno from its price list. When it is used up, further calls fail; the last calls can end slightly above it. Change it with `ZIARNO_LIVE_BUDGET_USD`.
+
+With every provider they check a plain answer with usage, streaming, a typed answer, dates written in words, and a tool call in a conversation that was saved and loaded. For the cloud providers they compare token counts with the ones on the bill. For OpenAI, Claude and Ollama they check that a tool call cut off by the output limit never runs. Gemini did not return cut-off calls in our tests. Failover is tested from an address that refuses connections to Claude.
+
+## Recording new fixtures
+
+Set `ZIARNO_CAPTURE_DIR` to a folder before you run a live test, and the test project writes the bodies of model requests and responses there. Headers, and with them the keys, are not recorded, but prompts and answers are. Use invented data and read every file before you commit it.
+
+`ZIARNO_RECORD_FIXTURES=1` together with `ZIARNO_LIVE=1` refreshes the token counting fixtures.
+
+## Testing your own application
+
+Your tests can use the real client as well. Give the test run a budget, so that a loop cannot become expensive. It counts only models with a price, so turn on `UseKnownPricing` or set your own `Pricing`:
+
+```csharp
+services.AddSingleton<ILlmBudget>(new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 0.50m)));
+services.AddSingleton(new BudgetOptions { DefaultSubject = new BudgetSubject("tests") });
+```
+
+`ToolCatalogPreflight.Analyze` checks tool schemas against the limits of the providers without calling them.

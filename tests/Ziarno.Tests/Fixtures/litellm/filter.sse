@@ -1,0 +1,10 @@
+data: {"id":"chatcmpl-Es9tRcOzYlsNRYE2oRqsTwj6I6UiZ","created":1796576449,"model":"app-generation","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"","role":"assistant"}}],"service_tier":"default","obfuscation":""}
+
+data: {"id":"chatcmpl-Es9tRcOzYlsNRYE2oRqsTwj6I6UiZ","created":1796576449,"model":"app-generation","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":""}}],"service_tier":"default","obfuscation":""}
+
+data: {"id":"chatcmpl-Es9tRcOzYlsNRYE2oRqsTwj6I6UiZ","created":1796576449,"model":"app-generation","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":""}}],"service_tier":"default","obfuscation":"izFv0HCdSF3vF"}
+
+data: {"error": {"message": "Content blocked: keyword 'qa_post_control' detected", "type": "invalid_request_error", "param": null, "code": "400", "provider_specific_fields": {"error": "Content blocked: keyword 'qa_post_control' detected", "keyword": "qa_post_control", "description": null, "guardrail_name": "qa-post_call", "guardrail_mode": "post_call"}}}
+
+data: [DONE]
+

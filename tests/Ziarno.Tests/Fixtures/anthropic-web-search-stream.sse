@@ -1,0 +1,144 @@
+event: message_start
+data: {"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_011CgzZX43viQrxmra1i6UJR","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":4,"cache_creation_input_tokens":2880,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":2880,"ephemeral_1h_input_tokens":0},"output_tokens":16,"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}            }
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_01958EXyhYQk7918hUEANtga","name":"web_search","input":{}}              }
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query"}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\": \"Kra"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"jowa Iz"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"ba Rozl"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"iczenio"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"wa S.A."}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":" NIP\"}"}               }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_01958EXyhYQk7918hUEANtga","content":[{"type":"web_search_result","title":"Firma Krajowa Izba Rozliczeniowa S.A. - Dane z KRS - NIP, REGON, Dane Adresowe","url":"https://www.krs-online.com.pl/firma/2957490-krajowa-izba-rozliczeniowa-s-a","encrypted_content":"EpoJCioIFRgCIiRlZWU5YmViMi1iMWE4LTRmN2QtOTExZi0xZjNjMDU3YTMxZDMSDBHde1NSgxWTqWLpKRoM0NH9XHrnS2adK3WaIjAn4zCHYGA/wgkrXQc10EjLpkViNWaLhf1AnNsYezWI9cF1oo5Sgdgdpw4A7V7JmnQqnQiMqkKifzyz0G98jMj4fXS2v8eir/P1ZE95HMyp97Vi67ymn9ak35tg0z6bTz7zTRuCMzrQOtRDABSNLjpBP6MalhFJjt20/iok0mWbJtg4viw3Ef94UPl8LCwxveA8u6/KvCdcPth1eOlK2MKx1Ds/4HUe/9NfWPZvK9STOOG7Lc4VqdFbiiqGE5VnU36zmUkShLtbU+x1THLRr3bB68XZJzbxxqWAMhojClyjtt8afe2M9y+Sj9z6Y/mdQuOnQskw/IKHvMIeSnxa5GZEEU57ezOczwazfq0r8hNt+COX/7y1KSfstAmuosPx1oYVXilJKq+mK5mTWQObBLxKqW0qZvSSH0+5VP9Ho1AH+FDKSClu4CIMEemLY/HcJDJ2JlmCsCW6KcOSE9YHbV1BtdHq4cDYlZGeep7DZzN8PiuWDNJfiCqIduiLucRvH3I8XbrEfykzUo6qU8AXVZtp7ISYGkchg7OMh3B6qNcPGIVG5RKARapacLjhKPZb6Lm133d1C9Iln+38GwSSjsGI9vXecdgV4H5hv/hCZAsGE12IkAEDkLcJUBiW6h2UngEdNAwDZcAB0p6oidmI+nCgVTOIq7tpx/lE4PtRS5Xf2zv1R/vb7Fi+kScik2llDjM4OTj91JzVq1YT00P4suasSFE2MiTDn4azKr/LiEbdIzCzcW/NaNRyxK502/8MJI0BmoAztbq0LzjP08OZWUt5z9sVTEGTQ0NpoFxU8X9dJkPDzoqRrZ0QrDmBzn1G9EHJ0RxP945T4nQ9NzlAbI2AxxEEfUkh3t4V59KEnYQIYNmyNDlRlLk93rUXyD6WLCf+671VJYWRQP+++OObPWc8ybZ/gWjADffbxM59t/4d7RboZpJQBdmhZXhHxPXxabeHKoH15Hbqb5eMMG27qtDXBhztbfzcu3o3ZeMWAEek3pv18tMUNpgKXlfT50G0Exzvy60yvDoIW8b5fA938NZheNRftdI2McrGsOqG5+mQKYP5RLoVvTHbV9S2H9P6Se5ujz9bTOzWwTB08rMYXbP97jWfcm/lG+HxzQZk0yK450STKb3vcwX8I4TqNQPunYFL1C31CoVMtHWo4Za433Q/VKVlE+VVGupXaGbnH1R9OA+RRmUhIGayYyyw8pEvexA9ESulFFXtS2SGyu4OC/9j6Tg29jrwWr3blCn1JuJll+RzHWUKnRa8r8x6jzY3uUG67Fxmw9p1swUv4GYpStGGzNN1fvtLASRYJUVh/sSYbT80HeR+Egwn4H0iUaP25ZrLhnVQjn1/JE/b4slfpi/z433nQEg9AWykPr8bKotgIWPwrhvO7dEs2LcepBvJoiiunXfKFdUK6A7nf16aYPN+QRPYSaLS8eprco5pgcHLes7aDZxOuStF6IMZl9BSdz4YAw==","page_age":null},{"type":"web_search_result","title":"Firma Krajowa Izba Rozliczeniowa S.A. Bankowa Regionalna Izba Rozliczeniowa - Dane z KRS - NIP, REGON, Dane Adresowe","url":"https://www.krs-online.com.pl/firma/1350516-krajowa-izba-rozliczeniowa-s-a-bankowa-regionalna-izba-rozliczeniowa","encrypted_content":"Eq4JCioIFRgCIiRlZWU5YmViMi1iMWE4LTRmN2QtOTExZi0xZjNjMDU3YTMxZDMSDCn+aXEb8VltBMaNBRoM4xgfMbgi6Mwg4dY4IjA2532s4BbPWeqZ3RNOi/R8zxa0bPgaU4s1AqCZSCcvUsyUunVpOWIgO2LY2OsrRk4qsQjl42iby7u2J4kgnDD2t2giVsJ7yAJl9i1Qzh3g76qNUOBJqvxJe+63q8ZMTOTqFDmCVZh1gvFR/7VJ4EMudWxDRQCKx0heP9yMoLzm8W7CdXj0ERQinAFv73UqOSBbKvOiX8CWpnRkm0vXeeGW8a+imTP3OEVYbktxxup6F3tvjHgP9VapnIU3A0qI2lp820lmxJnIEKr23jsc/H/TllMQvmKJuGAZsSibq8m1JylQTtTDEfZ6FR+0IXj7jPxldYbEAj3pUTXcu+irWhlcub2AwygVAXrb2a84AP7jhFXfd2QIR2EcqSb7Mz7LNHWek9nTi+tRPJd+zQrkDvdW+7szL/2e6ve5mzV6+l6BDasB5ToorF9jle9vlzgveO4zivk/bzkKtXW2wnKhWLY7nd/9UFxSMqrkFU+lLeM2aoLiOZudeVT346HBEtOQEgnEIQEjlgcML4i/y79rnAnO8Y0LM2B5Xu87KgGlkAOGSTH//ai2kSy464kpIem8dMqIAbxf/dh1ky4dIIMFeYCiwyI5OwMpFa2uNPvnacCinfDSGRxH51kMaFVP2p84Iz1fN69117TpT8iMgz7CzjAalk9cMl3Ha245eEmHPwMnyNrEV1MBIx19rGUcFcfzzlpgE8lHRl6gssH7M5HpirTRGfByHGrHK94DIl7Q9JK/Qfz3BZrE8uXcny2NZZV1JhFAyuaQqQty2IQSLmFuKPgXDE6kSlE2/BoTETfytglwRy1bVVcLF03RpSGtG2m3inovDKCb8ldIpCSWw6jFyVhmMBILQOjXE0fEpszmIE+6xzwYFtaUqXEURL/5JIvg7CHzl2BUbBS1hnvg9LtXUFRdV0XCksgoYAmMrCGZEw+CBJrosA03ApZwWttdGHThg5ToC8KWA8nO/zFxi+2fbQLywEbSfoCIFil8jec7bqhX5SHIHjPslMs54n0O8HT4LweOU0VsfGy8w581z+NwJQEYiYprvKgYgcmLBBOa9dXHLTFXJUZDbaNGLh/CxPsABGXwfwTFI/DxnSsomVtnUhR3LN/SFN/fHU2s59Hkf6NEGhLAkoN2gDkLZbBAX2IEi/L5Xrjq8UIF8zRlU2F792hyIyKg9EDm993+AsKs8pveL1dsmlyulvOOfzrxt8ZClLxdNJVzoPNQe7zx5Rw5OASi99wc15nHct/ow4mwQ+GLYK1Um8gm+7S3T0MoX7jPE+aD3KFs2nfll/BCyCf+06lFBod7FYlvw2dNqwtxdeCaW4XhWft5m89zgkgs3HHqJrIsfhvGd0cYruS3lq8pAExp+BP2c9go0jPi72RrgKZfak4MjaBlx2MzvD00T0BtJeQ2dMQO//0H2uiUbQGUhnAd2GuOcdatijAdO/RUX45QI1fD++4AFVnQbavrbKBn1MHVuvRuWG/nqDEVeqwMneMKOv1KBBgD","page_age":null},{"type":"web_search_result","title":"KIR: Hub technologiczny. Dostawca cyfrowych rozwiazań dla firm, banków oraz klientów indywidualnych.Kluczowy podmiot infrastruktury polskiego systemu płatniczego.","url":"https://www.kir.pl/kontakt","encrypted_content":"EtQGCioIFRgCIiRlZWU5YmViMi1iMWE4LTRmN2QtOTExZi0xZjNjMDU3YTMxZDMSDLthy03wgOdL0RmW4xoMcmmte2NVxUiny2uPIjCh83P/wVHubzO3hTiuzx0zSe1mQC/YGe2/UGJnkpKGccbm6N0HeIUZH8TqAJf4O1Uq1wUab0ytnevG4l0izQ81Lnob6j61KBGWv922n34hnADd6XNTmAruXy7BeOl6qN88kizkVoFry8XbgRPZTPdZlnriwUu/PpZZPqU79Hy0krxzdwY6QdmHF5k8+J+9c+ZSiTiGRUeBLK4dkl5OmlqQRuCCO8WJ/N7wKwygYgo/XFGKpkEiDwYHhCasKAqwrM+HrpAZln2mHAF5rkbEBZv+L98eh8XV9MRmQdSAkUcJ/PC6+cGFoXHVZGUPuEPfFK6MSvu+z+f0q/z+J60C9zPr+CLgPJ79kFdvnRimiI1L8R9TTrBnlfkirtdL5IxaUrfXTqwwKKeLgvZjPB2lVArHGQzdY3rMDSSubBeyQ73HRiNYEmXM2cXqMcEWK3FWd/yQlWgs6JyUnS5UmD3MDwOAOq+piVZcgWJd9ai26i+zGlm7P7xmV/kZUw47YrMVpkuf/9W72AxszN3bWseIPbbR19A8aVbdlPbTCb566t6bEOdvJjFCcj+BRwH3XjFLlTa2kQ5lM+RbLWHYhpVyPZFiewQO98NWETWaKprWUT3i1QoI+gUTIEPMq7Db8YWrs6o0SuWreQdZ68M5gcR6hRMeuZXKLLIFId5Y8mSL/FjFCOH/7/Cdw5sRAkZIGk16bozwHEVPvkW9SnZZBAuoHQAHZ/Mwh6EwyFP8QXibGdcJZonWYjybcdGUXACKtOzQsLXRoe7tzko0UAOzPRIpvAXgIcR+I+o+pPAhry98mnzcvkjWbuh1riaLK4Tgh/yxeD90cE7cjxjkuSVI9NbcROHa3q0CoQDIZ7vtO1qNzHgZr3d759t03+FXD6tPDb6757ZllaSiC08+THjZgglnOu4S7Wzq7ZhmKiCdn95/7l5NSdn6Y79JzaM6oQ4ODp88Pf/DvlSzmAnWH8LyJFMquW2VyxV30T/Tclaq3vYDTeN26d2EGUePLPBl6nuFPbJTSRwUbsrE6cJi6C30GAM=","page_age":null},{"type":"web_search_result","title":"Firma Krajowa Izba Rozliczeniowa S.A. Przedstawicielstwo handlowe - Dane z KRS - NIP, REGON, Dane Adresowe","url":"https://www.krs-online.com.pl/firma/2712442-krajowa-izba-rozliczeniowa-s-a-przedstawicielstwo-handlowe","encrypted_content":"EuIJCioIFRgCIiRlZWU5YmViMi1iMWE4LTRmN2QtOTExZi0xZjNjMDU3YTMxZDMSDI9qP4C/oiah0TM6oxoMKKszEqn73/dVH8rtIjCKnv/YRXmGcMnt4toZUklM06pZLUkRTrfkviP2I1hQJKn8gI+mHZS8dM5RwpAXdh4q5QgKLNaBNczhD15HlsY/tPcTzujMrMAp75Je42KnY5WaqifNGFXAecVVvWzkQKQweSd7sGuqtVqKP4yV0bKru1Jouf5KOpV3BFmLTrPqiV0f4scz7F309EPMK5eNy+zN7BZWYqJtWMUFCQVScU5CnEBwrJJtQMDhGlukpzHQhl/Kc1wrWd79YIU+QqZTFUED0FQvH6ITleA3ETi/lNgGd04bq6j8VsjkG/r0ebgGQlbrXgtger8MWs7d+p0I0rDEfVx4ePAGKOUVS9gb7+sUMtzYEo+tdXLQD9C666NE3ka/41IVEN9Ajvk6IZSmYFV1GT2nnZadxJzWKrWDZaj80tgtKTmPbkrGoWdKJ8l/Z1x6eAUgx761gRypExR7BMiG2jyF1uhxX9wFe8HCy1W0s44oNNC6ZhSQ1sWQPf3/v3RrkaXcDUnGuVts0Ego+0sfGccZbgBXaKnDp013m6YCwhjzGVNQu7MfkMegNa+BwnI2FC9K8z/EMnEuSERGyGrVbd7Y6ZVKY/+Ied504WjwZzYDfNmDdQ9AXQZYEgJofUjuap6lTQnJEv3d+rG7utccBHUG/qs7Nup/CPWK04LNOijHtR9leJwn1Yi4t0jLATSjZc2MnpN4nCjLyJDfkkDOYpnUv1ntieGo2uM7ASWfGXLIP1+EXa3cGT0ZWJMk9HjkWG9jpOukGNo9/zlzV68xSaqkY3iHk721hKAAxJIhnL+BKfEDfI+CLDvuHL7vMM2uYSS9z1Z8oo7L2WqCwNYJgCyfeUU9Y306OBBiNqmOQLko6GWSQDShQ/gC6DMOBpeavQBlqz+WuMcgYsw8zR7BqcVzqVrBpqE0Ob27Myu9TC8WJuM9eBmeiykRv6VPYHvZEU6Py/jc4ED9VP9j1lg8+zKIbCXSVJj+Y5cYmn0uY5O3mdRe04dFU/PTns4TOSfdDdrn1iKFViaseh4pbqobCihHQsheHuPD1PcNnLiK36XTv98N+WMtUy1dJwgEgiIOf2LYTH6YeYQKI2zxFGH/QgJRtfqftxPiwj7Z0TYRbMkyaO4h/q1IB8BRbRzaU/pNqTVBv+Qr79jAHJcAh4pFI+CRNayylfkwAwJdnGon1kKWOZQiM9wYN1F2Ae5k3HPkFpHYsMFg76oQ72OIygUjappNs508sx0H+TO2v1xLFaUMqVVbnwG98G+R3+drdMuh4zSy4OnhVTkyF5lrK7KXyNKBew0sJJsrGhOBf8BKmFNWO3bOceAbqcp3FWbDbKSVFskZkXK/gEsaQ94nvJwqNdoQTfqLpllSA0PHpRTQs8kgNJwxMzDW67ZciyJUtLmXjNy3Pyrx21wKAEB7X2e1O+MvJCtDL4uE1ix3VslaaK6ZM1yZEJrBuErGNihi83VUx71B4YSYlncZg+d98ReZ5mQzj1jhd9JSWbNRsyaSA7JcWaKXMdS3I6j4gstZRC5JULkEDU3yZkPgs1K8TIfqqayayhXN4PRyHOZfwxvYBDkSS3zfFRQYAw==","page_age":null},{"type":"web_search_result","title":"Firma Krajowa Izba Rozliczeniowa - Dane z KRS - NIP, REGON, Dane Adresowe","url":"https://www.krs-online.com.pl/firma/1350517-krajowa-izba-rozliczeniowa","encrypted_content":"EsMHCioIFRgCIiRlZWU5YmViMi1iMWE4LTRmN2QtOTExZi0xZjNjMDU3YTMxZDMSDGupe4Gevj0mvP/JXxoMn2ohP1AtsTD+8bd/IjAy/fetxk42AxqdcifEd6KM5ejHlYC8cUuv/uPmxQ3ZiLnIAnn5dRlpSHyYS4+p0u8qxgZ5iGJ6qkjWthl2M9k6mWg7ZciT+XWD6aOgS65l7toqxLShzuJyveoSOTFdvbgyQsXFbiO6QN2/cjeOiIMRB8RwG3SQj2FS/hfbW1DptvfFt4B6klv1d3VG31YrBHMnIbub/sMh6tMhlEHMuk+7ZFAbIvdPxqWFkauZXhEOOuT9mUnKyPHWelnhWr3+FKl1OMcvqRSUbwpR8DRU6uI3AZOzrZ0kwo3Fv5lUeGnWz57jdefgstgn+pMoVipNN9gLWjTihr9KAi5m3ULCPa4a6o8dBzcCZPwTe8p0d/mkgbu1XUTlyf/qXBja2c3Rh/C6sMYRBnJs0fcd2W7kNJes+U81ZH9tnrMOE5ikJ0oinrA/6hRs9U1hDXVA3LHk5sucot1WlqhjoOdz1k6qDxO06JGuF6T7Tmx/wFQlfOWmkgreRHbYV1pVWBz0M3hrMnHle/EfLvImW3ogpPD1dIFS/6xJLQQYdO5EWkZjWp2pgwOrTusyZ8ReZ4Tqa2yeJ3zDGT6XTtt/JMRlTv7PeC2NdyYklWFE5vBumgcdZ3mSp8qTGLw5TFCwhDVTTFYjKHAHqkeaq2G37QiAHjXlAZ8kfldna7himQMjvrYGIzzjwUbfXVrMIHVz64UT2YLiU2xceuxZKKRXdAa+RtvQy0jnclpcCo+ZqTx3MkG61krElaXjw2WiHWk+wE0DnS2n1IUpWNUC4pzaNCv/sXru60BrVXKu1gQYB5JUgfCGId1ucgK13Fxjs2HHyY2H89sYllwbOG1rDgW4jIDX73PZrmzJr2sQYpoMpLN/6Cbe1ZKmdAlCPkePjiRUA+DI+b0qJcbCq5xHe/KLFVuUEvXBtwFZC55/qyD4ht8tW/hj6ilEOifT7YDWtMUSjVfa7vAGIr9tcbxZ4Xm1suEZpcVwsF/OkbtyJt5F9fa9q9DJfbSHdDG1WgnKbKeK/uMsXO02nqD07I1tOPN/dAV7uRUXv6iW2Ed5lTH6kFA40tszkPH2e7bjv/YV/8twNWwTYoztNM5XxmPalcmQI8GEjGj5rcJhrLTRKXhDSgm2IIj+JpdrIloLxWqfekmipLWTqvj5F283UJXrukz7fl2Y8VxMxCVkh+0FD9I2E32DGAM=","page_age":null},{"type":"web_search_result","title":"Kontakt - Krajowa Izba Rozliczeniowa Warszawa - adres, telefon, przychody, NIP, KRS - GoWork.pl","url":"https://www.gowork.pl/krajowa-izba-rozliczeniowa-s.a.,1002574/dane-kontaktowe-firmy","encrypted_content":"Es4JCioIFRgCIiRlZWU5YmViMi1iMWE4LTRmN2QtOTExZi0xZjNjMDU3YTMxZDMSDPKq/MuVtk8vJHUZIRoM09iDBQoe8b6ECzFCIjAhLZ/AwS8Idm9PyrJL32dctHd34qagtRv7O6zRJr2g6ACZhyGHCNPY/0McPJW3tgkq0Qj9iM7NOXnsuD7AcEJ8vLfr2RQvuzR0x+AF50jdZE7P1nycvNEMLe5uG0h4tQfoSwREJvhBVfIJ5hzSvKUgsz3L+umLmtcMhW/tTACKshcVxz3yrJYBbj/Pf1eYpkCrCzE1/XMCCWGCWxREIlpaeAZAsMH39Zj6+4DMpklpmdcQrlYPrMa8ioLPPY5uwmm+XyzBe8L2O/gNPEAcnUSCpFUtuALY1MV9+MLHYB0cYwYbvNzXas1RwRGgjg7yKHGxC6jPKKch1+06tJmdAowCJoCNty5VH7j0/CjwTZooXCJwdAygTPSKi3oqmxzQLJU6fEu0qCBYGRUktjFQnV/fp+qzPhyPU0CBDEJsnyOzBGZmBa1t2ZhKuRKyQSBRzUZZvZe7S/+8K7568aasNg5JueKtkjkd+4Pudghd917R89l0qgRgloU/jQ9hBdoyonFfgnuFF1LcnYSrpxaTI+j+WsonMw7B4zjGf3U9SHfP3AP3k6g9qT2TTdT4lDnRHHFWwIrtu/Pk8djVL0W8sUid9nE0bJou8EygwtvLOTmCFxo7UpVKzTuVGcoDQaGVFzRPmgeB1usaYtjdlAeX8SZn3HKu5FjqPomR0DFVj+p5/0ne7X8KycsdWxVst7bKnXQchpIpD9dtdw0aQ51p8QEU+B5Tv+PNFUWFEI32FKHppk2igrdSR4TKtbeuXTo2pXP7eHnS4ngNFH7M4XcdF1DSDMj7/2Bca+MnJhSfv/yiF3dzwvCB9TRu4o4gKr3qfHw3+MB35VHK7pjKB+0agPGJ3IsixQ2tn3b+2NEnzVX6r5ICn5fEczovcITnKN1kZAbuOk4y51yo4w04uVaMW+oNSmSYOGH8jFl5kfvXVD4MIJlAh2Ol50O3hQwnCQ7xn3jC7LeKV2MydnHQbiR9+TSERXukRnVOLKu1HPAw7BOOdLap543cmVUvCtH/6SsXGO9CkPK29blgZkxFJSxl32nvTj93soDta8E61/54n99WbRoh6wBjFfqulwgMcDqbYJ4+ZTiV1Sx+ic3Jar17l1oKFpleOk+D29LO+xL93AKvGywE6kipJZacSzEaiahD83TsbsBR3rbyyzGHRYPrsvPrCQaDLr4kgP+IuDLZDFjH3YOeIVD+eEG31E4iSqquEaVvh6fQ3YvpeEVJ7G2OkNwPJhzUknxhE+8H0SH/SYKBOYd7WT6mkxNrJSglO4Ox2EXgyWixyhWw3qzibQb6NzZx5pToHdRUPKt3HxdhEKye+ak/x/YBU89+V/5Z//DNMUzQGCo745MenhChTTXmVrR9rVpFp1hB+TfYeIbUECyrkfp8PiWlZDJTmi/q7iGeMaVOmYCyZcKFQCObM5dtpaH3OwaGdBzoJNjyl0z/nK/Lw+p2rmCLufVPUxFSbumuMvfv1uR4p/TerPEONlrp+9gd6n4XuKdgyCpC68Z54hTgtBFQ9GwozZ6J98ijLn3zNdMJBY6+GAM=","page_age":null},{"type":"web_search_result","title":"KIR: Hub technologiczny. Dostawca cyfrowych rozwiazań dla firm, banków oraz klientów indywidualnych.Kluczowy podmiot infrastruktury polskiego systemu płatniczego.","url":"https://www.kir.pl/o-kir/akcjonariat","encrypted_content":"Es8FCioIFRgCIiRlZWU5YmViMi1iMWE4LTRmN2QtOTExZi0xZjNjMDU3YTMxZDMSDF6Siiv1XYp+aSVvSxoMASa8Yqyo2v2fluquIjD8VWHOCFHUpg9mkKLxv47dZuIvcz0xGBdv+5x7mScL6UVueeKFyzt8wcNp6Co+0pYq0gR5WZxJsdTlTxLoBJQKkkObmbVsFz05ktUFUeYCDjOrOHM8pZYHAwlB0m00WNBC/ZVcsbszhZnb/ezcEkj2xZ3c+nr0rvC85Mi/y3w9hrFSdK0KguStSP4FJDesG03cEMZFEy8kWU854JIihfkzFhMniZ67qAxAaAU5Hsfu3e40zyyEnqvLw5T3c2lyDJMhH18YZQ1uNJkQXefUyBK+Egbu8soayeIkWVSrdXlpi8ckud8vLXQCdYK7Jgz2+zAoYooiRLfFDVZymoj5rMVzw0/7MJES1roTWC5QhFJVmornQTtm87Th1mpZlqmlhvx5o8TsFdUINDogd89YimKSdA8+5w3HXlEqYKdmPdVApSyvFMRGEy7ng+k/C6z1hRE8CGtbdAo1rhV9FbW3i7e4qclTrgu/Q6NIB8fO5aGwhCEL1YxtR7EcLmizNbywLar6olOedeAATnnYuUXTOR7GRibr8GL1NkJItYAwkkbrRE7bklu3wBcyYJCwdJ3LqnWQScaxtRWuwRom1WJCIFIPErMb9YQDfeQyWGXWjbrnGiiKdiZdoE/lO8xIpHvz/pUZhwqem0qdg1vJfmQS1s8MDjxmQdxuuPdZWv2SPyBUvA7HFxoAyiMmntsFG1/uvh6p67HjXd/FyoB2g59mgQef5LfY9VdFel8HrLLNYcXAHo6s6nLLwC8tSA2tFIHPEwpGbKvsYEyoB1MwW+zqozJwqf/X89f5o/p5qSl/Zy/tp9X51tuvUcQ7HrFvADQDqKW/fYBDtLeyKWO1yX3TN12ldQjWhhUYAw==","page_age":null},{"type":"web_search_result","title":"Krajowa Izba Rozliczeniowa s.a. Warszawa - Wykaz Firm","url":"https://wykazfirm.com.pl/krajowa-izba-rozliczeniowa-s-a","encrypted_content":"Et8ICioIFRgCIiRlZWU5YmViMi1iMWE4LTRmN2QtOTExZi0xZjNjMDU3YTMxZDMSDBT+7vCH6lzHLZwa0RoM2HUyNXvQucKNac95IjDMMKkCTRseJzdC30eyVxOU1yFEMpBEikOYqcQzl6NfQkIWmSvtHoLJxn8gQz5JF08q4geDIEexkldTeGE+3+UFPfrjpg+t9RoYqrE9MpZRtDR0dbJYdoaQpDuOa7YTAcwrx+TDhY0nmWSXG+NvPwSlqK1kxJNPrXnQF013SPBS12BsqPfUI/v8mos9K7q+vInec+QnweT5Z6cynt+/A0T1He/TNEWL/XMGA0I86shxcY0m0ngVii1nSmpu+RHuwxE/EMZic0AFT+wgW74rhsBl0qC6zFlV7nVpLCj2EgkGf/tYjn7RAa8mwzE+fGF4cOQ6OFlP6aGMJe1cpxak/42JIMGRb5G5BvBN73/COMCuxxsjTLZ/loFPx9HmD+077uVfPJ0m5dSA0fe+WQX54/K+9s9a/GrA9X5MNezK+4nDp13poV/cthPH26PUu1XK7lBXauFmiSkWau2K8oJHAMR2CbtZhmAJDut6GBsk5AKyZBzh7sZ388OfAYSZY7QyPVCHZD0s9opXJHJ6AnWkihvIiJCTR7ZZW02DKp/26VgSBZ918HiI1dKzEzQ3GEjHgptXt2Jg9XIw2Z5Vgo8N7Jzp6hT5OAq3D4LDr5/pt1fc/czzhtrm7CK96vpNCGhRfqi1B0n3OxWjvFlff9J3tOuce+RrTwn8Lm27luUn4p4n09EH8XYDbwEi+j8xtw5TOrzsunHCaqsoTxMAMihFs22m4iuwsMMVfrF5v4gvMRC6Sj2l3oTcXzYPxlUK1JSPuJiIrFYLjxH+Qc2qMsQehU2XiI4dNkyHLpE7yYWtBdjif1Usntd+E/p5XdNpl6XE19BzDHRnh9TPX+UrMB4jT3H3czR4xpzEiTEkqauhP4lHk08QXCMyp3AK7NTyEpqxXSENM8w/ujWwwlsJkyx1CQwotkNVYlyf7UNneD476j4PLoWZMMWB7z+dtyYKvov6Z1oxP4xZj6h/FnWWlbP3QckTwwrraFihzYdf8lMRWS71hgd6QZHj1bKXjtfoShrOI44HtEsWHZGXGANTRQ4kv+BTknQ4HZizyMplVo484wCvoixMf9TBJkCRrtLJ0A7TOyUvSBuXngA+hd4JNoUL8aKfcTJgM3nYYuSLR94PfTsu+EiCP6eys61VVkfj2X0pd1AOc2RlOKRx79QewRVAXLgLPNIH7tRQcSZcWubscMayHHis3Kt0vYK9Q0F3lmMCCJRC6lpsLyrqbqjpB7BJDD64BShnaP7MqitN7j7ngXd3BQP4yQhXALjYazxk0mhsZjj0bisq+S4s7Pg6mlCo98y2uqSloWDyXfjkBEqTTOwrwA48brusgVADiB3XEWpfvwdlvVj8JRoA+5VOHP4d08QQbN63N8SM6YDV4c/p76h8zHTRbqSBGAM=","page_age":null},{"type":"web_search_result","title":"KONTAKT","url":"https://krajowaizbarozliczeniowa.weebly.com/kontakt.html","encrypted_content":"EqkDCioIFRgCIiRlZWU5YmViMi1iMWE4LTRmN2QtOTExZi0xZjNjMDU3YTMxZDMSDJWhjSsVyEgOHHV9ixoMJohc8aSfA3xY6YSGIjAbbE8Zpz18tHdVpL6lU3YLscONVuQRDCpUCbVwwrreSO4JoxMLBF5ZvdkG29g/5K8qrALKwhZbGADagpBzdH1qEa72cRtHyxlDi7mKebzD2q4P4jMqQ7PGsNTFNg0SOxCKh9W24+DXeBwAZu5/spbx5qB7mFxHzkB2o8iJvH7extmKxbMz1sdqCaTBaIZVj9Q5Jn6BpCx1ZEohpgQ2bKP9eXQr/WFYyvAoNx2qDaS2T5uiAwC0ZAITULhROx7XEkKfj4wqqdj30b6kZ9fU+Spn0wcNSt2DDkanPeqGa69MIkyln8vp/QHw/mWHm0UgcOBOUj+JVfuwG0wuPKn2zgGFCuH6KKS+IFSXemvXNofPGuwg5DKIJqnWbm3JJrlcjk/D27MPSocl5uPazjwFo/zFqHgXi99Y6ceZlJ2ihzY6qbsH0fBDoiwAVS29FJHVLFcPH+/XFjR/MaKuHD3IB+wYAw==","page_age":null}],"caller":{"type":"direct"}}   }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1   }
+
+event: content_block_start
+data: {"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":"","signature":""}              }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":""}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"CAQShgYKEAgTGAI4AUIIdGhpbmtpbmcSDMF8XqsCwg862AEq5xoM9LUCarIRX1Jx+iM3IjDiHbaDZfi17atKWqh83RRmgmlir6MujGYNPi1E2Yr7fRaU1nlhTaPeRTZT55NN6c8qowUtwvtPFoSljtFsHszEAfuwwueuRi0mmwxWMpHHIldTsEBr7iMj0Bg/83Ii1pvHhCSMKdHq7bS4w9FJWlrQlHI7aLD2GNJIyaco0pNVnkxha/K3AKUtRJoRZG9rrCvdfCCALpUgfioP6NSWEfOsgnntoF3xlnOzLvKAwb3LCoCZzAoO34coV62TCpHxVjlJ4v+f2IaY7PFIyTWJcRbOvi+FjVFb2vXEulZsXnyl/zvnHzucRodTTOwo7YbidTKdG2kznhoOMeZI1yFYY9kQEpl/3SYRoC6ncPNx/q5O2E6j8RvLZHU6LTE5uieK5oSylnUk3dQEmRVpYaFFNkHJFfaV6RbAIzTlcJw5tff8G57y8Tg1PzSyjf7PdhyQawj2O3/ZULSvFNZgl70aNX6VrNLQv2+unvhYJRS2F1hzs4b79Z+wR1oWShv5lBTOvjLQ0ObfjEFtfugxaXfnDj1mzxKsqmvifHmQF5Rqb5obLwGP0Dpwom68tYhACse8eqDeUBOtTPSTBmCmW8V4TEY5/0pMelo2Yl/stc+qORhZMMR6jHirg7gBDn+EpsuZWIfPNZn0Hbb2vqWbH7AT25tCEmX0wPOr3Cy0yIbitKLleoEREVoFw0ogBvqKYGQTFa8WwhVQbpfztncAxSdELXrnId3OVHEcTiwxLM0gt8vS1aae/ExqyCkl6lVDXT0F1D9NV/t4L5ufT+s9YbH8OQ31wR82OBl1hG18cothgqIyI7+BTxZNoMWySrGEpeys0TZ7TFoKOYg0Y/fgxBnLJI0gJkpgCPbRY3VJVRodCjv5ZA7pnF4kMQ3WBTNtjxItW52cxnEhDm1rpAxcZg6W4HOo3kNPPXei17QscmZUX6XyKTXVHNeexhXMvYhQoYYowKS+xlR/SXgYAQ=="}               }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":2    }
+
+event: content_block_start
+data: {"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"N"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"IP sp"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"ółki Krajowa"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":" Izba Rozlicze"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"niowa S.A. to"}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":" "}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"526-030-05-17,"}       }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":" co"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":" pot"}       }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"wierdza "}            }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":3       }
+
+event: content_block_start
+data: {"type":"content_block_start","index":4,"content_block":{"citations":[],"type":"text","text":""}     }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":4,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","cited_text":"Krajowa Izba Rozliczeniowa S.A., zarejestrowana w Sądzie Rejonowym dla m. st. Warszawy, XIII Wydział Gospodarczy Krajowego Rejestru Sądowego pod nr KR...","url":"https://www.kir.pl/o-kir/akcjonariat","title":"KIR: Hub technologiczny. Dostawca cyfrowych rozwiazań dla firm, banków oraz klientów indywidualnych.Kluczowy podmiot infrastruktury polskiego systemu płatniczego.","encrypted_index":"Eo8BCioIFRgCIiRlZWU5YmViMi1iMWE4LTRmN2QtOTExZi0xZjNjMDU3YTMxZDMSDE3AzJK0T5Ozw6DeYhoM6XBlpk2b1RZ3V2YKIjAJrbbTJgSUTUNW3vy9/XPfuP8UXRupNZhhIbop0r9LScpKSQTcOkCvzbyB638rTnQqE3rGFSz9OCDxTNKPzmpVi+SD9AcYBA=="}}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":"o"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":"ficjalna"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":" strona KIR, g"}             }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":"dzie podano"} }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":" też"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":" num"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":"er KRS "}     }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":"0000113064 i REG"}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":"ON "}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":"012105474"}      }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":4 }
+
+event: content_block_start
+data: {"type":"content_block_start","index":5,"content_block":{"type":"text","text":""}             }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":5,"delta":{"type":"text_delta","text":"."}       }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":5 }
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":6,"cache_creation_input_tokens":9757,"cache_read_input_tokens":2880,"output_tokens":237,"output_tokens_details":{"thinking_tokens":65},"server_tool_use":{"web_search_requests":1,"web_fetch_requests":0}}           }
+
+event: message_stop
+data: {"type":"message_stop"         }
+

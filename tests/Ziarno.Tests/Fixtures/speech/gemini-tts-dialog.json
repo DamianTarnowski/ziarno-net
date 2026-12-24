@@ -1,0 +1,43 @@
+{
+ "candidates": [
+  {
+   "content": {
+    "role": "model",
+    "parts": [
+     {
+      "inlineData": {
+       "mimeType": "audio/wav",
+       "data": "UklGRhT9AgBXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQDfAgAAAAAA"
+      }
+     }
+    ]
+   },
+   "finishReason": "STOP"
+  }
+ ],
+ "usageMetadata": {
+  "promptTokenCount": 19,
+  "candidatesTokenCount": 123,
+  "totalTokenCount": 142,
+  "trafficType": "ON_DEMAND",
+  "promptTokensDetails": [
+   {
+    "modality": "TEXT",
+    "tokenCount": 19
+   }
+  ],
+  "candidatesTokensDetails": [
+   {
+    "modality": "AUDIO",
+    "tokenCount": 98
+   },
+   {
+    "modality": "TEXT",
+    "tokenCount": 25
+   }
+  ]
+ },
+ "modelVersion": "gemini-3.8-flash-tts",
+ "createTime": "2026-11-06T15:12:18.072858Z",
+ "responseId": "Uu7tapq5BOafg7QP7fyG4QY"
+}

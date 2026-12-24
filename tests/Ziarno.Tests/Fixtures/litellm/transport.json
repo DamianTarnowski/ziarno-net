@@ -1,0 +1,57 @@
+[
+  {
+    "case": "upstream-rpm",
+    "status": 429,
+    "body": "{\"error\":{\"message\":\"litellm.RateLimitError: RateLimitError: OpenAIException - Rate limit exceeded for REDACTED]. Limit type: requests. Current limit: 1, Remaining: 0. Limit resets at: 2026-12-06 16:26:17 UTC\\n\\nLiteLLM: model group 'qa-fault-quota' failed with the error above. No fallback was attempted.\",\"type\":\"throttling_error\",\"param\":null,\"code\":\"429\"}}",
+    "headers": {
+      "x-litellm-call-id": "b949a075-ae29-4e78-be07-7f7f6a9de46b",
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "upstream-500",
+    "status": 500,
+    "body": "{\"error\":{\"message\":\"litellm.InternalServerError: InternalServerError: OpenAIException - error injected by the test proxy 500\\n\\nLiteLLM: model group 'qa-fault-server' failed with the error above. No fallback was attempted.\",\"type\":\"internal_server_error\",\"param\":null,\"code\":\"500\",\"provider_specific_fields\":{\"code\":\"server_error\"}}}",
+    "headers": {
+      "x-litellm-call-id": "53c8e729-fc75-4690-a935-07da4532a8c9",
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "upstream-drop",
+    "status": 500,
+    "body": "{\"error\":{\"message\":\"litellm.InternalServerError: InternalServerError: OpenAIException - Connection error.\\n\\nLiteLLM: model group 'qa-fault-drop' failed with the error above. No fallback was attempted.\",\"type\":\"internal_server_error\",\"param\":null,\"code\":\"500\"}}",
+    "headers": {
+      "x-litellm-call-id": "f6d41098-4dd7-4b79-aee1-c26fa6a225e0",
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "upstream-timeout",
+    "status": 408,
+    "body": "{\"error\":{\"message\":\"litellm.Timeout: APITimeoutError - Request timed out. Error_str: Request timed out. - timeout value=2.0, time taken=2.0 seconds\\n\\nDeployment Info: request_timeout: None\\ntimeout: 2.0\\nstream_timeout: None\\n\\nLiteLLM: model group 'qa-fault-timeout' failed with the error above. No fallback was attempted.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"408\"}}",
+    "headers": {
+      "x-litellm-call-id": "da929ad5-716d-4b6b-9dea-14a247006200",
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "upstream-499",
+    "status": 499,
+    "body": "{\"error\":{\"message\":\"litellm.BadRequestError: OpenAIException - error injected by the test proxy 499\\n\\nLiteLLM: model group 'qa-fault-cancelled' failed with the error above. No fallback was attempted.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"499\",\"provider_specific_fields\":{\"code\":\"error\"}}}",
+    "headers": {
+      "x-litellm-call-id": "349697dc-1fef-48ae-8de3-75c5dc50ca3a",
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "group-third",
+    "status": 429,
+    "body": "{\"error\":{\"message\":\"No deployments available for selected model, Try again in 30 seconds. All deployments for selected model are in cooldown. Passed model=qa-fault-group. pre-call-checks=False, cooldown_list=['qa-group-drop', 'qa-group-server']\",\"type\":\"all_deployments_in_cooldown\",\"param\":null,\"code\":\"429\"}}",
+    "headers": {
+      "x-litellm-call-id": "5075b34b-cad4-46e9-98d1-2a4ac3f3a2e9",
+      "retry-after": "30",
+      "content-type": "application/json"
+    }
+  }
+]

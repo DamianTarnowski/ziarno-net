@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>OpenAI and Azure OpenAI provider for Ziarno over the raw Responses API (no SDK): store:false with encrypted reasoning across rounds, strict tools, structured output, streaming, web search, embeddings, batches, speech, images and Realtime GA voice over WebSocket.</Description>
+    <PackageTags>$(PackageTags);openai;azure-openai;responses-api;realtime</PackageTags>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- The Ziarno provider contract is used without InternalsVisibleTo (ZIARNO006); live voice uses MEAI001. -->
+    <NoWarn>$(NoWarn);MEAI001;ZIARNO006</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ziarno\Ziarno.csproj" />
+    <Compile Include="..\Ziarno\ZiarnoDiagnostics.cs" Link="ZiarnoDiagnostics.cs" />
+    <Compile Include="..\Ziarno\PartialEmbeddings.cs" Link="PartialEmbeddings.cs" />
+    <Compile Include="..\Ziarno\BilledUsage.cs" Link="BilledUsage.cs" />
+    <Compile Include="..\Ziarno\Providers\RawRequest.cs" Link="Providers\RawRequest.cs" />
+    <Compile Include="..\Ziarno\Realtime\FinishedResponse.cs" Link="Realtime\FinishedResponse.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ziarno.Tests" />
+  </ItemGroup>
+
+</Project>

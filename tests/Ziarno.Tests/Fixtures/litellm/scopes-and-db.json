@@ -1,0 +1,32 @@
+[
+  {
+    "case": "team-spent",
+    "status": 429,
+    "body": "{\"error\":{\"message\":\"Budget has been exceeded! Team=612b5db4-4d39-4abf-a7f3-5fe73d9029e7 Current cost: 1.95e-05, Max budget: 1e-08\",\"type\":\"budget_exceeded\",\"param\":null,\"code\":\"429\"}}",
+    "attempts": 0
+  },
+  {
+    "case": "tag-spent",
+    "status": 429,
+    "body": "{\"error\":{\"message\":\"Budget has been exceeded! Tag=qa-low-tag Current cost: 1.64e-05, Max budget: 1e-08\",\"type\":\"budget_exceeded\",\"param\":null,\"code\":\"429\"}}",
+    "attempts": 0
+  },
+  {
+    "case": "user",
+    "status": 429,
+    "body": "{\"error\":{\"message\":\"ExceededBudget: User=qa-user-zero-2 over budget. Spend=0.0, Budget=0.0\",\"type\":\"budget_exceeded\",\"param\":null,\"code\":\"429\"}}",
+    "attempts": 0
+  },
+  {
+    "case": "unknown-alias",
+    "status": 400,
+    "body": "{\"error\":{\"message\":\"/chat/completions: Invalid model name passed in model=qa-unknown. Call `/v1/models` to view available models for your key.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"400\",\"provider_specific_fields\":{\"error\":\"/chat/completions: Invalid model name passed in model=qa-unknown. Call `/v1/models` to view available models for your key.\"}}}",
+    "attempts": 0
+  },
+  {
+    "case": "database-cold",
+    "status": 401,
+    "body": "{\"error\":{\"message\":\"Authentication Error, database query failed: error returned from database: database \\\"litellm_test\\\" is not currently accepting connections at line 353: database \\\"litellm_test\\\" is not currently accepting connections at line 353\",\"type\":\"auth_error\",\"param\":null,\"code\":\"401\"}}",
+    "attempts": 0
+  }
+]

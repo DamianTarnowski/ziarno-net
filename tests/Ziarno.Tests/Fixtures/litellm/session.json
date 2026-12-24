@@ -1,0 +1,11 @@
+{
+  "case": "agent_session_budget",
+  "status": 429,
+  "error": {
+    "message": "Session budget exceeded for session qa-session-15e6f0688be241738e30fb52f231582d. Current spend: $0.0000, max_budget_per_session: $0.00.",
+    "type": "throttling_error",
+    "param": null,
+    "code": "429"
+  },
+  "headers": {}
+}

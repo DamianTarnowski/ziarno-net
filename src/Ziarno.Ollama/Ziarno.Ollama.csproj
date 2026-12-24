@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Local providers for Ziarno: Ollama native chat/embeddings, whisper.cpp speech-to-text and Piper text-to-speech.</Description>
+    <PackageTags>$(PackageTags);ollama;local-llm;whisper;piper</PackageTags>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- The Ziarno provider contract is used without InternalsVisibleTo (ZIARNO006); speech-to-text uses MEAI001. -->
+    <NoWarn>$(NoWarn);MEAI001;ZIARNO006</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ziarno\Ziarno.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Ziarno\BilledUsage.cs" Link="BilledUsage.cs" />
+    <Compile Include="..\Ziarno\Providers\RawRequest.cs" Link="Providers\RawRequest.cs" />
+    <Compile Include="..\Ziarno.Google\SchemaEdit.cs" Link="SchemaEdit.cs" />
+    <Compile Include="..\Ziarno\PartialEmbeddings.cs" Link="PartialEmbeddings.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ziarno.Tests" />
+  </ItemGroup>
+
+</Project>

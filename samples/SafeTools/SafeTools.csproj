@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Runs as a normal program (dotnet run) and as a native executable (dotnet publish -c Release -r <rid>). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Ziarno\Ziarno.csproj" />
+    <ProjectReference Include="..\..\src\Ziarno.OpenAI\Ziarno.OpenAI.csproj" />
+    <ProjectReference Include="..\..\src\Ziarno.Anthropic\Ziarno.Anthropic.csproj" />
+    <ProjectReference Include="..\..\src\Ziarno.Generators\Ziarno.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

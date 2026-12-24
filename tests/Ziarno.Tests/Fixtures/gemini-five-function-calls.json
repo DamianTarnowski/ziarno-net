@@ -1,0 +1,80 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "name": "otworz_skrzynke",
+              "args": {
+                "litera": "A"
+              },
+              "id": "call_16132959127760366013"
+            },
+            "thoughtSignature": "AY89a1/dBQla9w3252XokyN8yVVYDBeCFIyU7+w3MTA8BHDJZu/SutBS6BMMWOs9IM8FS6WkvSkzyB480Bf1YdN53gZPdQ8ttzK0S/8WP2UnKG6pPeb5wk/8IU/jKLVtR1GSv/dgYtXE9gakxUU1M+vMM7gG5uYxtqM6Q/2N0O6Ii0MZup4XfJx4jrX31fs27Lpnga025QzKEfI9lO+ZZ9obwhaIop+8Z1VPfQu8cOlemNHA2gxvyjOzx+sUkiEkuBVl0jmI3qkt7Bn1uEm0AzdT7xgDyEsqGpziaGKG12pX7znSs+iiSewNRN1GE88jmi5z7G/DA30W99J4KUAw838VvcCnurhYSn7ErDM="
+          },
+          {
+            "functionCall": {
+              "name": "otworz_skrzynke",
+              "args": {
+                "litera": "B"
+              },
+              "id": "call_16132959127760363854"
+            }
+          },
+          {
+            "functionCall": {
+              "name": "otworz_skrzynke",
+              "args": {
+                "litera": "C"
+              },
+              "id": "call_16132959127760365791"
+            }
+          },
+          {
+            "functionCall": {
+              "name": "otworz_skrzynke",
+              "args": {
+                "litera": "D"
+              },
+              "id": "call_16132959127760363632"
+            }
+          },
+          {
+            "functionCall": {
+              "name": "otworz_skrzynke",
+              "args": {
+                "litera": "E"
+              },
+              "id": "call_16132959127760365569"
+            }
+          }
+        ]
+      },
+      "finishReason": "STOP"
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 82,
+    "candidatesTokenCount": 110,
+    "totalTokenCount": 259,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 82
+      }
+    ],
+    "candidatesTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 110
+      }
+    ],
+    "thoughtsTokenCount": 67
+  },
+  "modelVersion": "gemini-3.6-flash",
+  "createTime": "2026-11-06T11:42:07.523014Z",
+  "responseId": "D73taob2H5-xg7QP_pu4sAI"
+}

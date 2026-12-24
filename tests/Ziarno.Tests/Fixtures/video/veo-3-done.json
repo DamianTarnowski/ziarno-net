@@ -1,0 +1,14 @@
+{
+  "name": "projects/PROJECT_ID/locations/us-central1/publishers/google/models/veo-3.1-fast-generate-001/operations/f6bd2b83-b43a-4abe-a413-4e85a6c44474",
+  "done": true,
+  "response": {
+    "@type": "type.googleapis.com/cloud.ai.large_models.vision.GenerateVideoResponse",
+    "raiMediaFilteredCount": 0,
+    "videos": [
+      {
+        "bytesBase64Encoded": "<11334740 znaków base64 — usunięte z nagrania>",
+        "mimeType": "video/mp4"
+      }
+    ]
+  }
+}

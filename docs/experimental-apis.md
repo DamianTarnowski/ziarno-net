@@ -1,0 +1,43 @@
+# Experimental APIs
+
+Some areas are marked with `[Experimental]`. The compiler reports an error with an identifier such as `ZIARNO012` when you use them, and you accept the risk by adding that identifier to `NoWarn`:
+
+```xml
+<PropertyGroup>
+  <NoWarn>$(NoWarn);ZIARNO012</NoWarn>
+</PropertyGroup>
+```
+
+Experimental does not mean untested. It means that names and signatures may change in any version, also in a patch.
+
+| Identifier | Area |
+|---|---|
+| `ZIARNO006` | Building blocks for writing your own provider or store, the integration with a LiteLLM gateway, and a few smaller types such as `CompositeLlmBudget` |
+| `ZIARNO008` | Evidence of AI operations: `Ziarno.Audit`, `Ziarno.Evidence` |
+| `ZIARNO009` | Durable journal of tool executions |
+| `ZIARNO010` | Drafts of writes that wait for approval outside the conversation |
+| `ZIARNO012` | Assistant context: what the user has on the screen, allowed application actions |
+| `ZIARNO013` | Saved state of an assistant turn |
+| `ZIARNO014` | Usage totals kept in memory |
+| `ZIARNO015` | Streams that run in a captured `ZiarnoContext` |
+| `ZIARNO017` | Catalog of typed UI widgets a model may fill in |
+| `ZIARNO018` | Generation with checks in code and a repair loop |
+| `ZIARNO019` | Video generation and narration |
+| `ZIARNO022` | Reading the `ToolContext` in a tool that you call yourself, for example in an MCP server |
+| `ZIARNO026` | Registry of running AI work, used to stop it before an account is deleted |
+| `ZIARNO027` | Recognition of Polish names of people and organizations in text |
+| `ZIARNO028` | Checking the results of a batch against the list of its questions before you store them |
+| `ZIARNO030` | Managed identity of Azure App Service instead of an API key for Azure OpenAI |
+| `ZIARNO033` | Agent runs that survive a restart |
+
+Numbers missing from the table are reserved.
+
+Speech, images and realtime voice use interfaces that Microsoft.Extensions.AI itself marks as experimental (`MEAI001`).
+
+## Your own store
+
+The stores in the package keep data in memory. When you write your own, for example on a database, copy every property of the record you get, also those you do not use. Several of them protect the user:
+
+- `IAgentRunStore`: `UntrustedInputExemptTools`, `ToolProtection` (with all its values) and `RequiresWritePolicyVerifier` say how the run was protected when it started. Without the saved list a run that uses exemptions is refused, and without `ToolProtection` a resumed run is not compared with it. The store also has to accept a checkpoint of a run that stays `Running` after a step of the kind `Cancelled`; it carries the cost of an interrupted call. When the user cancels, what has already happened is still saved, and the store gets 10 seconds for it.
+- `IToolDraftStore`: if a draft can be rejected or replaced, implement `IStartableToolDraftStore` as well. Otherwise a draft rejected at the last moment can still be executed. Send `ToolDraft.ApprovalHash` with the card and pass it back to `ExecuteDraftAsync`, so that a click on an old card never executes the version that replaced it. The hash covers the time of the proposal, so keep `CreatedAt` at least to the millisecond. If you delete old drafts, count the time from `FinishExecutionAsync` and never delete a draft that is being executed.
+- `IToolExecutionJournal`: its description says what each method must return in each state, and `InMemoryToolExecutionJournal` is a complete example. Implement `IExistingToolExecutionJournal` as well. Without it a call that was interrupted by a restart always ends as uncertain, and a person has to check what happened. Implement `ReleaseAsync` too; it withdraws a claim whose write did not start, and without it that draft cannot be executed after it is renewed.

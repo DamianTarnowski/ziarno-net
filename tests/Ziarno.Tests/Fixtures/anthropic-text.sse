@@ -1,0 +1,78 @@
+event: message_start
+data: {"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_011Ch2tmGBng9WDRvdjjCRbL","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":314,"cache_read_input_tokens":1263,"cache_creation":{"ephemeral_5m_input_tokens":314,"ephemeral_1h_input_tokens":0},"output_tokens":2,"service_tier":"standard","inference_geo":"global","speed":"standard"},"input_transformations":[],"diagnostics":null}  }
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}        }
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""} }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"CAQSiwoKEAgTGAI4AUIIdGhpbmtpbmcSDBVwvFxdRGqvTPk14RoMwPZH2vAj9pPWUyS9IjDguUZy+sxYeg1g3At0RjBV+Hx/QEuejASpwCCe5MjSHvz0mnqdNN8wpcX7m2Ba81wqqAnJXKRi5RWpKxpggHfSv7/x/pbpv5RZHbNidlZzXEoQh4DvqUgTtkg/tjwlApht3sKZmCPF8g/f7ceW87y0VfRNFRrpilXx7qarwJLmDnKT/BKrADjtLP2HYndCL940G5KCc8Kmc7akKvkdi9x3YtWcZQvadhXgidQSFMrb/KrvMCTDfPrbm76ZFJx3fsND0jnYh6FTBb7uqrtKzxnlgOJVPYFELrUkYaohYa0ASY5qmeLHWrFjk2bdtnjs6RA2gNqjSZWGElMaxhjnRzPIR8JdFLJRSsikFIA42H0LtGRsdggJ5d8E6LP6ljyfLKKoHqbCZGO8z94JAtEWFnSglf/WJptwVawqQ7fi/bvIoiIF8ukAknA+vXU9OH6cxF1/EOIg2TxJzVWr4Y1mT2Wmik0sVA4nYhOOVS8I7kUyewj0AIwWKtO2Tr36DJBt0SMiE7dW5F+U/GBkpp5LVAI/+WoggEJW7mVF423dTQHch6SPblJ7ELuWUxaEQa4Lo0jspP7d+yX64jpmHGRkYrg6Qr+qd0a+N2lcYZBoeZresLlcli69L4Wnimukx/HhKPhYcBYgG7Xbo7JyYaIhbErtsWqJDpOi4dTHjhW7nDy4sokSpaVXLqshuorMjsccEAC4+3NZp4PKWrqFFZul7YReWFT80EADKSg7e9oPBKOOFOj9pVMwRla1TavrVq6MPuxgH7K2SY5fATtMZVUjhgo1Ajb4Ftu5sVBoGsoyntMvSQ5xAZFGaC0YN+ep6z2iw0wTgUZGqQj1XiTby7zSIt3IhwoFpVXPgOTsj8BDkzbrfnoV5zUZvsW4DjstQcDBwULS8RynsCSbnCaVHHyQkQxEKERfqXPhDHYnOl21C/s8tJRIiPbQT3Gh1/qbLagLjQeOtXco1p/CFWLWiUREfMAW9DjvWONw8cAg/1laAZorUQ7lmA0MihoL0PJR3kSSXrgQAzL30rU8TO6E3YlsPGyavX/UHsktFSCTEGnze0Rf1V6Mrp7kkZE5/J3BiYDGa82dF3ulYXIbrEIKmsINi2FRl1z1Ybg7GkyVmqwthiMH86Q3NMnFAeee4gDF99tlsOqVONmnuU+pecmP+78bLFvxgPWiVpccRBRmF9yZigxGfmb30XzvOvW9D+oZF43U/6q0SIWSViOyOsLzc/3wCaW0PMnYOiln4+KNmrqDdiE9Otjl4SghDHq8JJ0ul256AKdKpK2yB12iA66wsAzkZWt+jlWpYY3Dhz9uChZ9jG8tNMhDKmqxnK6JGFl1Px8q8YK1Gqq4c7uVWTFC8M41m6ftrFl49UCoxqoxKU0Eijen1L8l1RT/5uD19CIUJX73F4gGvN/+hq5ry28IWwPFpHFxnAxzy5dV3zzgPwQBPOnivbC/qMN9Z5kTy2Ciytp1BOOtu+aHLidKh1Q676r4QzBkyuZZlhRdjoEMQVOT7xq4asD4czwJCFYoPd+R6FsYv3v4jAqIhMdB4DTBEf8E1LVyDT2rQpQLrIb7P1Ztb4SLzHrlfZK5da+oll2+R1Xt+mP/jnwz0FXRIXzNy02dcDCigXpfBvMwdJTnSdYVZbMN8MN94gsniPF6nCKcGAE="}       }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0           }
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}       }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"250"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" EUR to"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" około"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" **"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"1068,38 zł**"}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" po"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" dzisiejsz"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ym średnim kursie N"}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"BP (1"}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" EUR = 4,"}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"2735 zł)."}             }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" D"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"okładny wynik to "}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"1068,375 zł,"}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" zaokrąglony do"}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" grosza."}       }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1              }
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":2,"cache_creation_input_tokens":314,"cache_read_input_tokens":1263,"output_tokens":342,"output_tokens_details":{"thinking_tokens":261}}   }
+
+event: message_stop
+data: {"type":"message_stop"}
+

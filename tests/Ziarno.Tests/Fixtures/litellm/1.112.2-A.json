@@ -1,0 +1,80 @@
+[
+  {
+    "case": "invalid_key",
+    "status": 401,
+    "body": "{\"error\":{\"message\":\"Authentication Error, Invalid API key provided.\",\"type\":\"token_not_found_in_db\",\"param\":\"key\",\"code\":\"401\"}}",
+    "probe": "ZQA_54250f476eb5416caff8910fdcd6cd8d",
+    "attempts": 0,
+    "headers": {
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "denied_model",
+    "status": 403,
+    "body": "{\"error\":{\"message\":\"The requested model 'app-analysis' is not available for this API key, or the model name is invalid. Check the models available to you and try again.\",\"type\":\"key_model_access_denied\",\"param\":\"model\",\"code\":\"403\"}}",
+    "probe": "ZQA_973b1f945f8a4720aeac4610e7443a13",
+    "attempts": 0,
+    "headers": {
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "budget",
+    "status": 422,
+    "body": "{\"error\":{\"message\":\"Budget has been exceeded! Key=qa-zero ([redacted]) Current cost: 0.0, Max budget: 0.0\",\"type\":\"budget_exceeded\",\"param\":null,\"code\":\"422\"}}",
+    "probe": "ZQA_4b6c6c4ea3a44a27961bc497844e51c3",
+    "attempts": 0,
+    "headers": {
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "guard",
+    "status": 200,
+    "body": null,
+    "probe": "ZQA_c3971fef94b34145b89186a1d06501cb",
+    "attempts": 1,
+    "headers": {
+      "content-type": "application/json",
+      "x-litellm-call-id": "bc4017c3-8b73-48be-9858-15366884b4de",
+      "x-litellm-version": "1.112.2"
+    }
+  },
+  {
+    "case": "expired_key",
+    "status": 401,
+    "body": "{\"error\":{\"message\":\"Authentication Error - Expired Key. Key Expiry time 2026-12-06T16:24:08.537Z and current time 2026-12-06T16:24:09.565175Z\",\"type\":\"expired_key\",\"param\":\"[redacted]\",\"code\":\"401\"}}",
+    "probe": "ZQA_d26bce52867e438b90040afe8ba80b18",
+    "attempts": 0,
+    "headers": {
+      "content-type": "application/json"
+    }
+  },
+  {
+    "case": "rpm_control",
+    "status": 200,
+    "body": null,
+    "probe": "ZQA_a0c17004933d467b80d1d3f511f64f5b",
+    "attempts": 1,
+    "headers": {
+      "content-type": "application/json",
+      "x-litellm-call-id": "f417dc62-733f-4674-ba15-4e44831b9f0b",
+      "x-litellm-version": "1.112.2"
+    }
+  },
+  {
+    "case": "rpm",
+    "status": 429,
+    "body": "{\"error\":{\"message\":\"Rate limit exceeded for api_key: [redacted]. Limit type: requests. Current limit: 1, Remaining: 0. Limit resets at: 2026-12-06 16:25:10 UTC\",\"type\":\"throttling_error\",\"param\":null,\"code\":\"429\"}}",
+    "probe": "ZQA_6df0caf011e04b50bb8c9962d299d47c",
+    "attempts": 0,
+    "headers": {
+      "retry-after": "60",
+      "rate_limit_type": "requests",
+      "rate_limited_by": "api_key",
+      "reset_at": "2026-12-06 16:25:10 UTC",
+      "content-type": "application/json"
+    }
+  }
+]

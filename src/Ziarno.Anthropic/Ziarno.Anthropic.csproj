@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Anthropic Claude provider for Ziarno over the raw Messages API (no SDK): adaptive thinking with signatures preserved across tool rounds, effort, structured outputs, strict tools, prompt caching, web search, pause_turn, refusal fallback, batches, token counting and streaming.</Description>
+    <PackageTags>$(PackageTags);anthropic;claude</PackageTags>
+    <!-- The Ziarno provider contract is used without InternalsVisibleTo (ZIARNO006). -->
+    <NoWarn>$(NoWarn);ZIARNO006</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ziarno\Ziarno.csproj" />
+    <Compile Include="..\Ziarno\BilledUsage.cs" Link="BilledUsage.cs" />
+    <Compile Include="..\Ziarno\Providers\RawRequest.cs" Link="Providers\RawRequest.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ziarno.Tests" />
+  </ItemGroup>
+
+</Project>

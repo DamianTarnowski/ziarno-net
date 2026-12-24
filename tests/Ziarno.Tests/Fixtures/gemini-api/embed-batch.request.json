@@ -1,0 +1,1 @@
+{"requests":[{"model":"models/gemini-embedding-2","content":{"parts":[{"text":"Gdzie drzemie kot?"}]},"taskType":"RETRIEVAL_QUERY","outputDimensionality":1536}]}

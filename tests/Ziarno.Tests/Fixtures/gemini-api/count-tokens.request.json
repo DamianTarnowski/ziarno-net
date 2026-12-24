@@ -1,0 +1,1 @@
+{"generateContentRequest":{"model":"models/gemini-3.6-flash","systemInstruction":{"parts":[{"text":"Jeste\u015B asystentem ksi\u0119gowym. Odpowiadaj kr\u00F3tko, po polsku."}]},"contents":[{"role":"user","parts":[{"text":"Ile z\u0142otych to 250 EUR? Odpowiedz kr\u00F3tko, bez narz\u0119dzi, je\u015Bli mo\u017Cesz."}]}]}}

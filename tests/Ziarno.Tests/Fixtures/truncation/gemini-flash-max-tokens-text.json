@@ -1,0 +1,37 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "{\n  \"pozycje\": [\n    {\n      \"opis\": \"Moduły fotowoltaiczne 450 Wp\",\n      \"ilosc\": 112,\n      \"jednostka\": \"szt.\"\n    },\n    {\n      \"opis\": \"Konstrukcja montażowa na dach płaski, balastowa\",\n      \"ilosc\": 56,\n      \"jednostka\": \"kpl.\"\n    },\n    {\n      \"opis\": \"Falownik trójfazowy 50 kW\",\n      \"ilosc\": 1,\n      \"jednostka\": \"szt.\"\n    },\n    {\n      \"opis\": \"Kabel solarny 6 mm²\",\n      \"ilosc\": 620,\n      \"jednostka\":",
+            "thoughtSignature": "AY89a18ytR3Y/XrrIQViE9RJQEIBdEwIQRDRcGN4hNsJv6EKAufwpWEL3dikrwUXLQ0WcX+xYe80m4WSdlQlWiynmyWL0I0YEcZ3HDMH07xd527wdaVF"
+          }
+        ]
+      },
+      "finishReason": "MAX_TOKENS"
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 440,
+    "candidatesTokenCount": 185,
+    "totalTokenCount": 625,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 440
+      }
+    ],
+    "candidatesTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 185
+      }
+    ]
+  },
+  "modelVersion": "gemini-3.8-flash",
+  "createTime": "2026-11-13T22:03:27.653478Z",
+  "responseId": "L4n3aqbxJ-28g7QPxKX1yQ4"
+}

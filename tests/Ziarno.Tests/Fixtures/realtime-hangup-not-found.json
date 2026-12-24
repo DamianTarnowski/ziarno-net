@@ -1,0 +1,8 @@
+{
+    "error": {
+        "message": "No session found for the provided call_id",
+        "type": "invalid_request_error",
+        "code": "call_id_not_found",
+        "param": ""
+    }
+}

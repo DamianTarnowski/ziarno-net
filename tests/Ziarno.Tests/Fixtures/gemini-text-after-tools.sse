@@ -1,0 +1,18 @@
+data: {"candidates": [{"content": {"role": "model","parts": [{"text": "**Rozwiązanie zagadki logicznej:**\n* Gdyby złoto było"}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-3.8-flash","createTime": "2026-11-03T21:53:02.317985Z","responseId": "vlfqaqG0E5zfusEPwpncyAo"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"text": " w **A**, prawdziwe byłyby napisy na A i B (2 prawdziwe).\n* Gdyby złoto"}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-3.8-flash","createTime": "2026-11-03T21:53:02.317985Z","responseId": "vlfqaqG0E5zfusEPwpncyAo"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"text": " było w **C**, prawdziwe byłyby napisy na B i C (2 prawdziwe).\n* Gdy zł"}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-3.8-flash","createTime": "2026-11-03T21:53:02.317985Z","responseId": "vlfqaqG0E5zfusEPwpncyAo"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"text": "oto jest w **B**, napis na A jest fałszywy, napis na B jest fałszywy,"}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-3.8-flash","createTime": "2026-11-03T21:53:02.317985Z","responseId": "vlfqaqG0E5zfusEPwpncyAo"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"text": " a napis na C jest prawdziwy (dokładnie 1 prawdziwy).\n\nZłoto znajduje się w skrzynce **B**.\n\n"}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-3.8-flash","createTime": "2026-11-03T21:53:02.317985Z","responseId": "vlfqaqG0E5zfusEPwpncyAo"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"text": "Po otwarciu skrzynki B znaleziono 100 sztabek złota, każda o wartości"}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-3.8-flash","createTime": "2026-11-03T21:53:02.317985Z","responseId": "vlfqaqG0E5zfusEPwpncyAo"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"text": " 4200 zł.\n\n* **Litera skrzynki:** B\n* **Wartość zł"}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-3.8-flash","createTime": "2026-11-03T21:53:02.317985Z","responseId": "vlfqaqG0E5zfusEPwpncyAo"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"text": "ota:** 420 000 zł"}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-3.8-flash","createTime": "2026-11-03T21:53:02.317985Z","responseId": "vlfqaqG0E5zfusEPwpncyAo"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"text": "","thoughtSignature": "AY89a18gYnp2LShL33hx8vXlEBhirbpJ/4ACM9rDn1Y7QjNQw/a/lLoHtI6nnIU4h8bs3F1kLW1LsNBoiT+B5BTl4v3pSRROMwVmUNGJiOeFwfplgTMherW0sqPWugaLxlj95VYWXjIog0ARXo4ROKYoUDv5ilQA9l2AvJM2CNq538yHMFiltRH0fg7OgMGWEsUVWwLZ2ThPyP/NmnHc2JOpVXqKMo74OpO1lWCR60TRVmLkKHd2zqL6Rc5t/9GJOywzm5TPMWJhk0gQfkM4Bd0tRMaAjSreoCPXCOJSd4nwSd5HyiGsW4/p6kPHWP+FshqJpM5Jzu70YfeAlrwfTunqqfBnSWOaBaqXpJ7dc68xwzEj/zWKpcsqN8QD0QDA"}]},"finishReason": "STOP"}],"usageMetadata": {"promptTokenCount": 829,"candidatesTokenCount": 182,"totalTokenCount": 1066,"trafficType": "ON_DEMAND","promptTokensDetails": [{"modality": "TEXT","tokenCount": 829}],"candidatesTokensDetails": [{"modality": "TEXT","tokenCount": 182}],"thoughtsTokenCount": 55},"modelVersion": "gemini-3.8-flash","createTime": "2026-11-03T21:53:02.317985Z","responseId": "vlfqaqG0E5zfusEPwpncyAo"}
+

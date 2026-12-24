@@ -1,0 +1,78 @@
+{
+  "id": "ChBjOGFiOGM5Y2I4MDAyZTM2EAgaAmYwKgRtYWlu",
+  "status": "completed",
+  "usage": {
+    "total_tokens": 23823,
+    "total_input_tokens": 93,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 93
+      }
+    ],
+    "total_output_tokens": 23168,
+    "output_tokens_by_modality": [
+      {
+        "modality": "video",
+        "tokens": 23168
+      }
+    ],
+    "total_thought_tokens": 562,
+    "initial_input_tokens": 93
+  },
+  "service_tier": "standard",
+  "steps": [
+    {
+      "type": "user_input",
+      "content": [
+        {
+          "text": "Macro shot inside a sunlit green leaf: sunlight enters, green chloroplasts glow inside plant cells, tiny bubbles of oxygen escape from the leaf surface into water. Style: realistic educational documentary for school children, natural light, steady camera. Absolutely no text, letters, numbers, captions, labels, subtitles, logos or watermarks anywhere in the frame. No real or recognizable people.",
+          "type": "text"
+        }
+      ]
+    },
+    {
+      "summary": [
+        {
+          "text": "**Detailing Visual Elements**\n\nI'm currently refining the prompt for a short video, aiming for a macro perspective within a leaf. The focus is on accurately depicting sunlit conditions, the presence of chloroplasts, and the subtle release of oxygen bubbles.\n\n",
+          "type": "text"
+        }
+      ],
+      "type": "thought"
+    },
+    {
+      "summary": [
+        {
+          "text": "**Forming Visual Details**\n\nI am now focusing on the visual elements, starting with a static macro view inside plant cells. I'm detailing the appearance of cell walls, the translucent, emerald-green chloroplasts, and the slow swirling of fluid currents. Sunlight will be depicted as beaming from the upper right.\n\n",
+          "type": "text"
+        }
+      ],
+      "type": "thought"
+    },
+    {
+      "summary": [
+        {
+          "text": "**Refining Visuals and Audio**\n\nI am currently working on the visual and auditory aspects, detailing the appearance of oxygen bubbles before they detach, maintaining the glowing green of chloroplasts, and layering in the sounds of fizzing and liquid movement. The camera will then gently tilt upward to show the bubbles ascending.\n\n",
+          "type": "text"
+        }
+      ],
+      "type": "thought"
+    },
+    {
+      "signature": "AY89a19e+Pt4rzGI9MQPrHf9…",
+      "type": "thought"
+    },
+    {
+      "content": [
+        {
+          "data": "<3412404 znaków base64 — usunięte z nagrania>",
+          "mime_type": "video/mp4",
+          "type": "video"
+        }
+      ],
+      "type": "model_output"
+    }
+  ],
+  "object": "interaction",
+  "model": "gemini-omni-1.2-flash"
+}

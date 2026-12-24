@@ -1,0 +1,21 @@
+{
+  "candidates": [
+    {
+      "finishReason": "MAX_TOKENS"
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 91,
+    "totalTokenCount": 91,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 91
+      }
+    ]
+  },
+  "modelVersion": "gemini-3.6-flash",
+  "createTime": "2026-11-13T05:35:40.425528Z",
+  "responseId": "rKH2arj8Gc-8g7QPwIGWyQY"
+}

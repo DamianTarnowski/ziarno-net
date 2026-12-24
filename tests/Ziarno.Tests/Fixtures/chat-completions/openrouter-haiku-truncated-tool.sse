@@ -1,0 +1,20 @@
+data: {"id":"gen-1794630198-399Ubtgldd7oDhJajkFX","object":"chat.completion.chunk","created":1794630198,"model":"anthropic/claude-haiku-5.5","provider":"Claude Platform on AWS","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"id":"toolu_01GXAYdmbGhBGWMvVtvskN1u","type":"function","function":{"name":"zapisz_notatke","arguments":""}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-1794630198-399Ubtgldd7oDhJajkFX","object":"chat.completion.chunk","created":1794630198,"model":"anthropic/claude-haiku-5.5","provider":"Claude Platform on AWS","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":""}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-1794630198-399Ubtgldd7oDhJajkFX","object":"chat.completion.chunk","created":1794630198,"model":"anthropic/claude-haiku-5.5","provider":"Claude Platform on AWS","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"{\"tresc\": \"Op"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-1794630198-399Ubtgldd7oDhJajkFX","object":"chat.completion.chunk","created":1794630198,"model":"anthropic/claude-haiku-5.5","provider":"Claude Platform on AWS","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"is d"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-1794630198-399Ubtgldd7oDhJajkFX","object":"chat.completion.chunk","created":1794630198,"model":"anthropic/claude-haiku-5.5","provider":"Claude Platform on AWS","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"wunastu miesięc"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-1794630198-399Ubtgldd7oDhJajkFX","object":"chat.completion.chunk","created":1794630198,"model":"anthropic/claude-haiku-5.5","provider":"Claude Platform on AWS","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"y roku (po trzy"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-1794630198-399Ubtgldd7oDhJajkFX","object":"chat.completion.chunk","created":1794630198,"model":"anthropic/claude-haiku-5.5","provider":"Claude Platform on AWS","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":" zdania o każd"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-1794630198-399Ubtgldd7oDhJajkFX","object":"chat.completion.chunk","created":1794630198,"model":"anthropic/claude-haiku-5.5","provider":"Claude Platform on AWS","choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"length","native_finish_reason":"max_tokens"}]}
+
+data: {"id":"gen-1794630198-399Ubtgldd7oDhJajkFX","object":"chat.completion.chunk","created":1794630198,"model":"anthropic/claude-haiku-5.5","provider":"Claude Platform on AWS","service_tier":"default","choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"length","native_finish_reason":"max_tokens"}],"usage":{"prompt_tokens":565,"completion_tokens":40,"total_tokens":605,"cost":0.0000765,"is_byok":false,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0,"audio_tokens":0,"video_tokens":0},"cost_details":{"upstream_inference_cost":0.0000765,"upstream_inference_prompt_cost":0.0000565,"upstream_inference_completions_cost":0.00002},"completion_tokens_details":{"reasoning_tokens":0,"image_tokens":0,"audio_tokens":0}}}
+
+data: [DONE]
+

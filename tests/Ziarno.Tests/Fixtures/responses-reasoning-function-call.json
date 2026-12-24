@@ -1,0 +1,206 @@
+{
+  "id": "resp_02a9a96836df15f6016aea41efa128819083e5d42d27d9bc7e",
+  "object": "response",
+  "created_at": 1793737199,
+  "status": "completed",
+  "access_programs": null,
+  "background": false,
+  "completed_at": 1793737201,
+  "content_filters": [
+    {
+      "blocked": false,
+      "source_type": "prompt",
+      "content_filter_raw": [],
+      "content_filter_results": {
+        "hate": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "sexual": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "violence": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "self_harm": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "jailbreak": {
+          "detected": false,
+          "filtered": false
+        }
+      },
+      "content_filter_offsets": {
+        "start_offset": 0,
+        "end_offset": 403,
+        "check_offset": 0
+      }
+    },
+    {
+      "blocked": false,
+      "source_type": "completion",
+      "content_filter_raw": [],
+      "content_filter_results": {
+        "protected_material_code": {
+          "detected": false,
+          "filtered": false
+        },
+        "protected_material_text": {
+          "detected": false,
+          "filtered": false
+        },
+        "hate": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "sexual": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "violence": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "self_harm": {
+          "filtered": false,
+          "severity": "safe"
+        }
+      },
+      "content_filter_offsets": {
+        "start_offset": 0,
+        "end_offset": 167,
+        "check_offset": 0
+      }
+    }
+  ],
+  "error": null,
+  "frequency_penalty": 0.0,
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": null,
+  "max_tool_calls": null,
+  "model": "gpt-6.1-sol-eu",
+  "moderation": null,
+  "output": [
+    {
+      "id": "rs_02a9a96836df15f6016aea41f05ff48190ab3234115f7e89ec",
+      "type": "reasoning",
+      "content": [],
+      "encrypted_content": "gAAAAABq6kHx_KKEnIb_-VCRtxkIh8Uy3cUe62ztGSBDHT8JGUJmM04W36SQsD3P3QPI_3kE0CGX-OsinDBjyHEa-zkM6vJRw9OWi4epKGSk8ksSnm00077hlHdrs4Djr5Phku8HmOsEyvGugUjgN-YTppo14F8XTGfYFInYlQCl2B98j7NIgzuXsRrtT7EoaH2J7fXllX8maFIB3i3X1gYcy4xarot1HA5CcS9HOslYrv8ZHvhD1J3THOWT3j6dwfi20KxFXgvLZoq24tDBTSSck9aDHt9uAQoBMEPt36k8MxAQlW1lPlksVB9wcV_ZfL3YOWDURMblIy0SGpPw8gjKj3gANbwny81T9HDUdZtaq--AwqBkxK80WpUd-HLGqusLXgJoRn0gkS8N0snXYCINjVzoXdYXfeNZPo5JFxk-WQ4nhi9VkHM3xUe9OBscY00LfzsbesM4K5xiCLCf6qTIyBDJpn2DbUHr6RoeUhkogQsTJor5NaBEx7ScRtX4DaYnL-LvRlX1hDE5mCNBgQ5HC2AWEDSWN9L6pLkqE_2xF6hMbuc89Q26OlbVjuvNpCFYPUEUY4LOJvQz7_6pIv1NUSQPhc3XlXILhRdc2y33-r5cxv9sOcpJVnKpOoAiEXNOMmc8E0QpV-CPOgHP0wLK1vsnXQ3Dw0nDjDLPj5hOG2vNAT2D70YIVZ3hqoztMlUtOQtvmJamMRMnHy5ZOTuSzsOwCStPmj1F0AQSA1avDO8-9eRHJiD_ZPLw6j2deiu2iERuOZR1wyxtEm5vyfZIFFaC6jiUQ0nxnYMQKeoZdbOAQNKCc0iDv-MitP0u5AFcPvUitXZJtvdtBSRDGBFsQGfbdP2DQMLQoCZEyPecKJaltQV26t-tOCdgMpAvWOwiPy_4Cxj4W0AMhNtkCNJp93Xp6eGRI6Sw3_LEZ1We4MWmxjvvfmuTNU538gW0KCFq4EGHX1YKL7HlfHhd_f5gR3oUTihmf_jXCunXcv0ONreyJiMl8l4uUSulEeTy1WKaBG98G9I5jzVqCCDVzuK2DFlswUXyWkgr9uVhAh_X4NSkyLpGB110Cfk1patQknE-67Of7FuCpXRlcVIHpJvYDjHPJACFLexcECtGab75mTNUKGDLSaFDkXulvbA0VHs-Gx7pTbIU5zkxX04-BattcUJtw4R_jm6PGcvmg7BMJxf-29deewid7OElyn5N2WmnqYFfjfUxOHTiqdfETximOpM-ALE9t7UCDFmwtjfQRI88X2YunRHu7qJMJrhtQxC0OteUjhxzDfMbIH9GyWDH8zbQyzlf7uO1RzA8SspkDuQx4FUBzqJxQQI8vlYuTjiRPEklCUkNe58YuZMP4YQpcwt8e1CZp4XqxO7nC329tlD1bWllDhCA_7hUslowTjvtEIVIFNdYKXNkqutD7ZrgrorLhtFpoe_-vKzJqZieR2xMa3GmHq87SgTkEZJA0WWUiXiXy4aANSzF_1vwShjb0p9oNCI1zt6jrtGZcu7E4uwAiA-CZ2nlWP1T2kHo8IEgq97Tl-yHcE_G9DjLxSnNZrUK0yqwWoN0bUt_UjlpE08OyYmjtrJhstzBftXX0WLQOiAmc2dhY8nTO0HdRw6vRUuKFh1EbtYSRZPA59yLslzayy3M4SGrrWNW7WUWk8ZWQrzjYZt4cQcKAOBSGS_1HvXJJ4ZfKGVUCjgXYR4MlzhtzFPs65ayOI2pYG6vIUbCBaXIxfJbQSyzWUcbsvPuQdDPOa2xV92OFGkOU0PRiArSmc2sTEBqbxpwkd5TRAcDof3Rwb5a9s8bFz-L8GcS85AR-z1gOsyy7EO_z1pW45SJJaSl5qlhWg7UhPXweS8N0hbliNL7",
+      "summary": []
+    },
+    {
+      "id": "fc_02a9a96836df15f6016aea41f1064c8190ae29678c851451c2",
+      "type": "function_call",
+      "status": "completed",
+      "arguments": "{\"litera\":\"B\"}",
+      "call_id": "call_2O8TFN7BoBj7IWjWfSPnstHi",
+      "name": "otworz_skrzynke"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "24h",
+  "reasoning": {
+    "context": "all_turns",
+    "effort": "high",
+    "mode": "standard",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "store": false,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tool_usage": {
+    "image_gen": {
+      "input_tokens": 0,
+      "input_tokens_details": {
+        "image_tokens": 0,
+        "text_tokens": 0
+      },
+      "output_tokens": 0,
+      "output_tokens_details": {
+        "image_tokens": 0,
+        "text_tokens": 0
+      },
+      "total_tokens": 0
+    },
+    "web_search": {
+      "num_requests": 0
+    }
+  },
+  "tools": [
+    {
+      "type": "function",
+      "description": "Otwiera skrzynk\u0119 o podanej literze i zwraca jej zawarto\u015b\u0107.",
+      "name": "otworz_skrzynke",
+      "output_schema": null,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "litera": {
+            "description": "Litera skrzynki: A, B albo C",
+            "type": "string"
+          }
+        },
+        "required": [
+          "litera"
+        ],
+        "additionalProperties": false
+      },
+      "strict": true
+    },
+    {
+      "type": "function",
+      "description": "Mno\u017cy dwie liczby.",
+      "name": "pomnoz",
+      "output_schema": null,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "number"
+          },
+          "b": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "a",
+          "b"
+        ],
+        "additionalProperties": false
+      },
+      "strict": true
+    }
+  ],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 236,
+    "input_tokens_details": {
+      "cache_write_tokens": 0,
+      "cached_tokens": 0
+    },
+    "output_tokens": 72,
+    "output_tokens_details": {
+      "reasoning_tokens": 46
+    },
+    "total_tokens": 308
+  },
+  "user": null,
+  "metadata": {}
+}

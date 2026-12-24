@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Ziarno/Ziarno.csproj" />
+    <Project Path="src/Ziarno.OpenAI/Ziarno.OpenAI.csproj" />
+    <Project Path="src/Ziarno.Anthropic/Ziarno.Anthropic.csproj" />
+    <Project Path="src/Ziarno.Google/Ziarno.Google.csproj" />
+    <Project Path="src/Ziarno.Ollama/Ziarno.Ollama.csproj" />
+    <Project Path="src/Ziarno.Generators/Ziarno.Generators.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Ziarno.Tests/Ziarno.Tests.csproj" />
+    <Project Path="tests/Ziarno.LiveTests/Ziarno.LiveTests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Quickstart/Quickstart.csproj" />
+    <Project Path="samples/SafeTools/SafeTools.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,1107 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
+using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
+using Ziarno.Providers;
+
+namespace Ziarno.Google;
+
+/// <summary>
+/// Where and how Gemini Live connects: Vertex (<c>wss://aiplatform.eu.rep.googleapis.com/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent</c>,
+/// OAuth token from ADC + <c>x-goog-user-project</c>, model <c>projects/…/locations/…/publishers/google/models/…</c>) or the Gemini API
+/// (<c>wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent</c>,
+/// key in the <c>x-goog-api-key</c> header, model <c>models/…</c>).
+/// </summary>
+internal sealed record GeminiLiveEndpoint(
+    string ProviderName,
+    Uri Uri,
+    Func<string, string> ModelPath,
+    Func<ClientWebSocketOptions, CancellationToken, Task> AuthorizeAsync,
+    GeminiLiveSettings Settings,
+    PrivateNetworkPolicyOptions? PrivateNetworkPolicy = null);
+
+/// <summary>
+/// Gemini Live voice sessions on a raw <see cref="ClientWebSocket"/>. Session setup ends after <c>setupComplete</c>;
+/// a rejected configuration (Gemini closes the connection with a description, e.g. 1007) is a setup error, so Ziarno moves on to the
+/// next model of the task.
+/// </summary>
+internal sealed class GeminiLiveClient(GeminiLiveEndpoint endpoint, ILogger logger) : IRealtimeClient
+{
+    public async Task<IRealtimeClientSession> CreateSessionAsync(RealtimeSessionOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        options ??= new RealtimeSessionOptions();
+        var model = options.Model is { Length: > 0 } m ? m
+            : throw new InvalidOperationException("Ziarno.Google realtime: RealtimeSessionOptions.Model (Live model name) is missing.");
+        if (options is ZiarnoRealtimeSessionOptions { CallId: not null })
+        {
+            throw new NotSupportedException("Ziarno.Google realtime: Gemini Live has no side channel to a browser connection (CallId) — only OpenAI and Azure do.");
+        }
+
+        var session = new GeminiLiveSession(endpoint, model, options, logger);
+        try
+        {
+            await session.ConnectAsync(cancellationToken).ConfigureAwait(false);
+            return session;
+        }
+        catch
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) =>
+        serviceKey is null && serviceType.IsInstanceOfType(this) ? this
+        : serviceKey is null && serviceType == typeof(GeminiLiveEndpoint) ? endpoint
+        : null;
+
+    public void Dispose()
+    {
+    }
+}
+
+/// <summary>
+/// A single Gemini Live conversation. Besides translating events (<see cref="GeminiLiveTranslator"/>), the session:
+/// <list type="bullet">
+/// <item>keeps the latest resumption handle (<c>sessionResumptionUpdate</c>) and on <c>goAway</c> (Vertex closes the connection after about
+/// 10 min) switches to a new connection in the next pause between turns (at the latest just before <c>timeLeft</c>), or immediately after
+/// an unexpected drop; the model remembers the conversation, the application receives
+/// <see cref="ZiarnoRealtimeMessageTypes.SessionResumed"/>, and its <see cref="IRealtimeClientSession"/>
+/// keeps working (sends issued during the switch wait for the new connection);</item>
+/// <item>in push-to-talk mode collects audio until commit and sends it between <c>activityStart</c> and <c>activityEnd</c>
+/// (clearing before commit sends nothing, like <c>input_audio_buffer.clear</c>);</item>
+/// <item>sends user text from <c>CreateConversationItem</c> only on <c>CreateResponse</c> (Gemini responds to every
+/// input by itself), and function results together, once all results of a given call have arrived (Gemini requires the function name in
+/// them, which Ziarno remembers from <c>toolCall</c>).</item>
+/// </list>
+/// </summary>
+internal sealed partial class GeminiLiveSession : IRealtimeClientSession
+{
+    private const int MaxMessageBytes = 16 * 1024 * 1024;
+    private const int MaxManualAudioBytes = 64 * 1024 * 1024;
+    private static readonly TimeSpan ReconnectWait = TimeSpan.FromSeconds(20);
+
+    private readonly GeminiLiveEndpoint _endpoint;
+    private readonly string _model;
+    private readonly ILogger _logger;
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly SemaphoreSlim _reconnectLock = new(1, 1);
+    private readonly Lock _state = new();
+    private readonly GeminiLiveTranslator _translator;
+
+    // The translator is called by the receive loop, but also on reconfiguration (setupComplete of a new connection) and on interruption by the application.
+    private readonly Lock _translatorLock = new();
+    private readonly ConcurrentQueue<RealtimeServerMessage> _injected = new();
+    private readonly Queue<RealtimeServerMessage> _ready = new();   // read but not handed over yet; outlives a reader that stops at a call
+    private readonly List<(byte[] Data, int Rate)> _manualAudio = [];
+    private readonly List<string> _pendingText = [];
+    private readonly List<(string CallId, JsonObject Response)> _pendingResults = [];
+    private ClientWebSocket? _socket;
+    private ClientWebSocket? _lastRead; // receive loop only: the socket from the previous iteration
+    private TaskCompletionSource _swapped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private long _manualBytes;
+    private int _lastRate;
+    private int _reconnecting;
+    private string? _handle;
+    private bool _goAway;
+    private Timer? _goAwayTimer;
+    private bool _holdSends;
+    private int _disposed;
+
+    /// <summary>Margin before the end of the connection announced in <c>goAway.timeLeft</c>; without that field <see cref="GoAwayDefault"/> applies.</summary>
+    private static readonly TimeSpan GoAwayMargin = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan GoAwayDefault = TimeSpan.FromSeconds(5);
+
+    public GeminiLiveSession(GeminiLiveEndpoint endpoint, string model, RealtimeSessionOptions options, ILogger logger)
+    {
+        _endpoint = endpoint;
+        _model = model;
+        _logger = logger;
+        Options = options;
+
+        // Ziarno numbers the identifiers from 1, and a second Gemini session of the same conversation must not repeat those of the first.
+        _translator = options is ZiarnoRealtimeSessionOptions { Continuation: not null }
+            ? new GeminiLiveTranslator($"gemini_{Guid.NewGuid().ToString("N")[..8]}_")
+            : new GeminiLiveTranslator();
+    }
+
+    public RealtimeSessionOptions? Options { get; private set; }
+
+    /// <summary>How many times the session moved to a new connection.</summary>
+    public int Resumptions { get; private set; }
+
+    private bool Manual => GeminiLiveProtocol.IsManual((Options as ZiarnoRealtimeSessionOptions)?.TurnDetection, Options?.VoiceActivityDetection);
+
+    private bool Resumable
+    {
+        get
+        {
+            lock (_state)
+            {
+                return _endpoint.Settings.Resumption && _handle is not null;
+            }
+        }
+    }
+
+    /// <summary>Connects and waits for <c>setupComplete</c>, or throws <see cref="LlmException"/>.</summary>
+    internal async Task ConnectAsync(CancellationToken cancellationToken)
+    {
+        WarnAboutRequiredTool(Options!);
+        var (socket, messages) = await OpenAsync(Options!, resumeHandle: null, cancellationToken).ConfigureAwait(false);
+        _socket = socket;
+        foreach (var message in messages)
+        {
+            _injected.Enqueue(message);
+        }
+    }
+
+    private async Task<(ClientWebSocket Socket, List<RealtimeServerMessage> Messages)> OpenAsync(
+        RealtimeSessionOptions options, string? resumeHandle, CancellationToken cancellationToken)
+    {
+        var socket = new ClientWebSocket();
+        try
+        {
+            socket.Options.CollectHttpResponseDetails = true;
+            socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+            await _endpoint.AuthorizeAsync(socket.Options, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (_endpoint.PrivateNetworkPolicy is { } privatePolicy)
+                {
+                    await ProviderWebSockets.ConnectAsync(socket, _endpoint.Uri, privatePolicy, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await ProviderWebSockets.ConnectAsync(socket, _endpoint.Uri, cancellationToken).ConfigureAwait(false);   // fast TCP connect
+                }
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && PrivateNetworkBlockedException.Find(ex) is { } blocked)
+            {
+                throw new LlmException(
+                    LlmErrorKind.InvalidRequest,
+                    $"{_endpoint.ProviderName} ({_model}) realtime: {blocked.Message}",
+                    _endpoint.ProviderName,
+                    _model,
+                    providerCode: LlmException.PrivateNetworkBlockedCode,
+                    innerException: ex);
+            }
+            catch (WebSocketException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                var status = (int)socket.HttpStatusCode;
+                var kind = status > 0 ? ProviderHttp.KindForStatus(status) : LlmErrorKind.Unavailable;
+                var hint = status == 404 ? $" Check the model \"{_model}\" and the Live location (Vertex: eu, us, us-central1, europe-west4 — not global)." : "";
+                throw new LlmException(
+                    kind,
+                    $"{_endpoint.ProviderName} ({_model}) realtime: connection rejected{(status > 0 ? $" ({status})" : "")}: {ex.Message}{hint}",
+                    _endpoint.ProviderName,
+                    _model,
+                    status > 0 ? status : null,
+                    innerException: ex);
+            }
+
+            var setup = GeminiLiveProtocol.Setup(options, _endpoint.ModelPath(_model), _endpoint.Settings, resumeHandle);
+            await socket.SendAsync(Encoding.UTF8.GetBytes(setup.ToJsonString()), WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
+            var early = new List<RealtimeServerMessage>();
+            while (true)
+            {
+                using var document = await ReceiveAsync(socket, cancellationToken).ConfigureAwait(false) ?? throw ClosedDuringSetup(socket);
+                Observer?.Invoke(document.RootElement);
+                var messages = Translate(document.RootElement);
+                early.AddRange(messages);
+                if (document.RootElement.TryGetProperty("setupComplete", out _))
+                {
+                    return (socket, early);
+                }
+            }
+        }
+        catch
+        {
+            socket.Abort();
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    private LlmException ClosedDuringSetup(ClientWebSocket socket)
+    {
+        var description = socket.CloseStatusDescription ?? "";
+        var kind = CloseKind(description);
+        return new LlmException(
+            kind,
+            $"{_endpoint.ProviderName} ({_model}) realtime: the provider closed the connection during session setup ({socket.CloseStatus} {description}).",
+            _endpoint.ProviderName,
+            _model)
+        {
+            IsProviderBillingFailure = kind == LlmErrorKind.QuotaExhausted,
+        };
+    }
+
+    /// <summary>
+    /// Reason for closing the socket during session setup. An exceeded limit and disabled billing are not bad credentials: Google's description
+    /// of a limit also mentions billing ("exceeded your current quota, please check your plan and billing details") and does not say whether
+    /// it is a per-minute or a daily limit, so, like a 429 without details (<see cref="GoogleErrors"/>), it stays transient.
+    /// </summary>
+    internal static LlmErrorKind CloseKind(string description)
+    {
+        bool Has(string text) => description.Contains(text, StringComparison.OrdinalIgnoreCase);
+        return Has("quota") || Has("RESOURCE_EXHAUSTED") ? LlmErrorKind.RateLimited
+            : Has("billing") ? LlmErrorKind.QuotaExhausted
+            : Has("permission") || Has("API key") || Has("unauthenticated") ? LlmErrorKind.Unauthorized
+            : LlmErrorKind.InvalidRequest;
+    }
+
+    /// <summary>Reason for closing during the conversation: limit, billing and credentials from the description, otherwise from the close code alone.</summary>
+    internal static LlmErrorKind ClosedKind(WebSocketCloseStatus? status, string? description) =>
+        CloseKind(description ?? "") is var kind && kind != LlmErrorKind.InvalidRequest ? kind
+            : status is WebSocketCloseStatus.PolicyViolation or WebSocketCloseStatus.InvalidPayloadData ? LlmErrorKind.InvalidRequest
+            : LlmErrorKind.Unavailable;
+
+    // ---------------------------------------------------------------- sending
+
+    public async Task SendAsync(RealtimeClientMessage message, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        switch (message)
+        {
+            case SessionUpdateRealtimeClientMessage update when update.Options is { } options:
+                await ReconfigureAsync(options, cancellationToken).ConfigureAwait(false);
+                return;
+            case InputAudioBufferAppendRealtimeClientMessage append:
+                if (Manual)
+                {
+                    lock (_state)
+                    {
+                        if (_manualBytes + append.Content.Data.Length > MaxManualAudioBytes)
+                        {
+                            throw new InvalidOperationException("Ziarno.Google realtime: the push-to-talk utterance exceeds 64 MB — commit it earlier.");
+                        }
+
+                        _manualAudio.Add((append.Content.Data.ToArray(), Rate(append.Content.MediaType)));
+                        _manualBytes += append.Content.Data.Length;
+                    }
+
+                    return;
+                }
+
+                await SendEventAsync(GeminiLiveProtocol.Audio(append.Content.Data.Span, Rate(append.Content.MediaType)), cancellationToken).ConfigureAwait(false);
+                return;
+            case InputAudioBufferCommitRealtimeClientMessage:
+                await CommitAsync(cancellationToken).ConfigureAwait(false);
+                return;
+            case ClearInputAudioBufferRealtimeClientMessage:
+                lock (_state)
+                {
+                    // In automatic mode Gemini has no buffer to clear (the audio is already at the model), so there is nothing to do.
+                    _manualAudio.Clear();
+                    _manualBytes = 0;
+                }
+
+                return;
+            case CreateConversationItemRealtimeClientMessage create:
+                await ItemAsync(create.Item, cancellationToken).ConfigureAwait(false);
+                return;
+            case CreateResponseRealtimeClientMessage response:
+                await FlushResultsAsync(force: true, cancellationToken).ConfigureAwait(false);
+                await FlushTextAsync(response.Instructions, cancellationToken).ConfigureAwait(false);
+                return;
+            case CancelResponseRealtimeClientMessage cancel:
+                bool cancelled;
+                lock (_translatorLock)
+                {
+                    cancelled = _translator.CancelResponse(cancel.ResponseId);
+
+                    // Calls of the response that were read but not handed over yet; the item stays, and only its raw event keeps the call.
+                    foreach (var item in _ready.OfType<ResponseOutputItemRealtimeServerMessage>()
+                        .Where(m => cancel.ResponseId is null || m.ResponseId == cancel.ResponseId).Select(m => m.Item).OfType<RealtimeConversationItem>())
+                    {
+                        _translator.CancelCalls(item.Contents.OfType<FunctionCallContent>().Select(c => c.CallId));
+                        item.Contents = [.. item.Contents.Where(c => c is not FunctionCallContent)];
+                    }
+                }
+
+                if (cancelled)
+                {
+                    LogCancelEmulated(_logger, _endpoint.ProviderName, _model);
+                }
+
+                return;
+            case TruncateConversationItemRealtimeClientMessage:
+                // Gemini Live does not truncate utterances in the history: the model remembers the whole interrupted utterance (a known gap).
+                return;
+            default:
+                if (GeminiLiveProtocol.Raw(message.RawRepresentation) is { } raw)
+                {
+                    await SendEventAsync(raw, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                throw new NotSupportedException(
+                    $"Ziarno.Google realtime: message {message.GetType().Name} is not supported — send a raw Gemini Live message in RawRepresentation (JsonObject).");
+        }
+    }
+
+    /// <summary>Input audio sample rate; the last one remembered (from the audio media type or the session format) is also used for silence.</summary>
+    private int Rate(string? mediaType)
+    {
+        if (mediaType is null && Volatile.Read(ref _lastRate) is > 0 and var last)
+        {
+            return last;
+        }
+
+        var rate = GeminiLiveProtocol.InputRate(mediaType, Options?.InputAudioFormat);
+        Volatile.Write(ref _lastRate, rate);
+        return rate;
+    }
+
+    private async Task CommitAsync(CancellationToken cancellationToken)
+    {
+        if (!Manual)
+        {
+            // End of speech from the microphone. Gemini's detection ends an utterance after about 1 s of silence in the audio, and audioStreamEnd alone
+            // right after the last word does not replace it (measured in November 2026: with no silence and with 1 s of silence the activity did not end
+            // within 60 s for some recordings; with 2 s of silence the turn ended every time). Ziarno therefore adds 2 s of silence and audioStreamEnd.
+            var silenceRate = Rate(null);
+            await SendEventsAsync(() => [GeminiLiveProtocol.Audio(new byte[silenceRate * 4], silenceRate), GeminiLiveProtocol.AudioStreamEnd()], cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        List<(byte[] Data, int Rate)> audio;
+        lock (_state)
+        {
+            audio = [.. _manualAudio];
+            _manualAudio.Clear();
+            _manualBytes = 0;
+        }
+
+        if (audio.Count == 0)
+        {
+            return;
+        }
+
+        // The whole utterance goes as one batch under the send semaphore: nothing can get between activityStart and activityEnd, and when the
+        // connection is switched, the batch goes entirely over the new one.
+        var batch = new List<JsonObject> { GeminiLiveProtocol.ActivityStart() };
+        batch.AddRange(audio.Select(chunk => GeminiLiveProtocol.Audio(chunk.Data, chunk.Rate)));
+        batch.Add(GeminiLiveProtocol.ActivityEnd());
+        await SendEventsAsync(() => batch, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task ItemAsync(RealtimeConversationItem item, CancellationToken cancellationToken)
+    {
+        var role = item.Role ?? ChatRole.User;
+        foreach (var content in item.Contents)
+        {
+            switch (content)
+            {
+                case FunctionResultContent result:
+                    if (!_translator.TryGetCallName(result.CallId, out var name, out var cancelled))
+                    {
+                        throw new InvalidOperationException($"Ziarno.Google realtime: unknown function call \"{result.CallId}\".");
+                    }
+
+                    if (cancelled)
+                    {
+                        LogResultDropped(_logger, _endpoint.ProviderName, _model, result.CallId);
+                        break;
+                    }
+
+                    lock (_state)
+                    {
+                        _pendingResults.Add((result.CallId, GeminiLiveProtocol.FunctionResponse(result, name)));
+                    }
+
+                    break;
+                case TextContent text when role == ChatRole.User:
+                    lock (_state)
+                    {
+                        _pendingText.Add(text.Text);
+                    }
+
+                    break;
+                case DataContent data when data.HasTopLevelMediaType("audio") && role == ChatRole.User:
+                    await SendEventAsync(GeminiLiveProtocol.Audio(data.Data.Span, Rate(data.MediaType)), cancellationToken).ConfigureAwait(false);
+                    break;
+                case DataContent data when data.HasTopLevelMediaType("image") && role == ChatRole.User:
+                    await SendEventAsync(GeminiLiveProtocol.Image(data.Data.Span, data.MediaType), cancellationToken).ConfigureAwait(false);
+                    break;
+                default:
+                    throw new NotSupportedException(
+                        $"Ziarno.Google realtime: Gemini Live does not accept {content.GetType().Name} content with role {role} during a conversation " +
+                        "(only user text, audio and images, and function results).");
+            }
+        }
+
+        await FlushResultsAsync(force: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task FlushResultsAsync(bool force, CancellationToken cancellationToken)
+    {
+        List<(string CallId, JsonObject Response)> results;
+        lock (_state)
+        {
+            if (_pendingResults.Count == 0 || (!force && _translator.HasOutstandingCalls))
+            {
+                return;
+            }
+
+            results = [.. _pendingResults];
+            _pendingResults.Clear();
+        }
+
+        if (Wanted().Count > 0)
+        {
+            await SendEventsAsync(Wanted, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Asked again right before sending: a call can be cancelled while its result waits for the others, for the connection or for earlier messages.
+        IReadOnlyList<JsonObject> Wanted()
+        {
+            foreach (var cancelled in results.FindAll(r => _translator.IsCancelled(r.CallId)))
+            {
+                LogResultDropped(_logger, _endpoint.ProviderName, _model, cancelled.CallId);
+                results.Remove(cancelled);
+            }
+
+            return results.Count > 0 ? [GeminiLiveProtocol.ToolResponse([.. results.Select(r => (JsonObject)r.Response.DeepClone())])] : [];
+        }
+    }
+
+    private async Task FlushTextAsync(string? instructions, CancellationToken cancellationToken)
+    {
+        string text;
+        lock (_state)
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(instructions))
+            {
+                parts.Add(instructions);
+            }
+
+            parts.AddRange(_pendingText);
+            _pendingText.Clear();
+            text = string.Join("\n\n", parts);
+        }
+
+        if (text.Length > 0)
+        {
+            await SendEventAsync(GeminiLiveProtocol.Text(text), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Reconfiguration: Gemini Live accepts <c>setup</c> only at the start of a connection, so Ziarno opens a new connection
+    /// with the new configuration and a resumption handle (the conversation is kept). Before the first turn no handle is used (nothing to lose).
+    /// </summary>
+    private async Task ReconfigureAsync(RealtimeSessionOptions options, CancellationToken cancellationToken)
+    {
+        if (!Resumable && _translator.HadTurn)
+        {
+            throw new NotSupportedException(
+                "Ziarno.Google realtime: reconfiguring during a conversation requires a resumption handle, which Gemini has not sent yet — try again after the turn ends.");
+        }
+
+        Options = options;
+        WarnAboutRequiredTool(options);
+        await ReconnectAsync("reconfiguration", expected: null, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Sends under the semaphore; while the connection is being switched, waits for the new one (up to 20 s) instead of losing the message.</summary>
+    private Task SendEventAsync(JsonObject node, CancellationToken cancellationToken) => SendEventsAsync(() => [node], cancellationToken);
+
+    /// <summary><paramref name="current"/> gives what to send when the turn of this message comes; nothing, when it is no longer wanted.</summary>
+    private async Task SendEventsAsync(Func<IReadOnlyList<JsonObject>> current, CancellationToken cancellationToken)
+    {
+        var deadline = DateTimeOffset.UtcNow + ReconnectWait;
+        while (true)
+        {
+            Exception? failure = null;
+            Task swapped;
+            await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                swapped = _swapped.Task;
+                if (!Volatile.Read(ref _holdSends) && Volatile.Read(ref _socket) is { State: WebSocketState.Open } socket)
+                {
+                    var nodes = current();
+                    var frames = nodes.Select(node => Encoding.UTF8.GetBytes(node.ToJsonString())).ToList();
+                    if (nodes.Any(ExpectsAnswer))
+                    {
+                        lock (_translatorLock)
+                        {
+                            _translator.OpenUserTurn();
+                        }
+                    }
+
+                    try
+                    {
+                        foreach (var frame in frames)
+                        {
+                            await socket.SendAsync(frame, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        return;
+                    }
+                    catch (Exception ex) when (ex is WebSocketException or IOException or ObjectDisposedException or InvalidOperationException)
+                    {
+                        failure = ex;
+                    }
+                }
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+
+            // Wait for a new connection when there is something to resume from or a switch is already in progress (reconfiguration before the 1st turn).
+            if (Volatile.Read(ref _disposed) == 1 || (!Resumable && Volatile.Read(ref _reconnecting) == 0) || DateTimeOffset.UtcNow > deadline)
+            {
+                throw new LlmException(
+                    LlmErrorKind.Unavailable,
+                    $"{_endpoint.ProviderName} ({_model}) realtime: send failed — connection closed{(failure is null ? "" : ": " + failure.Message)}",
+                    _endpoint.ProviderName,
+                    _model,
+                    innerException: failure);
+            }
+
+            // The connection is being switched (goAway, drop); wait for the new one.
+            await Task.WhenAny(swapped, Task.Delay(200, cancellationToken)).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
+    /// <summary>Whether the model will respond to this message (audio alone does not count, because the server reports the start of speech).</summary>
+    private static bool ExpectsAnswer(JsonObject node) =>
+        node.ContainsKey("toolResponse") || node.ContainsKey("clientContent")
+        || (node["realtimeInput"] is JsonObject input && (input.ContainsKey("text") || input.ContainsKey("activityStart") || input.ContainsKey("activityEnd")));
+
+    // ---------------------------------------------------------------- receiving
+
+    public async IAsyncEnumerable<RealtimeServerMessage> GetStreamingResponseAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        while (TryTakeReady(out var left))
+        {
+            yield return left;
+        }
+
+        while (true)
+        {
+            var socket = Volatile.Read(ref _socket);
+            if (socket is not null && !ReferenceEquals(socket, _lastRead))
+            {
+                var replaced = _lastRead is not null;
+                _lastRead = socket;
+                if (replaced)
+                {
+                    // Reconfiguration swapped the connection during a turn: the old turn will never end, so it is closed as after a drop.
+                    // Otherwise the next response would be appended to it, or muted if the application had interrupted the old turn.
+                    // After a drop and after goAway the turn is already closed, so nothing happens here.
+                    EndTurn();
+                    while (TryTakeReady(out var ready))
+                    {
+                        yield return ready;
+                    }
+                }
+            }
+
+            while (_injected.TryDequeue(out var early))
+            {
+                yield return early;
+            }
+
+            if (socket is null || Volatile.Read(ref _disposed) == 1)
+            {
+                yield break;
+            }
+
+            JsonDocument? document = null;
+            Exception? failure = null;
+            ExceptionDispatchInfo? stopped = null;
+            try
+            {
+                document = await ReceiveAsync(socket, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is LlmException || (ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+            {
+                stopped = ExceptionDispatchInfo.Capture(ex);
+            }
+            catch (Exception ex) when (ex is WebSocketException or IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException)
+            {
+                failure = ex;
+            }
+
+            if (stopped is not null || Volatile.Read(ref _disposed) == 1)
+            {
+                // A cancelled receive, an unreadable message or a closed session ends the turn here. Its first message is enough for the accounting;
+                // the rest waits for the next reader.
+                document?.Dispose();
+                EndTurn();
+                if (TryTakeReady(out var last))
+                {
+                    yield return last;
+                }
+
+                stopped?.Throw();
+                yield break; // closed by the application or a Ziarno limit: end of stream, not an error
+            }
+
+            if (!ReferenceEquals(socket, Volatile.Read(ref _socket)))
+            {
+                document?.Dispose();
+                continue; // the connection was switched while receiving (reconfiguration) — read from the new one
+            }
+
+            if (document is null)
+            {
+                bool goAway;
+                lock (_state)
+                {
+                    goAway = _goAway;
+                }
+
+                // Whatever happens next, the interrupted turn ends here and its usage reaches the accounting.
+                EndTurn();
+                while (TryTakeReady(out var ready))
+                {
+                    yield return ready;
+                }
+
+                if (Volatile.Read(ref _disposed) == 1)
+                {
+                    yield break; // closed while the application was reading the end of the turn
+                }
+
+                if (failure is null && socket.CloseStatus == WebSocketCloseStatus.NormalClosure && !goAway && !Resumable)
+                {
+                    yield break; // the provider ended the conversation normally
+                }
+
+                if (!Resumable)
+                {
+                    throw new LlmException(
+                        ClosedKind(socket.CloseStatus, socket.CloseStatusDescription),
+                        $"{_endpoint.ProviderName} ({_model}) realtime: connection closed ({socket.CloseStatus} {socket.CloseStatusDescription}{(failure is null ? "" : failure.Message)}).",
+                        _endpoint.ProviderName,
+                        _model,
+                        innerException: failure)
+                    {
+                        IsProviderBillingFailure = ClosedKind(socket.CloseStatus, socket.CloseStatusDescription) == LlmErrorKind.QuotaExhausted,
+                    };
+                }
+
+                LogConnectionLost(_logger, _endpoint.ProviderName, _model, socket.CloseStatus?.ToString() ?? failure?.GetType().Name ?? "?", goAway);
+                await ReconnectAsync(goAway ? "goAway" : "dropped connection", expected: socket, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            using (document)
+            {
+                var root = document.RootElement;
+                if (_endpoint.Settings.Resumption && root.TryGetProperty("sessionResumptionUpdate", out var resumption)
+                    && GeminiLiveProtocol.True(resumption, "resumable")
+                    && GeminiLiveProtocol.Str(resumption, "newHandle") is { Length: > 0 } handle)
+                {
+                    lock (_state)
+                    {
+                        _handle = handle;
+                    }
+                }
+
+                if (root.TryGetProperty("goAway", out var ending))
+                {
+                    lock (_state)
+                    {
+                        _goAway = true;
+                    }
+
+                    ArmGoAwayDeadline(socket, ending);
+                    LogGoAway(_logger, _endpoint.ProviderName, _model);
+                }
+
+                Observer?.Invoke(root);
+                lock (_translatorLock)
+                {
+                    Queue(_translator.Translate(root));   // under the lock, so that a cancelled response has no calls on the way to the queue
+                }
+            }
+
+            while (TryTakeReady(out var ready))
+            {
+                yield return ready;
+            }
+
+            bool planned;
+            lock (_state)
+            {
+                planned = _endpoint.Settings.Resumption && _goAway && _handle is not null;
+            }
+
+            if (planned && BetweenTurns() && await TryHoldSendsAsync(cancellationToken).ConfigureAwait(false))
+            {
+                // Announced end of the connection: switch in the pause between turns (also when goAway came after the turn), not in the
+                // middle of an utterance of the user or the model, and not before the response to text or tool results.
+                try
+                {
+                    await ReconnectAsync("goAway", expected: socket, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    Volatile.Write(ref _holdSends, false);
+                }
+            }
+        }
+    }
+
+    private void Queue(IReadOnlyList<RealtimeServerMessage> messages)
+    {
+        foreach (var message in FinishedResponse.Announce(messages))
+        {
+            _ready.Enqueue(message);
+        }
+    }
+
+    /// <summary>The turn in progress will not get its end from the provider: it ends as interrupted, with the usage received so far.</summary>
+    private void EndTurn()
+    {
+        lock (_translatorLock)
+        {
+            Queue(_translator.ConnectionLost());
+        }
+    }
+
+    private bool TryTakeReady([NotNullWhen(true)] out RealtimeServerMessage? message)
+    {
+        lock (_translatorLock)
+        {
+            return _ready.TryDequeue(out message);
+        }
+    }
+
+    private bool BetweenTurns()
+    {
+        lock (_translatorLock)
+        {
+            return !_translator.ResponseActive && !_translator.HasOutstandingCalls && !_translator.UserTurnOpen;
+        }
+    }
+
+    /// <summary>
+    /// Holds sends during a planned switch: nobody reads the old socket any more, and the handle does not cover what is sent to it. Runs under
+    /// the send semaphore, so a message sent just before the hold has already opened a turn (the result is then false).
+    /// </summary>
+    private async Task<bool> TryHoldSendsAsync(CancellationToken cancellationToken)
+    {
+        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!BetweenTurns())
+            {
+                return false;
+            }
+
+            Volatile.Write(ref _holdSends, true);
+            return true;
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Final deadline for the switch after <c>goAway</c>: just before the end of the connection the session drops it itself (also during an open
+    /// turn and without another message from the server), and the receive loop resumes the conversation as after a drop. From that moment sends
+    /// wait for the new connection.
+    /// </summary>
+    private void ArmGoAwayDeadline(ClientWebSocket socket, JsonElement goAway)
+    {
+        if (!_endpoint.Settings.Resumption)
+        {
+            return;
+        }
+
+        var left = goAway.ValueKind == JsonValueKind.Object && GeminiLiveProtocol.DurationMs(GeminiLiveProtocol.Str(goAway, "timeLeft")) is { } ms
+            ? TimeSpan.FromMilliseconds(ms) - GoAwayMargin
+            : GoAwayDefault;
+        var timer = new Timer(_ =>
+        {
+            // Without a handle there is nothing to resume from, so the connection then runs to its end.
+            if (Resumable && ReferenceEquals(socket, Volatile.Read(ref _socket)))
+            {
+                socket.Abort();
+            }
+        }, null, left > TimeSpan.Zero ? left : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+        Interlocked.Exchange(ref _goAwayTimer, timer)?.Dispose();
+    }
+
+    /// <summary>Opens a new connection with the resumption handle and swaps the socket (several attempts, because a drop can be brief).</summary>
+    /// <param name="reason">For the log.</param>
+    /// <param name="expected">
+    /// The socket this switch applies to: if someone else has switched it in the meantime (reconfiguration and a drop at once),
+    /// the second switch does not open another connection. Null — always switch (reconfiguration).
+    /// </param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    private async Task ReconnectAsync(string reason, ClientWebSocket? expected, CancellationToken cancellationToken)
+    {
+        // Reconfiguration requested by the caller (expected=null) is explicit; a failure or goAway must not pass for it.
+        if (!_endpoint.Settings.Resumption && expected is not null)
+        {
+            throw new LlmException(LlmErrorKind.Unavailable, "Gemini Live: automatic resumption is disabled.", _endpoint.ProviderName, _model);
+        }
+
+        await _reconnectLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        Interlocked.Increment(ref _reconnecting);
+        try
+        {
+            if (Volatile.Read(ref _disposed) == 1 || (expected is not null && !ReferenceEquals(expected, Volatile.Read(ref _socket))))
+            {
+                return;
+            }
+
+            string? handle;
+            lock (_state)
+            {
+                handle = _handle;
+            }
+
+            LlmException? last = null;
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                if (attempt > 0)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), cancellationToken).ConfigureAwait(false);
+                }
+
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                try
+                {
+                    var (next, messages) = await OpenAsync(Options!, handle, timeout.Token).ConfigureAwait(false);
+                    var transferred = false;
+                    ClientWebSocket? old = null;
+                    try
+                    {
+                        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        try
+                        {
+                            if (Volatile.Read(ref _disposed) == 1)
+                            {
+                                // The session was closed during the switch; nobody else will close the new connection.
+                                return;
+                            }
+
+                            old = Interlocked.Exchange(ref _socket, next);
+                            if (Volatile.Read(ref _disposed) == 1)
+                            {
+                                // DisposeAsync coincided with publishing next (e.g. without _sendLock after the timeout), so
+                                // the publication is rolled back atomically and next and old are each closed exactly once.
+                                if (Interlocked.CompareExchange(ref _socket, null, next) != next)
+                                {
+                                    transferred = true;
+                                }
+
+                                old?.Abort();
+                                old?.Dispose();
+                                return;
+                            }
+
+                            transferred = true;
+                            lock (_state)
+                            {
+                                _goAway = false;
+                            }
+
+                            Volatile.Write(ref _holdSends, false);
+                            var swapped = _swapped;
+                            _swapped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                            swapped.TrySetResult();
+                        }
+                        finally
+                        {
+                            _sendLock.Release();
+                        }
+                    }
+                    finally
+                    {
+                        if (!transferred)
+                        {
+                            next.Abort();
+                            next.Dispose();
+                        }
+                    }
+
+                    Resumptions++;
+                    foreach (var message in messages)
+                    {
+                        _injected.Enqueue(message);
+                    }
+
+                    old?.Abort();
+                    old?.Dispose();
+                    LogResumed(_logger, _endpoint.ProviderName, _model, reason, attempt + 1, handle is not null);
+                    return;
+                }
+                catch (LlmException ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    last = ex;
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is OperationCanceledException or WebSocketException or IOException)
+                {
+                    last = new LlmException(LlmErrorKind.Unavailable, $"{_endpoint.ProviderName} ({_model}) realtime: resumption failed: {ex.Message}",
+                        _endpoint.ProviderName, _model, innerException: ex);
+                }
+            }
+
+            throw new LlmException(
+                last!.Kind,
+                $"{_endpoint.ProviderName} ({_model}) realtime: could not resume the conversation after {reason}: {last.Message}",
+                _endpoint.ProviderName,
+                _model,
+                innerException: last);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _reconnecting);
+            _reconnectLock.Release();
+        }
+    }
+
+    private List<RealtimeServerMessage> Translate(JsonElement root)
+    {
+        lock (_translatorLock)
+        {
+            return _translator.Translate(root);
+        }
+    }
+
+    /// <summary>For tests: drops the current connection the way the network would (the session should resume the conversation with the handle).</summary>
+    internal void DropConnectionForTest() => Volatile.Read(ref _socket)?.Abort();
+
+    /// <summary>Latest resumption handle (for tests: whether the session has one before the connection is dropped).</summary>
+    internal bool HasResumeHandle => Resumable;
+
+    /// <summary>For tests: every raw provider message (recording fixtures, including messages that produce no MEAI message).</summary>
+    internal Action<JsonElement>? Observer { get; set; }
+
+    /// <summary>One message (joined frames), or null when the provider closed the connection.</summary>
+    private static async Task<JsonDocument?> ReceiveAsync(ClientWebSocket socket, CancellationToken cancellationToken)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
+        {
+            using var message = new MemoryStream();
+            while (true)
+            {
+                var result = await socket.ReceiveAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    return null;
+                }
+
+                message.Write(buffer, 0, result.Count);
+                if (message.Length > MaxMessageBytes)
+                {
+                    throw new LlmException(LlmErrorKind.InvalidRequest, "Ziarno.Google realtime: provider message larger than 16 MB.");
+                }
+
+                if (result.EndOfMessage)
+                {
+                    try
+                    {
+                        return ZiarnoJson.ParseDocument(message.GetBuffer().AsMemory(0, (int)message.Length));
+                    }
+                    catch (JsonException ex)
+                    {
+                        throw ProviderHttp.InvalidJson("a Gemini Live message", message.Length, ex, provider: null, model: null);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) =>
+        serviceKey is null && serviceType.IsInstanceOfType(this) ? this : null;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _goAwayTimer, null)?.Dispose();
+        ClientWebSocket? socket = null;
+        if (await _sendLock.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false))
+        {
+            try
+            {
+                socket = Interlocked.Exchange(ref _socket, null);
+                if (socket is { State: WebSocketState.Open })
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "session ended", timeout.Token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
+            {
+                // Best-effort close; the socket is released below anyway.
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+        }
+        else
+        {
+            socket = Interlocked.Exchange(ref _socket, null);
+        }
+
+        socket?.Abort();
+        socket?.Dispose();
+
+        // If ReconnectAsync published a new socket right before checking _disposed, close what is left.
+        var late = Interlocked.Exchange(ref _socket, null);
+        if (late is not null && !ReferenceEquals(late, socket))
+        {
+            late.Abort();
+            late.Dispose();
+        }
+    }
+
+    private void WarnAboutRequiredTool(RealtimeSessionOptions options)
+    {
+        if (options.ToolMode is RequiredChatToolMode)
+        {
+            LogToolNotForced(_logger, _endpoint.ProviderName, _model);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Provider} ({Model}) realtime: ToolMode requires a tool call, but Gemini Live cannot be forced to call a tool; the mode only limits which tools it may call")]
+    private static partial void LogToolNotForced(ILogger logger, string provider, string model);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "{Provider} ({Model}) realtime: goAway — switching to a new connection after the current turn, at the latest just before timeLeft")]
+    private static partial void LogGoAway(ILogger logger, string provider, string model);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Provider} ({Model}) realtime: connection closed ({Status}, goAway: {GoAway}) — resuming the conversation with the handle")]
+    private static partial void LogConnectionLost(ILogger logger, string provider, string model, string status, bool goAway);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "{Provider} ({Model}) realtime: conversation resumed on a new connection ({Reason}, attempt {Attempt}, with handle: {WithHandle})")]
+    private static partial void LogResumed(ILogger logger, string provider, string model, string reason, int attempt, bool withHandle);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "{Provider} ({Model}) realtime: response cancellation emulated — Gemini finishes the turn and further fragments are skipped")]
+    private static partial void LogCancelEmulated(ILogger logger, string provider, string model);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "{Provider} ({Model}) realtime: the result of canceled call {CallId} is not sent back")]
+    private static partial void LogResultDropped(ILogger logger, string provider, string model, string callId);
+}

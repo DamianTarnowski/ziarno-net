@@ -1,0 +1,8 @@
+{
+  "error": {
+    "message": "The model 'gpt-6-luna' does not exist.",
+    "type": "image_generation_user_error",
+    "param": "model",
+    "code": "invalid_value"
+  }
+}

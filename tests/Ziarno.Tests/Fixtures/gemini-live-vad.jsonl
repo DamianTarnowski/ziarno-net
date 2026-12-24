@@ -1,0 +1,16 @@
+{"setupComplete":{}}
+{"voiceActivity":{"type":"ACTIVITY_START","audioOffset":"0.200s"}}
+{"serverContent":{"inputTranscription":{"text":"Ile to jest 2 + 2?"}}}
+{"voiceActivity":{"type":"ACTIVITY_END","audioOffset":"3.800s"}}
+{"serverContent":{}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAA="}}]},"outputTranscription":{"text":"To "}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"TQBLAD8ARQBOAEoASgBNAE0ATABNAFEAUQBQAFQAVgBVAFYAWABYAFgAXABbAF4A"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"0v4C/x3/HP8s/zP/OP9U/3r/n/+//9n/5P/3/wcADAAbAC0AQQBKAFsAdAB5AGkA"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"nhZqvw0fYigK8AfpZRNIFizc+RkIH+DOEArII1P84O+dA/olCv0k6SIWHB+J65j4"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BPOV+ZT9vgDcBBsL0xHvDscHoAfPHk4+/00OWAFVjEkgPe0tASX3HwUY1BcBIM8b"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"Og92DH8LegxUDXIMswjrAb35rvKd7r3ttu5s8B7x0PAq783sceq36G3oWekM60fs"}}]}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"KQdlB1IHXQdLB0kHQAdBBzoHuQZKBigGLgZBBhgG3AV0BcIEIQTzA8cDdQMWA6cC"}}]},"outputTranscription":{"text":"cztery."}}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"CQAJAAUACAAMAAoABgAMAAkACAAPABAACQAMABIAEQAQABUAEQAQAA8ADAAVABAA"}}]}}}
+{"serverContent":{"generationComplete":true}}
+{"serverContent":{"turnComplete":true},"usageMetadata":{"promptTokenCount":111,"candidatesTokenCount":46,"totalTokenCount":205,"promptTokensDetails":[{"modality":"TEXT","tokenCount":32},{"modality":"AUDIO","tokenCount":79}],"candidatesTokensDetails":[{"modality":"AUDIO","tokenCount":33},{"modality":"TEXT","tokenCount":13}],"thoughtsTokenCount":48}}
+{"sessionResumptionUpdate":{"newHandle":"REDACTED","resumable":true}}

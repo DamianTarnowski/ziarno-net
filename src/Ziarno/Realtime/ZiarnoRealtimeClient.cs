@@ -1,0 +1,711 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
+using Ziarno.Budgets;
+using Ziarno.Pipeline;
+
+namespace Ziarno;
+
+/// <summary>
+/// Client of a voice task: establishes a session on the first working model of the task (failover only while establishing: connection
+/// refused, configuration rejected, no answer within the timeout), sharing model health with chat. A conversation interrupted midway is
+/// taken over by the next model when the caller gives a <see cref="RealtimeContinuation"/>. The session has the cost of every response and
+/// transcription in usage records, time and cost limits, the tenant's budget and an OpenTelemetry trace.
+/// </summary>
+internal sealed partial class ZiarnoRealtimeClient(
+    RealtimeTaskRoute route,
+    Func<RealtimeModelRoute, IRealtimeClient> providerClient,
+    ModelHealth health,
+    IReadOnlyDictionary<string, string> missingCredentials,
+    UsageReporter reporter,
+    ILlmBudget? budget,
+    BudgetSubject? defaultPayer,
+    bool requirePayer,
+    TimeSpan connectTimeout,
+    bool telemetry,
+    TimeProvider time,
+    ILogger logger) : IRealtimeClient
+{
+    public async Task<IRealtimeClientSession> CreateSessionAsync(RealtimeSessionOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        var payer = LlmBudget.Subject ?? defaultPayer;
+        var callId = (options as ZiarnoRealtimeSessionOptions)?.CallId;
+        var candidates = route.Candidates;
+        if (!string.IsNullOrWhiteSpace(callId))
+        {
+            // Sideband channel: the call exists at one model, so there is no failover; another model does not know this conversation.
+            var alias = (options as ZiarnoRealtimeSessionOptions)?.CallModel;
+            var owner = alias is null ? route.Primary : route.Candidates.FirstOrDefault(c => string.Equals(c.ModelAlias, alias, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException($"Ziarno: model '{alias}' does not belong to voice task '{route.Task}' — the sideband channel connects to the model of the call.");
+            candidates = [owner];
+        }
+
+        var configured = candidates.Where(c => !missingCredentials.ContainsKey(c.Provider)).ToList();
+        if (configured.Count == 0)
+        {
+            var first = candidates[0];
+            throw new LlmException(
+                LlmErrorKind.Unauthorized,
+                $"Ziarno: voice task '{route.Task}' has no model with provider credentials ({missingCredentials[first.Provider]}).",
+                first.Provider,
+                first.ModelId)
+            {
+                ModelAlias = first.ModelAlias,
+            };
+        }
+
+        var continuation = string.IsNullOrWhiteSpace(callId) ? (options as ZiarnoRealtimeSessionOptions)?.Continuation : null;
+        if (continuation is not null)
+        {
+            var previous = continuation.Previous;
+            if (continuation.Failure is { } failure)
+            {
+                health.Failure(previous.Model, failure);
+            }
+
+            // The cost of a conversation is one sum, so a model priced in another currency cannot take it over.
+            configured = configured.Where(c => !string.Equals(c.ModelAlias, previous.Model, StringComparison.OrdinalIgnoreCase)
+                && !continuation.ExcludedModels.Contains(c.ModelAlias, StringComparer.OrdinalIgnoreCase)
+                && (previous.Currency is null || c.Pricing?.Currency is not { } currency || currency == previous.Currency)).ToList();
+            if (configured.Count == 0)
+            {
+                throw new LlmException(
+                    LlmErrorKind.Unavailable,
+                    $"Ziarno: voice task '{route.Task}' has no other model that could take over the conversation.",
+                    previous.Provider,
+                    previous.ProviderModelId)
+                {
+                    ModelAlias = previous.Model,
+                };
+            }
+        }
+
+        // The budget is checked before connecting: a tenant over its limit does not open a paid conversation. The zero reservation lasts until
+        // the first response; it is then settled with the cost and replaced with the next one (the limit is enforced between responses).
+        BudgetReservation? reservation = null;
+        if (budget is not null)
+        {
+            try
+            {
+                reservation = await BudgetGuard.ReserveAsync(
+                    budget, payer, requirePayer, "Voice session", route.Task, route.Primary.ModelAlias, 0m,
+                    route.Primary.Pricing?.Currency ?? "USD", cancellationToken).ConfigureAwait(false);
+            }
+            catch (LlmException ex)
+            {
+                ex.FillModel(route.Primary.ModelAlias, route.Primary.Provider, route.Primary.ModelId);   // the error names the model
+                throw;
+            }
+        }
+
+        // The same order as in chat: models skipped by the circuit breaker go last (with no other option they are still tried).
+        var order = health.Order(configured, static c => c.ModelAlias);
+        LlmException? last = null;
+        try
+        {
+            foreach (var candidate in order)
+            {
+                var merged = RealtimeCatalog.Merge(route, candidate, options);
+                var started = time.GetTimestamp();
+                try
+                {
+                    var session = await ConnectAsync(candidate, merged, cancellationToken).ConfigureAwait(false);
+                    health.Success(candidate.ModelAlias);
+                    LogConnected(logger, route.Task, candidate.ModelAlias, (long)time.GetElapsedTime(started).TotalMilliseconds);
+                    var wrapped = new ZiarnoRealtimeSession(
+                        session, route, candidate, options, reporter, budget, payer, reservation, telemetry, time, logger);
+                    reservation = null; // owned by the session from here on
+                    return wrapped;
+                }
+                catch (LlmException ex) when (!cancellationToken.IsCancellationRequested
+                    && ex is not { Kind: LlmErrorKind.BudgetExceeded, ProviderCode: LlmException.TransportAttemptLimitCode }
+                    && ex is not { Kind: LlmErrorKind.InvalidRequest, ProviderCode: LlmException.PrivateNetworkBlockedCode })
+                {
+                    ex.FillModel(candidate.ModelAlias, candidate.Provider, candidate.ModelId);   // the error names the model
+                    health.Failure(candidate.ModelAlias, ex);
+                    LogConnectFailed(logger, route.Task, candidate.ModelAlias, ex.Kind, ex.Message);
+                    last = ex;
+                }
+            }
+        }
+        finally
+        {
+            if (reservation is not null && budget is not null)
+            {
+                await BudgetGuard.SettleAsync(budget, reservation, 0m, logger).ConfigureAwait(false);
+            }
+        }
+
+        throw last!;
+    }
+
+    private async Task<IRealtimeClientSession> ConnectAsync(RealtimeModelRoute candidate, ZiarnoRealtimeSessionOptions options, CancellationToken cancellationToken)
+    {
+        using var timeout = new CancellationTokenSource(connectTimeout, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        try
+        {
+            return await providerClient(candidate).CreateSessionAsync(options, linked.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or System.Net.WebSockets.WebSocketException or HttpRequestException or IOException)
+        {
+            // Aborting a connection with a token may surface as WebSocketException/IOException; which token fired decides.
+            cancellationToken.ThrowIfCancellationRequested();
+            if (timeout.IsCancellationRequested)
+            {
+                throw new LlmException(
+                    LlmErrorKind.Timeout,
+                    $"{candidate.Provider} ({candidate.ModelId}): the voice session was not established within {connectTimeout.TotalSeconds:0} s.",
+                    candidate.Provider,
+                    candidate.ModelId,
+                    innerException: ex);
+            }
+
+            throw new LlmException(
+                LlmErrorKind.Unavailable,
+                $"{candidate.Provider} ({candidate.ModelId}): voice connection failed: {ex.Message}",
+                candidate.Provider,
+                candidate.ModelId,
+                innerException: ex);
+        }
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) =>
+        serviceKey is null && serviceType.IsInstanceOfType(this) ? this
+        : serviceKey is null && serviceType == typeof(RealtimeTaskRoute) ? route
+        : null;
+
+    public void Dispose()
+    {
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Realtime {Task} → {Model}: session established in {Ms} ms")]
+    private static partial void LogConnected(ILogger logger, string task, string model, long ms);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Realtime {Task} → {Model}: session not established ({Kind}: {Error}) — trying the next model")]
+    private static partial void LogConnectFailed(ILogger logger, string task, string model, LlmErrorKind kind, string error);
+}
+
+/// <summary>A session with costs, limits, budget and trace, on top of the provider's session.</summary>
+internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
+{
+    private readonly IRealtimeClientSession _inner;
+    private readonly RealtimeTaskRoute _route;
+    private readonly RealtimeModelRoute _candidate;
+    private RealtimeSessionOptions? _codeOptions;
+    private readonly UsageReporter _reporter;
+    private readonly ILlmBudget? _budget;
+    private readonly BudgetSubject? _payer;
+    private readonly TimeProvider _time;
+    private readonly ILogger _logger;
+    private readonly RealtimeSessionInfo _info;
+    private readonly (decimal Cost, int Responses, int Turns, long Input, long Output) _carried;   // the earlier part of the conversation, included in _info
+    private readonly CancellationTokenSource _deadline;
+    private readonly CancellationTokenRegistration _deadlineRegistration;
+    private readonly Activity? _activity;
+    private readonly bool _telemetry;
+    private BudgetReservation? _reservation;   // taken with Interlocked.Exchange: whoever takes it settles it
+    private RealtimeSessionEndedMessage? _end;   // why Ziarno ended the session; set once
+
+    /// <summary>Details of the budget that ended the session; they go to <see cref="RealtimeSessionEndedMessage.Budget"/>.</summary>
+    private BudgetExceededDetails? _budgetExceeded;
+    private long _responseStarted;
+    private string? _startedResponse = "";   // id of the last response whose start was handed over; null when it had none
+    private int _disposed;
+    private RealtimeServerMessage? _settled;   // the end of a response settled ahead of its calls and not handed over yet
+    private int _reading;   // a reader is between asking for a message and settling it; the open reservation is then its to settle
+    private volatile bool _ended;
+
+    public ZiarnoRealtimeSession(
+        IRealtimeClientSession inner,
+        RealtimeTaskRoute route,
+        RealtimeModelRoute candidate,
+        RealtimeSessionOptions? codeOptions,
+        UsageReporter reporter,
+        ILlmBudget? budget,
+        BudgetSubject? payer,
+        BudgetReservation? reservation,
+        bool telemetry,
+        TimeProvider time,
+        ILogger logger)
+    {
+        _inner = inner;
+        _route = route;
+        _candidate = candidate;
+        _codeOptions = codeOptions;
+        _reporter = reporter;
+        _budget = budget;
+        _payer = payer;
+        _reservation = reservation;
+        _telemetry = telemetry;
+        _time = time;
+        _logger = logger;
+        var callId = (codeOptions as ZiarnoRealtimeSessionOptions)?.CallId;
+        var before = callId is null ? (codeOptions as ZiarnoRealtimeSessionOptions)?.Continuation?.Previous : null;
+        var now = time.GetUtcNow();
+        _info = new RealtimeSessionInfo(
+            route.Task, candidate.ModelAlias, candidate.Provider, candidate.ModelId, candidate.Pricing?.Currency ?? before?.Currency, before?.StartedAt ?? now)
+        {
+            CallId = callId,
+
+            // The operation at the time of establishing, like the payer: session records carry it regardless of the flow that reads the stream.
+            AiOperation = AiOperationScope.Current,
+        };
+        if (before is not null)
+        {
+            _info.Continue(before);
+            _carried = (_info.Cost, _info.Responses, _info.Turns, _info.InputTokens, _info.OutputTokens);
+        }
+
+        var left = TimeSpan.FromSeconds(route.MaxSessionSeconds) - (now - _info.StartedAt);
+        _deadline = route.MaxSessionSeconds > 0
+            ? new CancellationTokenSource(left > TimeSpan.Zero ? left : TimeSpan.Zero, time)
+            : new CancellationTokenSource();
+        _responseStarted = time.GetTimestamp();
+        if (telemetry)
+        {
+            // Trace of the whole session; the flow's current activity goes back to the previous one, so that the application's further work is not
+            // attached under the session.
+            var previous = Activity.Current;
+            _activity = ZiarnoTelemetry.StartCall("realtime", candidate.Provider, candidate.ModelId);
+            _activity?.SetTag("ziarno.task", route.Task);
+            _activity?.SetTag("ziarno.model", candidate.ModelAlias);
+            if (_info.CallId is { } call)
+            {
+                _activity?.SetTag("ziarno.realtime.call_id", call);
+            }
+
+            Activity.Current = previous;
+        }
+
+        if (route.MaxSessionSeconds > 0)
+        {
+            // The limit must hold also when nobody is reading the stream: an open provider connection keeps generating and costing.
+            _deadlineRegistration = _deadline.Token.UnsafeRegister(static session => _ = ((ZiarnoRealtimeSession)session!).EndOnDeadlineAsync(), this);
+        }
+    }
+
+    public RealtimeSessionOptions? Options => _inner.Options;
+
+    public Task SendAsync(RealtimeClientMessage message, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        if (_ended || _deadline.IsCancellationRequested)
+        {
+            // Session ended by a limit: microphone audio is not sent on (and costs nothing); the application gets the reason in the stream.
+            return Task.CompletedTask;
+        }
+
+        if (message is SessionUpdateRealtimeClientMessage update)
+        {
+            // Configuration change during the session: the same merge rule as when establishing it, so the voice, transcription model and limits
+            // from configuration do not disappear when the application gives only new instructions.
+            // The update gives only the changed fields: the other options from code (instructions, disabled VAD, audio format) stay as established.
+            var code = RealtimeCatalog.Overlay(_codeOptions, update.Options);
+            var merged = RealtimeCatalog.Merge(_route, _candidate, code);
+            _codeOptions = code;
+            message = new SessionUpdateRealtimeClientMessage(merged)
+            {
+                MessageId = update.MessageId,
+                RawRepresentation = update.RawRepresentation,
+            };
+        }
+
+        return SendCoreAsync(message, cancellationToken);
+    }
+
+    /// <summary>Sends to the provider and fills the model fields in errors (sending during a conversation can fail too).</summary>
+    private async Task SendCoreAsync(RealtimeClientMessage message, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _inner.SendAsync(message, cancellationToken).ConfigureAwait(false);
+        }
+        catch (LlmException ex)
+        {
+            ex.FillModel(_candidate.ModelAlias, _candidate.Provider, _candidate.ModelId);
+            throw;
+        }
+    }
+
+    public async IAsyncEnumerable<RealtimeServerMessage> GetStreamingResponseAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (Volatile.Read(ref _end) is { } earlier)
+        {
+            yield return earlier;
+            yield break;
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _deadline.Token);
+        var enumerator = _inner.GetStreamingResponseAsync(linked.Token).GetAsyncEnumerator(linked.Token);
+        try
+        {
+            while (await ReadAsync(enumerator, cancellationToken).ConfigureAwait(false) is { } message)
+            {
+                if (FinishedResponse.In(message) is { } finished)
+                {
+                    _settled = finished;
+                    continue;
+                }
+
+                yield return message;
+                if (ReferenceEquals(message, _settled))
+                {
+                    _settled = null;
+                }
+
+                // After a limit the consumer still gets the rest of the response that was already paid for.
+                if (Volatile.Read(ref _end) is not null && _settled is null)
+                {
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                await enumerator.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (Volatile.Read(ref _end) is not null && ex is not OutOfMemoryException)
+            {
+                // The provider stream was interrupted by a limit; an error while closing it must not lose the reason the session ended.
+                LogDisposeFailed(_logger, _route.Task, ex.Message);
+            }
+        }
+
+        if (Volatile.Read(ref _end) is { } ended)
+        {
+            yield return ended;
+        }
+    }
+
+    /// <summary>
+    /// The next message, settled before the consumer gets it: the consumer may send in the handler or stop reading, and the session must be
+    /// closed anyway when a limit was hit. Null at the end of the stream or after <see cref="DisposeAsync"/>.
+    /// </summary>
+    private async Task<RealtimeServerMessage?> ReadAsync(IAsyncEnumerator<RealtimeServerMessage> enumerator, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _reading);
+        try
+        {
+            if (Volatile.Read(ref _disposed) == 1 || !await NextAsync(enumerator, cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            var message = enumerator.Current;
+            if (!ReferenceEquals(message, _settled))
+            {
+                var finished = FinishedResponse.In(message);
+                if (finished is ResponseCreatedRealtimeServerMessage { ResponseId: { } id } && _startedResponse is { } started && id != started)
+                {
+                    _responseStarted = _time.GetTimestamp();   // its start is behind the announcement, in the same batch
+                }
+
+                var (reason, detail) = await AccountAsync(finished ?? message).ConfigureAwait(false);
+                if (reason is { } why)
+                {
+                    await EndAsync(why, detail!).ConfigureAwait(false);
+                }
+            }
+
+            return message;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _reading);
+            if (Volatile.Read(ref _disposed) == 1)
+            {
+                await ReleaseReservationAsync().ConfigureAwait(false);   // DisposeAsync left the reservation to this reader
+            }
+        }
+    }
+
+    /// <summary>The next provider message; false when the provider closed the stream or the time limit did.</summary>
+    private async Task<bool> NextAsync(IAsyncEnumerator<RealtimeServerMessage> enumerator, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await enumerator.MoveNextAsync().ConfigureAwait(false))
+            {
+                return true;
+            }
+        }
+        catch (Exception ex) when (_deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+            && ex is OperationCanceledException or ObjectDisposedException or System.Net.WebSockets.WebSocketException or LlmException)
+        {
+            // Cancelling the receive aborts the WebSocket connection: this is our time limit, not a provider failure.
+        }
+        catch (LlmException ex)
+        {
+            ex.FillModel(_candidate.ModelAlias, _candidate.Provider, _candidate.ModelId);   // error during the conversation
+            throw;
+        }
+
+        if (_deadline.IsCancellationRequested)
+        {
+            await EndOnDeadlineAsync().ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
+    private Task EndOnDeadlineAsync() => EndAsync(RealtimeEndReason.MaxDuration, ZiarnoTexts.Polish
+        ? $"Sesja trwała {_route.MaxSessionSeconds} s — limit czasu zadania „{_route.Task}”."
+        : $"The session lasted {_route.MaxSessionSeconds} s — the time limit of task '{_route.Task}'.");
+
+    /// <summary>
+    /// Ends the session on a Ziarno limit, once: nothing more is sent, the reason is recorded and the provider connection is closed, so the
+    /// response in progress adds no more tokens. The open reservation stays for <see cref="DisposeAsync"/> or the accounting in progress.
+    /// </summary>
+    private async Task EndAsync(RealtimeEndReason reason, string detail)
+    {
+        var message = new RealtimeSessionEndedMessage(reason, detail)
+        {
+            Budget = reason == RealtimeEndReason.BudgetExceeded ? _budgetExceeded : null,
+        };
+        if (Volatile.Read(ref _disposed) == 1 || Interlocked.CompareExchange(ref _end, message, null) is not null)
+        {
+            return;
+        }
+
+        _ended = true;
+        _info.EndReason = reason;
+        _activity?.SetTag("ziarno.end_reason", reason.ToString());
+        LogEnded(_logger, _route.Task, _candidate.ModelAlias, reason, detail, _info.Cost);
+        try
+        {
+            await _inner.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogDisposeFailed(_logger, _route.Task, ex.Message);
+        }
+    }
+
+    /// <summary>Cost of a response or transcription: usage record, session total, budget; returns the end reason when a limit was hit.</summary>
+    private async Task<(RealtimeEndReason?, string?)> AccountAsync(RealtimeServerMessage message)
+    {
+        if (message.Type == RealtimeServerMessageType.ResponseCreated)
+        {
+            _responseStarted = _time.GetTimestamp();
+            _startedResponse = (message as ResponseCreatedRealtimeServerMessage)?.ResponseId;
+            return (null, null);
+        }
+
+        if (message.Type == ZiarnoRealtimeMessageTypes.SessionResumed)
+        {
+            // A new provider connection in the same session: the time and cost limits keep counting from the start of the session.
+            _info.AddResumption();
+            _activity?.SetTag("ziarno.resumptions", _info.Resumptions);
+            return (null, null);
+        }
+
+        // A conversation turn = a model response. A response with a tool call (also with a spoken "let me check") is a step of the same turn,
+        // which ends with the response that uses the result. A failed response (status failed — provider error) does not consume the limit.
+        var turnEnded = message is ResponseCreatedRealtimeServerMessage finished
+            && message.Type == RealtimeServerMessageType.ResponseDone
+            && finished.Status != "failed"
+            && !HasToolCalls(finished);
+        UsageDetails? usage;
+        string operation;
+        string alias;
+        string? modelId;
+        ModelPricing? pricing;
+        switch (message)
+        {
+            case ResponseCreatedRealtimeServerMessage { Usage: { } used } response when message.Type == RealtimeServerMessageType.ResponseDone:
+                usage = used;
+                operation = "realtime";
+                alias = _candidate.ModelAlias;
+                modelId = _candidate.ModelId;
+                pricing = _candidate.Pricing;
+                break;
+            case InputAudioTranscriptionRealtimeServerMessage { Usage: { } used } when message.Type == RealtimeServerMessageType.InputAudioTranscriptionCompleted:
+                usage = used;
+                operation = "realtime-transcription";
+                alias = _candidate.TranscriptionAlias ?? _candidate.ModelAlias;
+                modelId = _candidate.TranscriptionModelId;
+                pricing = _candidate.TranscriptionPricing;
+                break;
+            default:
+                return turnEnded ? CountTurn() : (null, null);
+        }
+
+        var cost = pricing?.Calculate(usage);
+        var audioDurationMs = usage.AdditionalCounts?.TryGetValue(ZiarnoKeys.AudioDurationMs, out var audioMs) == true ? audioMs : 0;
+        var hasTokens = (usage.InputTokenCount ?? 0) > 0 || (usage.OutputTokenCount ?? 0) > 0
+            || (usage.InputAudioTokenCount ?? 0) > 0 || (usage.OutputAudioTokenCount ?? 0) > 0;
+        var tokenSource = hasTokens
+            ? UsageTokenSource.Provider
+            : audioDurationMs > 0 && pricing?.AudioInputPerMinute is not null
+                ? UsageTokenSource.UnitBilled
+                : UsageTokenSource.Unknown;
+        var record = new LlmUsageRecord
+        {
+            AiOperation = _info.AiOperation ?? AiOperationScope.Current,
+            Task = _route.Task,
+            Model = alias,
+            Provider = _candidate.Provider,
+            ProviderModelId = modelId,
+            Operation = operation,
+            Streaming = true,
+            InputTokens = usage.InputTokenCount ?? 0,
+            CachedInputTokens = usage.CachedInputTokenCount ?? 0,
+            OutputTokens = usage.OutputTokenCount ?? 0,
+            ReasoningTokens = usage.ReasoningTokenCount ?? 0,
+            InputAudioTokens = usage.InputAudioTokenCount ?? 0,
+            OutputAudioTokens = usage.OutputAudioTokenCount ?? 0,
+            AudioDurationMs = audioDurationMs,
+            TokenSource = tokenSource,
+            Cost = cost,
+            Currency = pricing?.Currency,
+            Duration = operation == "realtime" ? _time.GetElapsedTime(_responseStarted) : TimeSpan.Zero,
+            Timestamp = _time.GetUtcNow(),
+        };
+        if (message is ResponseCreatedRealtimeServerMessage done)
+        {
+            done.AdditionalProperties ??= [];
+            done.AdditionalProperties[ZiarnoKeys.Model] = alias;
+            done.AdditionalProperties[ZiarnoKeys.Provider] = _candidate.Provider;
+            if (cost is not null)
+            {
+                done.AdditionalProperties[ZiarnoKeys.Cost] = cost.Value;
+                done.AdditionalProperties[ZiarnoKeys.Currency] = pricing!.Currency;
+            }
+        }
+
+        // A session closed at the same time leaves the reservation to its reader, so a paid response is never settled at zero.
+        var open = Interlocked.Exchange(ref _reservation, null);
+        var total = _info.Add(cost ?? 0, operation == "realtime", record.InputTokens, record.OutputTokens);
+        var overLimit = _route.MaxSessionCost is { } max && total >= max;
+        if (open is not null)
+        {
+            await BudgetGuard.SettleAsync(_budget!, open, cost ?? 0, _logger).ConfigureAwait(false);
+        }
+
+        // The record is reported without a cancellation token: the response is already paid for, even when the application is just ending the conversation.
+        await _reporter.ReportAsync(record, CancellationToken.None, _payer).ConfigureAwait(false);
+
+        // The next reservation is made only for a running session (not after a limit or after the application closed it).
+        if (open is not null && !overLimit && !_ended)
+        {
+            try
+            {
+                var next = await BudgetGuard.ReserveAsync(
+                    _budget!, _payer, requireSubject: false, "Voice session", _route.Task, _candidate.ModelAlias, 0m,
+                    pricing?.Currency ?? "USD", CancellationToken.None).ConfigureAwait(false);
+                Interlocked.Exchange(ref _reservation, next);   // closed in the meantime: ReadAsync frees it
+            }
+            catch (LlmException ex) when (ex.Kind == LlmErrorKind.BudgetExceeded)
+            {
+                _budgetExceeded = ex.Budget;
+                return (RealtimeEndReason.BudgetExceeded, (ZiarnoTexts.Polish
+                    ? $"Budżet nie pozwala na dalszą rozmowę: {ex.Message}"
+                    : $"The budget does not allow the conversation to continue: {ex.Message}"));
+            }
+        }
+
+        if (overLimit)
+        {
+            return (RealtimeEndReason.MaxCost,
+                (ZiarnoTexts.Polish
+                    ? $"Koszt sesji {total:0.######} {pricing?.Currency ?? "USD"} osiągnął limit {_route.MaxSessionCost:0.######} zadania „{_route.Task}”."
+                    : $"The session cost {total:0.######} {pricing?.Currency ?? "USD"} reached the limit {_route.MaxSessionCost:0.######} of task '{_route.Task}'."));
+        }
+
+        return turnEnded ? CountTurn() : (null, null);
+    }
+
+    /// <summary>Turn counter and the <see cref="RealtimeTaskRoute.MaxTurns"/> limit: after the N-th response the session ends.</summary>
+    private (RealtimeEndReason?, string?) CountTurn()
+    {
+        var turns = _info.AddTurn();
+        return _route.MaxTurns is { } max && turns >= max
+            ? (RealtimeEndReason.MaxTurns,
+                (ZiarnoTexts.Polish
+                    ? $"Rozmowa miała {Polish.PolishPlural.Format(turns, "odpowiedź", "odpowiedzi", "odpowiedzi")} modelu — limit tur zadania „{_route.Task}” to {max}."
+                    : $"The conversation reached {turns} model responses — the turn limit of task '{_route.Task}' is {max}."))
+            : (null, null);
+    }
+
+    /// <summary>
+    /// A response with a tool call: the tool loop is about to send the result and request a response. Counting it as a turn when it is the
+    /// last allowed one would end the conversation before the user hears the result.
+    /// </summary>
+    private static bool HasToolCalls(ResponseCreatedRealtimeServerMessage response) =>
+        response.Items?.Any(item => item.Contents.Any(content => content is FunctionCallContent)) == true;
+
+    public object? GetService(Type serviceType, object? serviceKey = null)
+    {
+        ArgumentNullException.ThrowIfNull(serviceType);
+        if (serviceKey is null)
+        {
+            if (serviceType == typeof(RealtimeSessionInfo))
+            {
+                return _info;
+            }
+
+            if (serviceType == typeof(ActivitySource) && _telemetry)
+            {
+                // The MEAI tool loop takes the activity source from here, so tool calls in voice go to Ziarno's source.
+                return ZiarnoTelemetry.Source;
+            }
+
+            if (serviceType.IsInstanceOfType(this))
+            {
+                return this;
+            }
+        }
+
+        return _inner.GetService(serviceType, serviceKey);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
+
+        _ended = true;
+        await _deadlineRegistration.DisposeAsync().ConfigureAwait(false);
+
+        // A reader may hold a paid response that is not settled yet. It then settles the reservation itself: closing the provider session
+        // below ends its read.
+        if (Interlocked.CompareExchange(ref _reading, 0, 0) == 0)
+        {
+            await ReleaseReservationAsync().ConfigureAwait(false);
+        }
+
+        if (_activity is not null)
+        {
+            // The trace covers this session, not the whole conversation; otherwise the sum of the traces would count the earlier part twice.
+            _activity.SetTag("ziarno.cost", (double)(_info.Cost - _carried.Cost));
+            _activity.SetTag("ziarno.responses", _info.Responses - _carried.Responses);
+            _activity.SetTag("ziarno.turns", _info.Turns - _carried.Turns);
+            _activity.RecordUsage(_info.InputTokens - _carried.Input, _info.OutputTokens - _carried.Output, _info.Model);
+            _activity.Dispose();
+        }
+
+        await _inner.DisposeAsync().ConfigureAwait(false);
+        _deadline.Dispose();
+    }
+
+    /// <summary>Settles a reservation that no response used at zero.</summary>
+    private async ValueTask ReleaseReservationAsync()
+    {
+        if (Interlocked.Exchange(ref _reservation, null) is { } open)
+        {
+            await BudgetGuard.SettleAsync(_budget!, open, 0m, _logger).ConfigureAwait(false);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Realtime {Task}: error while closing the provider stream after a limit: {Error}")]
+    private static partial void LogDisposeFailed(ILogger logger, string task, string error);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Realtime {Task} → {Model}: session ended by Ziarno ({Reason}): {Detail} Session cost {Cost}.")]
+    private static partial void LogEnded(ILogger logger, string task, string model, RealtimeEndReason reason, string detail, decimal cost);
+}
