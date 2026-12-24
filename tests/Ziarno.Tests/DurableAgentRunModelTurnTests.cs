@@ -905,6 +905,199 @@ public sealed class DurableAgentRunModelTurnTests
         Assert.Equal(0, writes);
     }
 
+    // ---------- a store that does not answer ----------
+
+    /// <summary>The store never ends the saving of a paid answer. The run has a limit of 10 s, and the caller cancels or only waits.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Save_of_a_paid_answer_that_never_ends_holds_the_caller_only_for_a_limited_time(bool cancelCaller)
+    {
+        var clock = Clock();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(Recorded(FinalText));
+        using var host = Host(provider);
+        var saving = new HeldSave();
+        var store = new FirstSaveStore(new InMemoryAgentRunStore(clock), saving.RunAsync);
+        var request = Limited();
+        Assert.Equal(TimeSpan.FromSeconds(10), request.Limits.MaxDuration);
+
+        var running = new DurableAgentRunner(Client(host), store, time: clock).StartOrResumeAsync(request, stop.Token);
+        await saving.Started.Task.WaitAsync(Wait, Ct);
+        if (cancelCaller) await stop.CancelAsync();
+        for (var i = 0; i < 18; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            await Task.Delay(30, Ct);
+        }
+
+        if (cancelCaller)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(Wait, Ct));
+        }
+        else
+        {
+            await AssertSaveUnknownAsync(running);
+        }
+
+        Assert.Equal((1, 1), (store.Saves, provider.Connections));
+        saving.Release.TrySetResult();
+    }
+
+    /// <summary>The database is back after 90 s, past the deadline of the run: the answer came before the deadline, so the run ends normally.</summary>
+    [Fact]
+    public async Task Save_that_ends_after_a_longer_break_of_the_store_completes_the_run()
+    {
+        var clock = Clock();
+        await using var provider = new FaultyProvider(Recorded(FinalText));
+        using var host = Host(provider);
+        var saving = new HeldSave();
+        var store = new FirstSaveStore(new InMemoryAgentRunStore(clock), saving.RunAsync);
+
+        var running = new DurableAgentRunner(Client(host), store, time: clock).StartOrResumeAsync(Limited(), Ct);
+        await saving.Started.Task.WaitAsync(Wait, Ct);
+        clock.Advance(TimeSpan.FromSeconds(90));
+        Assert.False(running.IsCompleted);
+        saving.Release.TrySetResult();
+        var run = (await running.WaitAsync(Wait, Ct)).Run;
+
+        Assert.Equal((AgentRunStatus.Completed, "106838"), (run.Status, run.FinalText));
+        Assert.Equal((1, 1), (store.Saves, provider.Connections));
+    }
+
+    /// <summary>
+    /// It is unknown whether the answer is saved. The lease is neither renewed nor released: until it ends nobody pays for the same turn, and a late
+    /// saving still counts. Once somebody has taken the run over, a late saving changes nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Run_with_an_unknown_save_is_not_paid_for_again_until_its_lease_expires(bool savedLate)
+    {
+        var clock = Clock();
+        await using var provider = new FaultyProvider(Recorded(FinalText), Recorded(FinalText));
+        using var host = Host(provider);
+        var inner = new InMemoryAgentRunStore(clock);
+        var saving = new HeldSave();
+        var runner = new DurableAgentRunner(Client(host), new FirstSaveStore(inner, saving.RunAsync), time: clock);
+        var request = Request() with { Limits = new AgentRunLimits { LeaseDuration = TimeSpan.FromMinutes(10) } };
+
+        var running = runner.StartOrResumeAsync(request, Ct);
+        await saving.Started.Task.WaitAsync(Wait, Ct);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        await AssertSaveUnknownAsync(running);
+
+        var leaseUntil = Assert.Single(await inner.ListRunsAsync("firma", cancellationToken: Ct)).LeaseUntilUtc;
+        Assert.NotNull(leaseUntil);
+        for (var i = 0; i < 4; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(31));   // a renewal would come every 30 s
+            await Task.Delay(30, Ct);
+        }
+
+        Assert.Equal(leaseUntil, Assert.Single(await inner.ListRunsAsync("firma", cancellationToken: Ct)).LeaseUntilUtc);
+        var waiting = await runner.StartOrResumeAsync(request, Ct);
+        Assert.Equal((true, false, 1), (waiting.LeaseContended, waiting.ExecutedAnyStep, provider.Connections));
+
+        if (savedLate)
+        {
+            saving.Release.TrySetResult();
+            Assert.NotNull(await saving.Saved.Task.WaitAsync(Wait, Ct));
+        }
+        else
+        {
+            clock.Advance(TimeSpan.FromMinutes(11));
+        }
+
+        var done = await runner.StartOrResumeAsync(request, Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, !savedLate), (done.Run.Status, done.ExecutedAnyStep));
+        Assert.Equal(savedLate ? 1 : 2, provider.Connections);
+        if (!savedLate)
+        {
+            saving.Release.TrySetResult();
+            Assert.Null(await saving.Saved.Task.WaitAsync(Wait, Ct));
+        }
+
+        Assert.Single(Assert.Single(await inner.ListRunsAsync("firma", cancellationToken: Ct)).Steps);
+    }
+
+    /// <summary>Both attempts end with an error. When a read shows that nothing is saved, the error of the store comes out and the run can be resumed at once.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_save_is_told_apart_from_an_unknown_one(bool readFails)
+    {
+        await using var provider = new FaultyProvider(Recorded(FinalText));
+        using var host = Host(provider);
+        var inner = new InMemoryAgentRunStore();
+
+        var error = await Record.ExceptionAsync(() => new DurableAgentRunner(Client(host), new BrokenStore(inner, readFails)).StartOrResumeAsync(Request(), Ct));
+
+        var run = Assert.Single(await inner.ListRunsAsync("firma", cancellationToken: Ct));
+        if (readFails)
+        {
+            var unknown = Assert.IsType<TimeoutException>(error);
+            Assert.Equal(run.RunId, unknown.Data[DurableAgentRunner.RunIdContextKey] as string);
+            Assert.IsType<IOException>(unknown.InnerException);
+        }
+        else
+        {
+            Assert.IsType<IOException>(error);
+        }
+
+        Assert.Equal((AgentRunStatus.Running, readFails), (run.Status, run.LeaseOwner is not null));
+    }
+
+    /// <summary>The model turn is saved, and the store hangs on a request for approval or on the result of a tool that has run.</summary>
+    [Theory]
+    [InlineData(ToolWriteMode.Suggest, 0)]
+    [InlineData(ToolWriteMode.AutoExecute, 1)]
+    public async Task Save_of_an_approval_request_or_a_tool_result_that_never_ends_has_a_limit(ToolWriteMode mode, int expectedWrites)
+    {
+        var clock = Clock();
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall));
+        using var host = Host(provider);
+        var inner = new InMemoryAgentRunStore(clock);
+        var store = new FirstSaveStore(inner, static save => save(), hangs: true);
+
+        var running = new DurableAgentRunner(Client(host), store, new Toolbox().Write(WriteFunction(() => writes++), trusted: true), time: clock)
+            .StartOrResumeAsync(Request(mode), Ct);
+        await store.Hanging.Task.WaitAsync(Wait, Ct);
+        Assert.False(running.IsCompleted);
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        await AssertSaveUnknownAsync(running);
+        var run = Assert.Single(await inner.ListRunsAsync("firma", cancellationToken: Ct));
+        Assert.Equal((AgentRunStatus.Running, expectedWrites, expectedWrites == 1), (run.Status, writes, run.ActiveToolCall is not null));
+        Assert.NotNull(run.LeaseOwner);
+        Assert.Equal((2, 1), (store.Saves, provider.Connections));
+    }
+
+    /// <summary>The start marker did not arrive, so the tool has not started. The lease is released, and a resume runs the tool once.</summary>
+    [Fact]
+    public async Task Start_marker_that_is_never_saved_has_a_limit_and_does_not_block_the_tool()
+    {
+        var clock = Clock();
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var inner = new InMemoryAgentRunStore(clock);
+        var store = new StuckMarkerStore(inner);
+        var toolbox = new Toolbox().Write(WriteFunction(() => writes++), trusted: true);
+
+        var running = new DurableAgentRunner(Client(host), store, toolbox, time: clock).StartOrResumeAsync(Request(), Ct);
+        await store.Marking.Task.WaitAsync(Wait, Ct);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        await AssertSaveUnknownAsync(running);
+        Assert.Equal(0, writes);
+
+        var done = await new DurableAgentRunner(Client(host), inner, toolbox, time: clock).StartOrResumeAsync(Request(), Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 1, 2), (done.Run.Status, writes, provider.Connections));
+    }
+
     [Fact]
     public async Task Cancellation_after_the_lease_was_taken_over_changes_nothing_in_the_run()
     {
@@ -1075,6 +1268,13 @@ public sealed class DurableAgentRunModelTurnTests
         var run = Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct));
         Assert.Equal((AgentRunStatus.Running, null), (run.Status, run.LeaseOwner));
         Assert.True(run.TotalCost > 0m);
+    }
+
+    /// <summary>The run identifier tells the error of the runner from the <see cref="TimeoutException"/> of the wait in the test itself.</summary>
+    private static async Task AssertSaveUnknownAsync(Task<AgentRunExecutionResult> running)
+    {
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => running.WaitAsync(Wait, Ct));
+        Assert.NotNull(error.Data[DurableAgentRunner.RunIdContextKey]);
     }
 
     private static async Task<(AgentRunRecord Run, int Writes)> RunAsync(IChatClient client)
@@ -1277,6 +1477,48 @@ public sealed class DurableAgentRunModelTurnTests
             }
 
             return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>A saving that waits for <see cref="Release"/> and ignores the cancellation, and only then reaches the store.</summary>
+    private sealed class HeldSave
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource<AgentRunRecord?> Saved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<AgentRunRecord?> RunAsync(Func<Task<AgentRunRecord?>> save)
+        {
+            Started.TrySetResult();
+            await Release.Task;
+            var saved = await save();
+            Saved.TrySetResult(saved);
+            return saved;
+        }
+    }
+
+    /// <summary>A store in which no step can be saved and, if wanted, nothing can be read.</summary>
+    private sealed class BrokenStore(IAgentRunStore inner, bool readFails) : DelegatingAgentRunStore(inner)
+    {
+        public override Task<AgentRunRecord?> AppendCheckpointAsync(string tenant, string runId, AgentRunCheckpoint checkpoint, CancellationToken cancellationToken = default) =>
+            Task.FromException<AgentRunRecord?>(new IOException("The connection to the database broke."));
+
+        public override Task<AgentRunRecord?> GetAsync(string tenant, string runId, CancellationToken cancellationToken = default) =>
+            readFails ? Task.FromException<AgentRunRecord?>(new IOException("The connection to the database broke.")) : base.GetAsync(tenant, runId, cancellationToken);
+    }
+
+    /// <summary>A store that never ends the saving of the start marker of a tool and ignores the cancellation.</summary>
+    private sealed class StuckMarkerStore(IAgentRunStore inner) : DelegatingAgentRunStore(inner)
+    {
+        public TaskCompletionSource Marking { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override Task<AgentRunRecord?> MarkToolCallStartedAsync(string tenant, string runId, int expectedVersion, Guid leaseFence,
+            AgentRunActiveToolCall activeToolCall, DateTimeOffset? extendLeaseUntilUtc = null, CancellationToken cancellationToken = default)
+        {
+            Marking.TrySetResult();
+            return new TaskCompletionSource<AgentRunRecord?>().Task;
         }
     }
 
