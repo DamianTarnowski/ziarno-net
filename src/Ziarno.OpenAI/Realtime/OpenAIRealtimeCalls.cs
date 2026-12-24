@@ -7,8 +7,9 @@ namespace Ziarno.OpenAI;
 /// Function calls of a realtime response reach the application only after <c>response.done</c> reports the response as completed. The MEAI
 /// tool loop runs a call as soon as it sees <c>ResponseOutputItemDone</c>, and the end of an item does not say yet whether the response was
 /// cut off by the output limit, blocked or cancelled. Such an item therefore waits for the end of its own response, whose final record
-/// decides about the name and the arguments. In a response that does not confirm a call, the call is removed and only the raw event keeps
-/// it. Not thread-safe: one session has one reader.
+/// decides about the name and the arguments. In a response that does not confirm a call, the item loses the call and the final record only
+/// informs about it. A call cut off by the output limit stays, with an error in place of the arguments, so that the model learns about it.
+/// Not thread-safe: one session has one reader.
 /// </summary>
 internal sealed class OpenAIRealtimeCalls(string provider, string model)
 {
@@ -16,6 +17,7 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
     private readonly HashSet<string> _argued = new(StringComparer.Ordinal);   // open calls that have come with argument text
     private readonly Dictionary<(string? ResponseId, string ItemId), string> _callIds = [];   // the call id that the first event of an item gave
     private readonly HashSet<(string? ResponseId, string ItemId)> _conflicts = [];   // items that later came with another call id
+    private bool _answered;   // the previous response was cut off in a call and the model was told
     private string? _current;   // the last response started; an item without a response id belongs to it
 
     /// <summary>What to hand over now: nothing for a held item, and at the end of a response its held items followed by the message itself.</summary>
@@ -148,30 +150,45 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
         var withCalls = released.Select(r => r.Message.Item!).Concat(listed).Where(i => Calls(i).Any()).ToList();
         var reason = done.AdditionalProperties?.TryGetValue("status_reason", out var given) == true ? given as string : null;
         var confirmed = done.Status == "completed" && unfinished is null && reason is null && !contradictory;
-        if (!confirmed)
+        var (kind, text) = Reason(done.Status, unfinished, reason);
+
+        // Without a result the model waits, and the conversation is silent until the user speaks. A second call cut off right after the first
+        // one means that the limit is too low for this tool: another answer would only repeat the paid response.
+        var answer = !confirmed && withCalls.Count > 0 && !contradictory && !_answered && done.Status is not ("cancelled" or "failed") && kind == LlmErrorKind.OutputTruncated;
+        _answered = answer;
+        if (answer)
         {
-            withCalls.ForEach(Withdraw);
+            foreach (var call in withCalls.SelectMany(Calls))
+            {
+                call.Arguments = null;
+                call.Exception = new LlmException(kind, text, provider, model);
+            }
+        }
+        else if (!confirmed)
+        {
+            released.ForEach(r => Withdraw(r.Message.Item!));
+            foreach (var call in listed.SelectMany(Calls))
+            {
+                call.InformationalOnly = true;   // the session still sees that this response was a step of a turn, not its end
+            }
         }
 
         // An error in the message, not an exception: the conversation goes on and the usage of the response still has to be recorded.
         // Cancelling is not an error: the user interrupted the response, or the application did.
         if (done.Error is null && done.Status != "cancelled" && (unlisted || (!confirmed && withCalls.Count > 0)))
         {
-            done.Error = Error(done.Status, unfinished, reason);
+            done.Error = new ErrorContent($"{provider} ({model}) realtime: {text}") { ErrorCode = kind.ToString() };
         }
 
         return [.. released.Select(r => r.Message)];
     }
 
-    private ErrorContent Error(string? status, string? unfinished, string? reason)
-    {
-        var (kind, text) = reason == "content_filter"
+    private static (LlmErrorKind Kind, string Text) Reason(string? status, string? unfinished, string? reason) =>
+        reason == "content_filter"
             ? (LlmErrorKind.ContentFiltered, "the content filter interrupted the response during a tool call; the call was not run.")
             : status == "incomplete" || unfinished == "incomplete" || (status == "completed" && reason is not null)
                 ? (LlmErrorKind.OutputTruncated, "the response was truncated during a tool call; the call was not run. Increase MaxOutputTokens.")
                 : (LlmErrorKind.ServerError, "the response did not confirm its tool call; the call was not run.");
-        return new ErrorContent($"{provider} ({model}) realtime: {text}") { ErrorCode = kind.ToString() };
-    }
 
     private static void Withdraw(RealtimeConversationItem item) => item.Contents = [.. item.Contents.Where(c => c is not FunctionCallContent)];
 

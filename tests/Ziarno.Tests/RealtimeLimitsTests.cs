@@ -91,6 +91,25 @@ public sealed class RealtimeLimitsTests
         Assert.Equal(1, provider.Closed);
     }
 
+    [Theory, InlineData(true), InlineData(false)]
+    public async Task Time_limit_is_reported_after_the_provider_session_is_closed(bool reading)
+    {
+        // Closing the side channel of a browser call also hangs the call up; an application that stops at the end of the session must not cut it off.
+        var provider = new ChannelProvider { Closing = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        await using var host = Host(provider, o => o.Realtime.Tasks["voice"].MaxSessionSeconds = 1);
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        var read = reading ? ReadAsync(session) : null;
+        await provider.ClosedSignal.Task.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        var finished = read ?? session.DisposeAsync().AsTask();
+        await Task.WhenAny(finished, Task.Delay(200, Ct));
+
+        Assert.False(finished.IsCompleted);
+        provider.Closing.SetResult();
+        await finished.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        await session.DisposeAsync();
+    }
+
     [Fact]
     public void Time_limits_that_a_timer_cannot_hold_stop_startup()
     {
@@ -152,6 +171,34 @@ public sealed class RealtimeLimitsTests
         Assert.NotEqual("2", await CallAsync(provider, reader, "call-4"));
         Assert.Equal(1, count);
         Assert.Equal(1, close);
+    }
+
+    [Fact]
+    public async Task Response_with_a_tool_mode_that_the_session_does_not_allow_is_refused()
+    {
+        var provider = new ChannelProvider();
+        await using var host = Host(provider);
+        AITool[] tools = [AIFunctionFactory.Create(() => 1, "count", "Counts."), AIFunctionFactory.Create(() => 1, "close", "Closes.")];
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice")
+            .CreateSessionAsync(new RealtimeSessionOptions { Tools = tools, ToolMode = ChatToolMode.None }, Ct);
+        Task Ask(ChatToolMode? mode) => session.SendAsync(new CreateResponseRealtimeClientMessage { ToolMode = mode }, Ct);
+        async Task RefusedAsync(ChatToolMode mode) => Assert.Contains("ToolMode", (await Assert.ThrowsAsync<InvalidOperationException>(() => Ask(mode))).Message, StringComparison.Ordinal);
+
+        await RefusedAsync(ChatToolMode.Auto);
+        await RefusedAsync(ChatToolMode.RequireSpecific("count"));
+        await Ask(ChatToolMode.None);
+        await Ask(null);
+
+        await session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { ToolMode = ChatToolMode.RequireSpecific("count") }), Ct);
+        await RefusedAsync(ChatToolMode.Auto);
+        await RefusedAsync(ChatToolMode.RequireAny);
+        await RefusedAsync(ChatToolMode.RequireSpecific("close"));
+        await Ask(ChatToolMode.RequireSpecific("count"));
+        await Ask(ChatToolMode.None);
+
+        await session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { ToolMode = ChatToolMode.Auto }), Ct);
+        await Ask(ChatToolMode.RequireSpecific("close"));
+        Assert.Equal(5, provider.Sent.OfType<CreateResponseRealtimeClientMessage>().Count());
     }
 
     [Fact]
@@ -297,11 +344,14 @@ public sealed class RealtimeLimitsTests
         public const string Type = "Channel";
 
         private readonly Channel<RealtimeServerMessage> _messages = Channel.CreateUnbounded<RealtimeServerMessage>();
-        private volatile int _closed;
+        private int _closed;
 
         public ConcurrentQueue<RealtimeClientMessage> Sent { get; } = new();
 
         public int Closed => _closed;
+
+        /// <summary>When set, closing the session takes until the test completes it.</summary>
+        public TaskCompletionSource? Closing { get; init; }
 
         public TaskCompletionSource ClosedSignal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -346,10 +396,11 @@ public sealed class RealtimeLimitsTests
 
         public ValueTask DisposeAsync()
         {
-            _closed = 1;   // Ziarno closes the session on a limit and the application disposes it afterwards
+            // Ziarno closes the session on a limit and the application disposes it afterwards; like the real ones, the second call does not wait.
+            var first = Interlocked.Exchange(ref _closed, 1) == 0;
             _messages.Writer.TryComplete();
             ClosedSignal.TrySetResult();
-            return ValueTask.CompletedTask;
+            return first && Closing is { } closing ? new ValueTask(closing.Task) : ValueTask.CompletedTask;
         }
 
         public void Dispose()

@@ -545,6 +545,24 @@ internal static class RealtimeCatalog
         _ => true,
     };
 
+    /// <summary>The mode of one response lets the model call nothing that the mode of the session forbids.</summary>
+    internal static bool Narrows(ChatToolMode response, ChatToolMode session) => session switch
+    {
+        NoneChatToolMode => response is NoneChatToolMode,
+        RequiredChatToolMode { RequiredFunctionName: { } required } => response is NoneChatToolMode
+            || (response is RequiredChatToolMode { RequiredFunctionName: { } name } && name == required),
+        _ => true,
+    };
+
+    internal static string Name(ChatToolMode mode) => mode switch
+    {
+        NoneChatToolMode => "None",
+        AutoChatToolMode => "Auto",
+        RequiredChatToolMode { RequiredFunctionName: { } name } => $"RequireSpecific(\"{name}\")",
+        RequiredChatToolMode => "RequireAny",
+        _ => mode.ToString() ?? "",
+    };
+
     /// <summary>A tool of which the model only gets the description: a call returns the message instead of executing it.</summary>
     private sealed class NotExecutedFunction(AIFunction inner, string message) : DelegatingAIFunction(inner)
     {

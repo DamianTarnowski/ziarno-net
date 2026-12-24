@@ -206,6 +206,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
     private readonly Activity? _activity;
     private readonly bool _telemetry;
     private BudgetReservation? _reservation;   // taken with Interlocked.Exchange: whoever takes it settles it
+    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);   // the provider session closed by a limit
     private RealtimeSessionEndedMessage? _end;   // why Ziarno ended the session; set once
 
     /// <summary>Details of the budget that ended the session; they go to <see cref="RealtimeSessionEndedMessage.Budget"/>.</summary>
@@ -295,6 +296,16 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         {
             // Session ended by a limit: microphone audio is not sent on (and costs nothing); the application gets the reason in the stream.
             return Task.CompletedTask;
+        }
+
+        if (message is CreateResponseRealtimeClientMessage { ToolMode: { } mode } && _inner.Options?.ToolMode is { } allowed
+            && !RealtimeCatalog.Narrows(mode, allowed))
+        {
+            // The tool loop does not know which response a call belongs to, so the tools obey the mode of the session. The provider would
+            // follow the message, and the model would be refused the very tool it was told to call.
+            throw new InvalidOperationException(
+                $"Ziarno: the ToolMode of the response ({RealtimeCatalog.Name(mode)}) allows calls that the ToolMode of the session ({RealtimeCatalog.Name(allowed)}) "
+                + "does not. Change the mode of the session with SessionUpdateRealtimeClientMessage first.");
         }
 
         if (message is SessionUpdateRealtimeClientMessage update)
@@ -466,8 +477,14 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         {
             Budget = reason == RealtimeEndReason.BudgetExceeded ? _budgetExceeded : null,
         };
-        if (Volatile.Read(ref _disposed) == 1 || Interlocked.CompareExchange(ref _end, message, null) is not null)
+        if (Volatile.Read(ref _disposed) == 1)
         {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _end, message, null) is not null)
+        {
+            await _closed.Task.ConfigureAwait(false);   // the time limit is closing the session, with nobody waiting for it
             return;
         }
 
@@ -482,6 +499,10 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             LogDisposeFailed(_logger, _route.Task, ex.Message);
+        }
+        finally
+        {
+            _closed.TrySetResult();
         }
     }
 
@@ -504,7 +525,8 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         }
 
         // A conversation turn = a model response. A response with a tool call (also with a spoken "let me check") is a step of the same turn,
-        // which ends with the response that uses the result. A failed response (status failed — provider error) does not consume the limit.
+        // which ends with the response that uses the result, also when the call did not run. A failed response (status failed — provider error)
+        // does not consume the limit.
         var turnEnded = message is ResponseCreatedRealtimeServerMessage finished
             && message.Type == RealtimeServerMessageType.ResponseDone
             && finished.Status != "failed"
@@ -691,6 +713,11 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         }
 
         await _inner.DisposeAsync().ConfigureAwait(false);
+        if (Volatile.Read(ref _end) is not null)
+        {
+            await _closed.Task.ConfigureAwait(false);   // a limit closed the session first, and closing also hangs up a browser call
+        }
+
         _deadline.Dispose();
     }
 

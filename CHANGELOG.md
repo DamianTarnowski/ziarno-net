@@ -10,7 +10,7 @@ Packages: `Ziarno`, `Ziarno.OpenAI`, `Ziarno.Anthropic`, `Ziarno.Google`, `Ziarn
 
 A few things work differently than you may expect, so they are listed here:
 
-- A tool call from an answer that was cut off by the output limit never runs. You get an `LlmException` with `OutputTruncated`.
+- A tool call from an answer that was cut off by the output limit never runs. You get an `LlmException` with `OutputTruncated`. In an OpenAI voice session the model is told instead and can call the tool again.
 - In a stream, tool calls arrive at its end, when the provider has confirmed that the answer is complete.
 - A tool call with an unknown argument name and a missing declared one does not run, and neither does a call with blank arguments for a tool that has parameters. The model gets an error and can try again.
 - With `ChatToolMode.None` no tool runs, also when the model calls one anyway. With `ChatToolMode.RequireSpecific`, calls of other functions are refused until the model has called the required one. A durable run stops forcing the call after that too, so the model can answer.

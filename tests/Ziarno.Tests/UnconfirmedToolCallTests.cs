@@ -865,7 +865,7 @@ public sealed class UnconfirmedToolCallTests
         return [.. lines.Take(end), .. withDone ? [done.ToJsonString()] : Array.Empty<string>()];
     }
 
-    private static ServiceProvider VoiceHost(string endpoint, decimal? maxCost = null)
+    private static ServiceProvider VoiceHost(string endpoint, decimal? maxCost = null, int? maxTurns = null)
     {
         var services = new ServiceCollection();
         services.AddZiarno(o =>
@@ -876,7 +876,7 @@ public sealed class UnconfirmedToolCallTests
                 Provider = "main", Model = "gpt-realtime-2.1",
                 Pricing = new() { InputPerMillion = 4m, OutputPerMillion = 16m, AudioInputPerMillion = 32m, AudioOutputPerMillion = 64m },
             };
-            o.Realtime.Tasks["voice"] = new() { Model = "voice", Voice = "marin", MaxSessionCost = maxCost };
+            o.Realtime.Tasks["voice"] = new() { Model = "voice", Voice = "marin", MaxSessionCost = maxCost, MaxTurns = maxTurns };
         }).AddOpenAI();
         return services.BuildServiceProvider();
     }
@@ -905,7 +905,7 @@ public sealed class UnconfirmedToolCallTests
                 ResponseOutputItemRealtimeServerMessage item => item.Item?.Contents ?? [],
                 ResponseCreatedRealtimeServerMessage response => response.Items?.SelectMany(i => i.Contents) ?? [],
                 _ => Enumerable.Empty<AIContent>(),
-            }).OfType<FunctionCallContent>().Where(c => !c.InformationalOnly)];
+            }).OfType<FunctionCallContent>().Where(c => !c.InformationalOnly && c.Exception is not LlmException { Kind: LlmErrorKind.OutputTruncated })];
 
     [Fact]
     public async Task Realtime_call_of_a_completed_response_runs_once_and_before_the_end_of_the_response()
@@ -936,6 +936,159 @@ public sealed class UnconfirmedToolCallTests
         Assert.Equal(1, responses);
         var end = Assert.Single(messages.OfType<ResponseCreatedRealtimeServerMessage>(), m => m.Type == RealtimeServerMessageType.ResponseDone);
         Assert.Equal(code, end.Error?.ErrorCode);
+    }
+
+    /// <summary>
+    /// The recorded session, played with a pause at the end of the response with the call until the client asks for the next response, or for
+    /// a moment when it should not. Returns what the client sent.
+    /// </summary>
+    private static async Task<(List<JsonNode> Sent, List<RealtimeServerMessage> Messages, int Runs)> AnswerAsync(int times, int expected, Action<JsonObject> end)
+    {
+        var turn = Session(end);
+        RealtimeBrowserTests.LocalServer? running = null;
+        await using var server = new RealtimeBrowserTests.LocalServer(_ => new("200 OK", ""), async (socket, received, ct) =>
+        {
+            async Task SendAsync(IEnumerable<string> events)
+            {
+                foreach (var line in events)
+                {
+                    await socket.SendAsync(System.Text.Encoding.UTF8.GetBytes(line), System.Net.WebSockets.WebSocketMessageType.Text, true, ct);
+                }
+            }
+
+            int Requests()
+            {
+                lock (running!.Sockets[0].Received)
+                {
+                    return running.Sockets[0].Received.Count(m => (string?)m["type"] == "response.create");
+                }
+            }
+
+            await SendAsync(turn.Take(1));
+            await received.WaitAsync(ct);
+            await SendAsync(turn.Skip(1).Take(1));
+            for (var i = 1; i <= times; i++)
+            {
+                await SendAsync(turn.Skip(2).Select(l => i == 1 ? l : l.Replace(":\"call_", ":\"call_again_", StringComparison.Ordinal)
+                    .Replace(":\"resp_", ":\"resp_again_", StringComparison.Ordinal).Replace(":\"item_", ":\"item_again_", StringComparison.Ordinal)));
+                var waited = System.Diagnostics.Stopwatch.StartNew();
+                while (Requests() < Math.Min(i, expected) && waited.Elapsed < TimeSpan.FromSeconds(10))
+                {
+                    await received.WaitAsync(TimeSpan.FromMilliseconds(100), ct);
+                }
+            }
+
+            await received.WaitAsync(TimeSpan.FromMilliseconds(300), ct);   // time for a request that should not come
+            await socket.CloseOutputAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, null, ct);
+        });
+        running = server;
+        await using var host = VoiceHost(server.Url + "v1");
+        List<string> calls = [];
+        List<RealtimeServerMessage> messages = [];
+        await using (var session = await host.GetRequiredService<IZiarno>().Realtime("voice")
+            .CreateSessionAsync(new RealtimeSessionOptions { Tools = [RealtimeBrowserTests.Pogoda(calls)] }, Ct))
+        {
+            await foreach (var message in session.GetStreamingResponseAsync(Ct))
+            {
+                messages.Add(message);
+            }
+        }
+
+        lock (server.Sockets[0].Received)
+        {
+            return ([.. server.Sockets[0].Received], messages, calls.Count);
+        }
+    }
+
+    private static void CutOff(JsonObject response)
+    {
+        response["status"] = "incomplete";
+        response["status_details"] = new JsonObject { ["type"] = "incomplete", ["reason"] = "max_output_tokens" };
+        CallItem(response)["status"] = "incomplete";
+        CallItem(response)["arguments"] = "{\"miasto\":\"Kra";
+    }
+
+    [Theory, InlineData(true), InlineData(false)]
+    public async Task Realtime_model_learns_that_its_call_was_cut_off(bool withOutput)
+    {
+        // Otherwise the model waits for a result that never comes, and the conversation is silent until the user speaks.
+        var (sent, messages, runs) = await AnswerAsync(1, 1, done =>
+        {
+            CutOff(done);
+            if (!withOutput)
+            {
+                done.Remove("output");
+            }
+        });
+
+        Assert.Equal(0, runs);
+        var result = Assert.Single(sent, m => (string?)m["item"]?["type"] == "function_call_output")["item"]!;
+        Assert.StartsWith("call_", (string?)result["call_id"], StringComparison.Ordinal);
+        Assert.Contains(ZiarnoTexts.Polish ? "ucięta" : "cut off", (string?)result["output"], StringComparison.Ordinal);
+        Assert.Single(sent, m => (string?)m["type"] == "response.create");
+        Assert.Equal("OutputTruncated", Ended(messages).Error?.ErrorCode);
+        var call = Assert.Single(messages.OfType<ResponseOutputItemRealtimeServerMessage>()
+            .Where(m => m.Type == RealtimeServerMessageType.ResponseOutputItemDone).SelectMany(m => m.Item!.Contents).OfType<FunctionCallContent>());
+        Assert.Null(call.Arguments);   // a loop of the application has nothing to run the tool with
+        Assert.Equal(LlmErrorKind.OutputTruncated, Assert.IsType<LlmException>(call.Exception).Kind);
+    }
+
+    [Fact]
+    public async Task Realtime_call_cut_off_again_right_away_is_not_answered()
+    {
+        // The limit is too low for this tool: another answer would only repeat the paid response.
+        var (sent, messages, runs) = await AnswerAsync(2, 1, CutOff);
+
+        Assert.Equal(0, runs);
+        Assert.Single(sent, m => (string?)m["item"]?["type"] == "function_call_output");
+        Assert.Single(sent, m => (string?)m["type"] == "response.create");
+        Assert.Equal(["OutputTruncated", "OutputTruncated"], messages.OfType<ResponseCreatedRealtimeServerMessage>()
+            .Where(m => m.Type == RealtimeServerMessageType.ResponseDone).Select(m => m.Error?.ErrorCode));
+    }
+
+    [Theory]
+    [InlineData("incomplete", "content_filter")]
+    [InlineData("cancelled", "turn_detected")]
+    [InlineData("failed", null)]
+    public async Task Realtime_call_that_was_blocked_cancelled_or_failed_is_not_answered(string status, string? reason)
+    {
+        var (sent, _, runs) = await AnswerAsync(1, 0, done =>
+        {
+            done["status"] = status;
+            done["status_details"] = new JsonObject { ["type"] = status, ["reason"] = reason };
+        });
+
+        Assert.Equal(0, runs);
+        Assert.DoesNotContain(sent, m => (string?)m["item"]?["type"] == "function_call_output" || (string?)m["type"] == "response.create");
+    }
+
+    [Theory]
+    [InlineData("cancelled", "turn_detected")]
+    [InlineData("incomplete", "content_filter")]
+    [InlineData("incomplete", "max_output_tokens")]
+    public async Task Realtime_response_with_a_call_that_did_not_run_is_not_a_turn(string status, string reason)
+    {
+        // The recorded session goes on after this response: the answer that follows is the one turn that the limit allows.
+        var lines = Fixture("realtime-tool-call.jsonl").Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
+        var end = lines.FindIndex(l => l.StartsWith("{\"type\":\"response.done\"", StringComparison.Ordinal));
+        var done = JsonNode.Parse(lines[end])!;
+        done["response"]!["status"] = status;
+        done["response"]!["status_details"] = new JsonObject { ["type"] = status, ["reason"] = reason };
+        lines[end] = done.ToJsonString();
+        await using var server = new FaultyProvider(FaultyReply.WebSocket(lines, then: StreamEnd.End));
+        await using var host = VoiceHost(server.Url + "v1", maxTurns: 1);
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice")
+            .CreateSessionAsync(new RealtimeSessionOptions { Tools = [RealtimeBrowserTests.Pogoda([])] }, Ct);
+
+        List<RealtimeServerMessage> messages = [];
+        await foreach (var message in session.GetStreamingResponseAsync(Ct))
+        {
+            messages.Add(message);
+        }
+
+        Assert.Equal(2, messages.Count(m => m.Type == RealtimeServerMessageType.ResponseDone));
+        Assert.Equal(1, session.GetService<RealtimeSessionInfo>()!.Turns);
+        Assert.Equal(RealtimeEndReason.MaxTurns, Assert.IsType<RealtimeSessionEndedMessage>(messages[^1]).Reason);
     }
 
     [Theory]
