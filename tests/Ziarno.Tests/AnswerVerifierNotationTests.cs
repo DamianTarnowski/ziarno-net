@@ -40,6 +40,7 @@ public sealed class AnswerVerifierNotationTests
     [InlineData("January 25, February 30.", "{\"january\":25,\"february\":30}")]
     [InlineData("January 5, February 7.", "{\"january\":5,\"february\":7}")]
     [InlineData("In March 5 invoices were issued.", "March: F/1, F/2, F/3, F/4, F/5")]   // counted by the model, as other small numbers
+    [InlineData("In March 5 IT tickets were closed.", "In March five IT tickets were closed.")]
     [InlineData("1–5 March 2026 is the first of two stages.", "Stages: 5 March 2026, 9 March 2026")]   // the 1 may be a label, like the 2 in "two"
     [InlineData("The deadline is March 5.", "Deadline: 2026-03-05")]
     [InlineData("Urlop trwa od 5 do 10 marca 2026 r.", "od 5 marca do 10 marca 2026 r.")]

@@ -1320,7 +1320,7 @@ public static partial class AnswerVerifier
     /// <summary>A word that can name what is counted: "March 5 invoices", but not "March 5 is", "March 5 has passed", "March 5 at noon".</summary>
     [GeneratedRegex(@"^[ \u00A0]+(?!(?:is|are|was|were|be|been|has|have|had|do|does|did|will|would|shall|should|can|could|may|might|must|cannot"
         + @"|not|and|or|but|so|than|then|that|this|these|those|which|who|where|when|while|because|if|as|at|in|on|of|to|from|for|by|with|within|without"
-        + @"|before|after|until|till|since|through|during|between|per|via|only|also|already|still|the|a|an|he|she|it|we|you|they|i)\b)\p{L}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+        + @"|before|after|until|till|since|through|during|between|per|via|only|also|already|still|the|a|an|he|she|(?-i:[Ii]t)|we|you|they|i)\b)\p{L}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CountedAfter();
 
     [GeneratedRegex(@"^[ \t>#*]*(?<n>\d{1,3})[.)](?=(?:[^\S\n]|\*)+[^\s*])", RegexOptions.Multiline)]

@@ -345,8 +345,10 @@ public sealed class OwnProviderContractTests
     }
 
     /// <summary>A provider that reports its requests itself sends the same usage once more in an update that comes too late, and then a retry follows.</summary>
-    [Fact]
-    public async Task Late_usage_that_the_provider_has_already_reported_counts_once()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]   // only the output comes late
+    public async Task Late_usage_that_the_provider_has_already_reported_counts_once(bool whole)
     {
         var attempt = 0;
         async IAsyncEnumerable<ChatResponseUpdate> Stream([EnumeratorCancellation] CancellationToken ct = default)
@@ -355,7 +357,9 @@ public sealed class OwnProviderContractTests
             var spent = new UsageDetails { InputTokenCount = first ? 100 : 20, OutputTokenCount = first ? 10 : 2 };
             if (first)
             {
-                Pipeline.ProviderUsageProgress.BeginInvocation("main", "model-a")!.BeginHttp().Update(spent, null, completed: false);
+                Pipeline.ProviderUsageProgress.BeginInvocation("main", "model-a")!.BeginHttp()
+                    .Update(whole ? spent : new UsageDetails { InputTokenCount = 100 }, null, completed: false);
+                spent = whole ? spent : new UsageDetails { OutputTokenCount = 10 };
                 await Task.Delay(Timeout.Infinite, ct).ContinueWith(static _ => { }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             }
 
@@ -424,6 +428,34 @@ public sealed class OwnProviderContractTests
         {
             Assert.Equal(costs[0], costs[1]);
         }
+    }
+
+    /// <summary>The answer tells the output of both requests together, so nothing is estimated from its text.</summary>
+    [Fact]
+    public async Task Output_that_only_the_whole_answer_reports_is_not_estimated()
+    {
+        var provider = new OwnProvider
+        {
+            Main = static _ =>
+            {
+                var invocation = Pipeline.ProviderUsageProgress.BeginInvocation("main", "model-a")!;
+                invocation.BeginHttp().Update(new UsageDetails { InputTokenCount = 100, OutputTokenCount = 3 }, null, completed: true);
+                invocation.BeginHttp().Update(new UsageDetails { InputTokenCount = 100 }, null, completed: true);
+                invocation.Return();
+                return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, new string('x', 400)))
+                {
+                    FinishReason = ChatFinishReason.Stop, Usage = new() { InputTokenCount = 200, OutputTokenCount = 5 },
+                });
+            },
+        };
+        var (host, ai) = Host(provider);
+        using var owned = host;
+        using var usage = UsageScope.Begin();
+
+        await ai.Chat("default").GetResponseAsync("Hi", cancellationToken: Ct);
+
+        var record = Assert.Single(usage.Records);
+        Assert.Equal((200L, 5L, 0.000_225m), (record.InputTokens, record.OutputTokens, record.Cost));
     }
 
     /// <summary>The input that the second request gives as a total is as certain as a counter, so both stay below the long-context threshold.</summary>

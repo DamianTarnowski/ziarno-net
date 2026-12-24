@@ -69,7 +69,7 @@ public sealed class ProviderUsageProgress
 
     /// <summary>
     /// Usage from an update that came too late for the caller. True when the provider reports the requests of this attempt here itself: then the
-    /// usage is already counted, or it completes the request that has not reported any.
+    /// usage is already counted, or it adds what a request has not reported yet.
     /// </summary>
     internal static bool TakeLate(UsageDetails? usage)
     {
@@ -79,6 +79,15 @@ public sealed class ProviderUsageProgress
             var counted = owner._invocations.SelectMany(value => value.Requests).Where(value => value.Id > owner._retried && !value.Rejected).ToList();
             if (counted.Count == 0) return false;
             if (usage is not null && counted.TrueForAll(static value => value.Usage is null)) counted[^1].Update(usage, null, completed: false);
+            else if (usage is not null && counted is [{ Usage: { } reported }])
+            {
+                reported.InputTokenCount ??= usage.InputTokenCount;
+                reported.OutputTokenCount ??= usage.OutputTokenCount;
+                reported.TotalTokenCount ??= usage.TotalTokenCount;
+                reported.CachedInputTokenCount ??= usage.CachedInputTokenCount;
+                reported.ReasoningTokenCount ??= usage.ReasoningTokenCount;
+            }
+
             return true;
         }
     }
@@ -214,7 +223,7 @@ public sealed class ProviderUsageProgress
         var known = parts.Aggregate(0L, static (sum, part) => Sum(sum, part.Output));
         var open = requests.FindLastIndex(static usage => usage is { OutputTokenCount: null, TotalTokenCount: null });
         if (open < 0 && whole.Output > known) return null;
-        if (open >= 0 && Math.Max(whole.Output, expectedOutput) - known is > 0 and var missing)
+        if (open >= 0 && (whole.Output > known ? whole.Output : expectedOutput) - known is > 0 and var missing)
         {
             parts[open] = ChatUsageAccounting.Resolve(route, requests[open], 0, Sum(parts[open].Output, missing), useConfiguredPricing);
         }
