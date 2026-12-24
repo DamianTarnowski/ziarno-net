@@ -51,7 +51,6 @@ public static class StreamReaders
         using var reader = new LineReader(stream, idle, provider, model, limits, cancellationToken);
         var data = new StringBuilder();
         var plain = new StringBuilder();
-        var events = false;
         while (true)
         {
             var line = await reader.ReadLineAsync().ConfigureAwait(false);
@@ -71,7 +70,13 @@ public static class StreamReaders
                 continue;
             }
 
-            if (plain.Length > 0 || line.StartsWith('{'))
+            var isData = line.StartsWith("data:", StringComparison.Ordinal);
+            if (isData && PlainError(plain) is { } error)
+            {
+                yield return error;   // before the end marker or whatever the gateway still adds
+            }
+
+            if (!isData && (plain.Length > 0 || line.StartsWith('{')))
             {
                 // Gemini and some gateways report an error as plain JSON, without the prefix of an event.
                 plain.Append(line).Append('\n');
@@ -81,9 +86,8 @@ public static class StreamReaders
                 }
             }
 
-            if (line.StartsWith("data:", StringComparison.Ordinal))
+            if (isData)
             {
-                events = true;
                 plain.Clear();
                 if (data.Length > 0)
                 {
@@ -103,9 +107,37 @@ public static class StreamReaders
             yield return ZiarnoJson.ReplaceUnpairedSurrogates(data.ToString());
         }
 
-        if (plain.Length > 0 && plain.ToString().TrimEnd() is var body && body.EndsWith('}') && (!events || body.Contains("\"error\"", StringComparison.Ordinal)))
+        if (PlainError(plain) is { } last)
         {
-            yield return ZiarnoJson.ReplaceUnpairedSurrogates(body);
+            yield return last;
+        }
+    }
+
+    /// <summary>
+    /// A complete JSON object without the prefix of an event that reports an error. Another object is not an event of a stream: read as one, a whole
+    /// answer would end the stream as a success without its text.
+    /// </summary>
+    private static string? PlainError(StringBuilder plain)
+    {
+        if (plain.Length == 0 || plain.ToString().TrimEnd() is not { Length: > 0 } body || !body.EndsWith('}')
+            || !body.Contains("\"error\"", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        body = ZiarnoJson.ReplaceUnpairedSurrogates(body);
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(body);
+            var root = document.RootElement;
+            return (root.TryGetProperty("error", out var error) && error.ValueKind is not (System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.False))
+                || (root.TryGetProperty("type", out var type) && type.ValueKind == System.Text.Json.JsonValueKind.String && type.ValueEquals("error"))
+                ? body
+                : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
         }
     }
 

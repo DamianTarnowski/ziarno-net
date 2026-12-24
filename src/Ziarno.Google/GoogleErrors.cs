@@ -101,6 +101,11 @@ internal static class GoogleErrors
             return true;
         }
 
+        if (status == 429 && IsOutOfMoney(error.Message))
+        {
+            return true;
+        }
+
         return (status == 403 || !error.QuotaIds.Exists(id => IsDaily(id) || id.Contains("PerMinute", StringComparison.OrdinalIgnoreCase)))
             && (error.Message?.Contains("requires billing to be enabled", StringComparison.OrdinalIgnoreCase) == true
                 || error.Message?.Contains("billing is not enabled", StringComparison.OrdinalIgnoreCase) == true);

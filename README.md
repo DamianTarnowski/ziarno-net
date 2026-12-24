@@ -72,7 +72,7 @@ dotnet add package Ziarno.OpenAI
 dotnet add package Ziarno.Anthropic
 ```
 
-Use the same version of all Ziarno packages. NuGet refuses a mix.
+Use the same version of all Ziarno packages. NuGet reports a mix, sometimes only as the warning NU1608.
 
 ## Try it
 

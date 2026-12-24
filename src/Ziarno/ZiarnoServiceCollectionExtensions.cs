@@ -117,6 +117,7 @@ public static class ZiarnoServiceCollectionExtensions
         if (validateOnStart)
         {
             services.AddOptions<ZiarnoOptions>().ValidateOnStart();
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, StartupWarnings>());
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, LiteLlmCatalogStartup>());
         }
 

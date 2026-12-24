@@ -1383,6 +1383,39 @@ public sealed class GeminiRealtimeTests
         Assert.Single(server.Connections);
     }
 
+    /// <summary>A message that has been started is finished even after a cancellation, but a server that takes nothing cannot hold the session forever.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Connection_that_takes_nothing_does_not_hold_the_next_message_or_the_closing(bool close)
+    {
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            connection.Hold = never.Task;
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port, resumption: false);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        await WaitUntilAsync(() => server.Connections.Count == 1 && server.Connections[0].Hold == never.Task);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var audio = new DataContent(new byte[8 << 20], "audio/pcm;rate=16000");
+        Task send;
+        do
+        {
+            send = session.SendAsync(new InputAudioBufferAppendRealtimeClientMessage(audio), cancel.Token);
+        }
+        while (await Task.WhenAny(send, Task.Delay(500, Ct)) == send);
+
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send);
+
+        Task next = close ? session.DisposeAsync().AsTask() : Record.ExceptionAsync(() => session.SendAsync(RealtimeLiveText("Jesteś tam?"), Ct)).AsTask();
+        await next.WaitAsync(TimeSpan.FromSeconds(15), Ct);
+        never.SetResult();
+    }
+
     /// <summary>Reads session events in the background into <paramref name="seen"/> until the test stops reading.</summary>
     private static Task ReadInBackground(IRealtimeClientSession session, ConcurrentQueue<RealtimeServerMessage> seen, CancellationToken stop) => Task.Run(async () =>
     {

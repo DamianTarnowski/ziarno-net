@@ -130,6 +130,28 @@ public sealed class InfrastructureTests
         Assert.Equal(["{\"a\":1}", "pierwsza\ndruga", "[DONE]"], events);
     }
 
+    [Theory]
+    [InlineData("""{"error":{"code":429,"message":"Limit"}}""", true)]
+    [InlineData("""{"type":"error","error":{"type":"overloaded_error"}}""", true)]
+    [InlineData("""{"choices":[{"message":{"content":"All of it"}}],"error":null}""", false)]
+    [InlineData("""{"choices":[{"message":{"content":"The word \"error\""}}]}""", false)]
+    [InlineData("""{"error":{"code":429,"message":"cut""", false)]
+    public async Task Plain_JSON_in_a_stream_counts_only_when_it_reports_an_error(string json, bool read)
+    {
+        foreach (var body in new[] { json, json + "\n\ndata: [DONE]\n\n", json.Replace(",\"", ",\n  \"", StringComparison.Ordinal) })
+        {
+            await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(body));
+            var events = new List<string>();
+            await foreach (var data in StreamReaders.ReadServerSentEventsAsync(stream, TimeSpan.FromSeconds(5), "test", null, TestContext.Current.CancellationToken))
+            {
+                events.Add(data);
+            }
+
+            Assert.Equal(read ? 1 : 0, events.Count(e => e.StartsWith('{')));
+            Assert.Equal(body.Contains("[DONE]", StringComparison.Ordinal), events.LastOrDefault() == "[DONE]");
+        }
+    }
+
     [Fact]
     public void Usage_scopes_sum_upward_and_close_in_order()
     {

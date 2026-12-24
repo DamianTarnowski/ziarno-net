@@ -305,6 +305,23 @@ public sealed class ProviderReplyEdgeCaseTests
         }
     }
 
+    /// <summary>The newer web search runs in code: the search names the code as its caller, so the result of the code has to come back as well.</summary>
+    [Fact]
+    public void Result_of_code_that_ran_a_search_goes_back_to_Claude()
+    {
+        using var document = JsonDocument.Parse(Fixture("anthropic-pause-web-search.json"));
+        var segment = AnthropicSegment.FromJson(document.RootElement);
+        segment.Blocks.Insert(0, new JsonObject { ["type"] = "server_tool_use", ["id"] = "srvtoolu_code", ["name"] = "code_execution", ["input"] = new JsonObject() });
+        segment.Blocks.Add(new JsonObject { ["type"] = "code_execution_tool_result", ["tool_use_id"] = "srvtoolu_code", ["content"] = new JsonObject() });
+
+        var answer = AnthropicChatClient.BuildResponse([segment], "anthropic", "claude-sonnet-5-6").Messages[0];
+        var body = AnthropicRequest.Build([new(ChatRole.User, "x"), answer, new(ChatRole.User, "dalej")], new ChatOptions { ModelId = "claude-sonnet-5-6" }, Claude, stream: false, useFallback: false);
+
+        var blocks = ((JsonArray)body["messages"]!).SelectMany(m => m!["content"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        Assert.Contains(blocks, b => (string?)b["id"] == "srvtoolu_code");
+        Assert.Contains(blocks, b => (string?)b["type"] == "code_execution_tool_result" && (string?)b["tool_use_id"] == "srvtoolu_code");
+    }
+
     [Fact]
     public void Blank_text_in_a_tool_result_is_left_out_for_Claude()
     {

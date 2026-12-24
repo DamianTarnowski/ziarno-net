@@ -34,13 +34,12 @@ public sealed class ProviderConnectionsTests
         {
             var context = await gateway.GetContextAsync();
             context.Response.StatusCode = 307;
-            context.Response.RedirectLocation = $"http://127.0.0.1:{port}/v1/messages";
+            context.Response.RedirectLocation = $"http://127.0.0.1:{port}/v1/messages?token=secret-token";
             context.Response.Close();
         }, Ct);
         var services = new ServiceCollection();
         services.AddZiarno(o =>
         {
-            o.Retry.MaxRetries = 0;
             o.Providers["p"] = new() { Type = "Anthropic", Endpoint = $"http://127.0.0.1:{gatewayPort}", ApiKey = "offline-fixture" };
             o.Models["m"] = new() { Provider = "p", Model = "claude-haiku-5-5" };
             o.Tasks["default"] = new() { Model = "m" };
@@ -51,6 +50,8 @@ public sealed class ProviderConnectionsTests
 
         await answer;
         Assert.Contains($"redirects to http://127.0.0.1:{port}", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-token", error.ToString(), StringComparison.Ordinal);
+        Assert.False(error.IsTransient);   // the gateway answers only one request, so a retry would not end here
         Assert.False(reached.IsCompleted);
     }
 

@@ -12,6 +12,9 @@ internal static class AnthropicParser
     private static readonly HashSet<string> ReplayTypes = new(StringComparer.Ordinal)
     {
         "text", "thinking", "redacted_thinking", "tool_use", "server_tool_use", "web_search_tool_result", "web_fetch_tool_result",
+
+        // The newer web search filters its results in code, and the search calls name the code that made them.
+        "code_execution_tool_result", "bash_code_execution_tool_result", "text_editor_code_execution_tool_result",
     };
 
     /// <summary>
@@ -374,7 +377,15 @@ internal sealed class AnthropicSegment
         }
 
         var reason = root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null;
-        throw new LlmException(LlmErrorKind.ServerError, $"{provider} ({model}): {reason ?? "the response has no content."}", provider, model) { ProviderMessage = reason };
+        var billed = new AnthropicSegment();
+        if (root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+        {
+            billed.ReadUsage(JsonNode.Parse(usage.GetRawText()));   // an answer that cannot be used can still be charged for
+        }
+
+        throw BilledUsage.Attach(
+            new LlmException(LlmErrorKind.ServerError, $"{provider} ({model}): {reason ?? "the response has no content."}", provider, model) { ProviderMessage = reason },
+            AnthropicChatClient.SegmentUsage(billed));
     }
 
     public static AnthropicSegment FromJson(JsonElement root)

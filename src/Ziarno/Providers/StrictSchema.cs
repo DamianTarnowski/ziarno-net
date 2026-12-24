@@ -26,6 +26,7 @@ public static class StrictSchema
     private static readonly AIJsonSchemaTransformOptions RequireAllInDefinitions = DisallowExtraRequireAll with { DisallowAdditionalProperties = false };
 
     private const int MaxExpandedNodes = 2048;
+    private const int MaxNotedConstraint = 300;
 
     // Keywords that describe a value without constraining it.
     private static readonly HashSet<string> Annotations = new(StringComparer.Ordinal)
@@ -127,13 +128,15 @@ public static class StrictSchema
             ? names.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToHashSet(StringComparer.Ordinal)
             : [];
         return properties.EnumerateObject().Any(p => !required.Contains(p.Name) && p.Value.ValueKind == JsonValueKind.Object
-            && !p.Value.TryGetProperty("default", out _) && !MayBeNull(p.Value));
+            && !p.Value.TryGetProperty("default", out _) && !MayBeNull(p.Value, references: 0));
 
-        static bool MayBeNull(JsonElement value)
+        bool MayBeNull(JsonElement value, int references)
         {
-            if (value.TryGetProperty("$ref", out _))
+            if (value.TryGetProperty("$ref", out var reference))
             {
-                return true;   // not decided here
+                // A reference that leads nowhere, or in circles, is not decided here.
+                return reference.ValueKind != JsonValueKind.String || references > 16
+                    || ResolvePointer(schema, reference.GetString()!) is not { ValueKind: JsonValueKind.Object } target || MayBeNull(target, references + 1);
             }
 
             if (value.TryGetProperty("type", out var type))
@@ -145,7 +148,7 @@ public static class StrictSchema
             {
                 if (value.TryGetProperty(keyword, out var alternatives) && alternatives.ValueKind == JsonValueKind.Array)
                 {
-                    return alternatives.EnumerateArray().Any(a => a.ValueKind == JsonValueKind.Object && MayBeNull(a));
+                    return alternatives.EnumerateArray().Any(a => a.ValueKind == JsonValueKind.Object && MayBeNull(a, references));
                 }
             }
 
@@ -155,6 +158,41 @@ public static class StrictSchema
         }
 
         static bool IsNull(JsonElement type) => type.ValueKind == JsonValueKind.String && type.ValueEquals("null");
+    }
+
+    private static JsonElement? ResolvePointer(JsonElement root, string pointer)
+    {
+        if (pointer == "#")
+        {
+            return root;
+        }
+
+        if (!pointer.StartsWith("#/", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var current = root;
+        foreach (var rawSegment in pointer[2..].Split('/'))
+        {
+            var segment = rawSegment.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal);
+            if (current.ValueKind == JsonValueKind.Object && current.TryGetProperty(segment, out var field))
+            {
+                current = field;
+            }
+            else if (current.ValueKind == JsonValueKind.Array
+                && int.TryParse(segment, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var index)
+                && index < current.GetArrayLength())
+            {
+                current = current[index];
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return current;
     }
 
     // OpenAI strict mode, checked on 2026-12-24: another format of a string and these keywords give a 400 error ("'uri' is not a valid format",
@@ -201,9 +239,9 @@ public static class StrictSchema
             }
 
             schema.Remove(key);
-            if (value is JsonValue)
+            if (value?.ToJsonString() is { } constraint && (value is JsonValue || constraint.Length <= MaxNotedConstraint))
             {
-                (notes ??= []).Add($"{key}: {value.ToJsonString().Trim('"')}");
+                (notes ??= []).Add($"{key}: {(value is JsonValue ? constraint.Trim('"') : constraint)}");   // also a schema, as in "contains"
             }
         }
 

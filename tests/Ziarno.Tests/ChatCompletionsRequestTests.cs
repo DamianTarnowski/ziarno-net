@@ -40,6 +40,18 @@ public sealed class ChatCompletionsRequestTests
     }
 
     [Fact]
+    public void Turn_saved_as_one_message_is_sent_as_a_call_a_result_and_an_answer()
+    {
+        ChatMessage saved = new(ChatRole.Assistant,
+            [new FunctionCallContent("c1", "price", new Dictionary<string, object?> { ["id"] = 7 }), new FunctionResultContent("c1", "12 PLN"), new TextContent("It costs 12 PLN.")]);
+
+        var messages = Build([new(ChatRole.User, "How much?"), saved, new(ChatRole.User, "And two?")], new ChatOptions { ModelId = "qa" })["messages"]!.AsArray();
+
+        Assert.Equal(["user", "assistant", "tool", "assistant", "user"], messages.Select(m => (string?)m!["role"]));
+        Assert.Equal("It costs 12 PLN.", (string?)messages[3]!["content"]);
+    }
+
+    [Fact]
     public void Empty_user_fields_do_not_change_the_route_binding()
     {
         var settings = Settings(settings: new() { ["ThinkingBlockRevision"] = "qa-rev" });

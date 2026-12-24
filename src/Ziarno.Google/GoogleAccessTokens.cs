@@ -320,8 +320,13 @@ public sealed class GoogleAccessTokens(IHttpClientFactory httpClientFactory, Tim
                 return null;
             }
 
-            var next = now + Pause;
-            Volatile.Write(ref State, current with { RefreshBefore = next < current.Expires - Pause ? next : current.Expires - Pause });
+            if (now >= current.RefreshBefore)
+            {
+                // Not over a newer token that another call has just stored.
+                var next = now + Pause;
+                Interlocked.CompareExchange(ref State, current with { RefreshBefore = next < current.Expires - Pause ? next : current.Expires - Pause }, current);
+            }
+
             return current.Token;
         }
     }

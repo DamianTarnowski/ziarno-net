@@ -393,6 +393,19 @@ public sealed class AnthropicTests
         Assert.Equal(ChatFinishReason.Length, result.Response!.FinishReason);
     }
 
+    [Fact]
+    public void Message_without_content_keeps_the_usage_it_was_charged_for()
+    {
+        var message = JsonNode.Parse(Fixture("anthropic-pause-web-search.json"))!.AsObject();
+        message.Remove("content");
+        var line = "{\"custom_id\":\"a\",\"result\":{\"type\":\"succeeded\",\"message\":" + message.ToJsonString() + "}}";
+
+        var error = Assert.Single(AnthropicBatchProvider.ParseResults(line, "anthropic", Model)).Error!;
+
+        Assert.Equal(LlmErrorKind.ServerError, error.Kind);
+        Assert.True(error.Data.Values.OfType<UsageDetails>().Single().InputTokenCount > 0);
+    }
+
     [Theory]
     [InlineData("overloaded_error", LlmErrorKind.Unavailable)]
     [InlineData("rate_limit_error", LlmErrorKind.RateLimited)]

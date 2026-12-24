@@ -46,6 +46,21 @@ public sealed class StrictSchemaLimitsTests
     }
 
     [Fact]
+    public void Constraint_that_is_a_schema_itself_moves_to_the_description_too()
+    {
+        var values = string.Join(',', Enumerable.Range(0, 200).Select(i => $"\"value{i}\""));
+        var schema = StrictSchema.TryCreate(Json($$$$"""
+            {"type":"object","required":["roles","codes"],"properties":{
+              "roles":{"type":"array","items":{"type":"string"},"contains":{"const":"owner"}},
+              "codes":{"type":"array","items":{"type":"string"},"contains":{"enum":[{{{{values}}}}]} } } }
+            """), requireAll: true)!;
+
+        Assert.Equal("""(contains: {"const":"owner"})""", (string?)Field(schema, "roles")["description"]);
+        Assert.False(Field(schema, "codes").ContainsKey("contains"));
+        Assert.Null(Field(schema, "codes")["description"]);   // too long to be a note
+    }
+
+    [Fact]
     public void Range_that_Claude_does_not_accept_stays_visible_to_the_model()
     {
         var tool = AIFunctionFactory.Create(([Description("Rating"), Range(1, 5)] int rating, [MaxLength(20)] string title) => "ok", "rate");
@@ -75,9 +90,11 @@ public sealed class StrictSchemaLimitsTests
     [InlineData("""{"type":["string","null"]}""", true)]
     [InlineData("""{"anyOf":[{"type":"string"},{"type":"null"}]}""", true)]
     [InlineData("""{"type":"integer","default":10}""", true)]
+    [InlineData("""{"$ref":"#/$defs/moment"}""", false)]
+    [InlineData("""{"$ref":"#/$defs/maybe"}""", true)]
     public void Tool_with_a_parameter_that_can_only_be_left_out_goes_without_strict(string since, bool strict)
     {
-        var tool = AIFunctionFactory.CreateDeclaration("list_issues", "Lists issues", Json($$$"""{"type":"object","required":["repo"],"properties":{"repo":{"type":"string"},"since":{{{since}}}}}"""), null);
+        var tool = AIFunctionFactory.CreateDeclaration("list_issues", "Lists issues", Json($$$$"""{"type":"object","required":["repo"],"properties":{"repo":{"type":"string"},"since":{{{{since}}}}},"$defs":{"moment":{"type":"string"},"maybe":{"anyOf":[{"$ref":"#/$defs/moment"},{"type":"null"}]}}}"""), null);
 
         var body = ResponsesRequest.Build([new ChatMessage(ChatRole.User, "x")], new ChatOptions { ModelId = "gpt-6-luna", Tools = [tool] }, ResponsesRequestTests.Settings with { StrictTools = true }, stream: false);
 

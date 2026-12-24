@@ -50,6 +50,29 @@ public sealed class AnthropicToolChangesTests
 
     private static IEnumerable<string> Roles(JsonObject body) => body["messages"]!.AsArray().Select(m => (string)m!["role"]!);
 
+    /// <summary>An answer that was only an unfinished search cannot be sent back; the entry of the tools must not end up between two questions.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Tools_stay_behind_the_question_when_the_answer_between_two_questions_goes_away(bool addedBefore)
+    {
+        var segment = AnthropicSegment.FromJson(JsonSerializer.SerializeToElement(JsonNode.Parse("""
+            {"type":"message","role":"assistant","model":"m","stop_reason":"pause_turn","usage":{"input_tokens":1,"output_tokens":1},
+             "content":[{"type":"text","text":"\n"},{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"x"}}]}
+            """)));
+        var paused = AnthropicChatClient.BuildResponse([segment], "anthropic", Model).Messages[0];
+        List<ChatMessage> history =
+        [
+            Question("First."), new(ChatRole.Assistant, "A."), addedBefore ? Question("Second.", "n1") : Question("Second."), paused,
+            addedBefore ? Question("Third.") : Question("Third.", "n1"), new(ChatRole.Assistant, "C."), Question("Fourth."),
+        ];
+
+        var body = Build(history, Options("n2", "n1"));
+
+        Assert.Equal(["user", "assistant", "user", "system", "assistant", "user"], Roles(body));
+        Assert.Equal(["Second.", "Third."], body["messages"]![2]!["content"]!.AsArray().Select(b => (string)b!["text"]!));
+    }
+
     [Fact]
     public void New_tools_come_after_the_question_and_the_beginning_of_the_request_stays()
     {

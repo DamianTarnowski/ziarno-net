@@ -134,7 +134,7 @@ internal static partial class ChatCompletionsRequest
             array.AddNode(new JsonObject { ["role"] = "system", ["content"] = instructions });
         }
 
-        foreach (var message in messages)
+        foreach (var message in ToolResultTurns.Separate(messages))
         {
             // Tool results always go as "tool" messages right after the call, including those the application put into a user message;
             // in an assistant message (call and result together) they go after it, because a result must follow tool_calls.

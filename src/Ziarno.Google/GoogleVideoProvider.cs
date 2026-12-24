@@ -429,14 +429,16 @@ internal sealed class GoogleVideoProvider(
         var uri = new Uri($"{VeoModelBaseUri(request.ModelId)}:predictLongRunning");
         var node = await SendJsonAsync(HttpMethod.Post, uri, BuildVeoStartBody(request, settings.IsGeminiApi), request.ModelId, cancellationToken, start: true)
             .ConfigureAwait(false);
-        return ParseStarted(() => ParseVeoState(node, providerName, request.ModelId));
+        return ParseStarted(() => settings.IsGeminiApi && (string?)node["name"] is { } name && Samples(node).Count > 0
+            ? new ProviderVideoState(name, VideoOperationStatus.InProgress)   // finished at once; the first check downloads the clips
+            : ParseVeoState(node, providerName, request.ModelId));
     }
 
     private async Task<ProviderVideoState> GetVeoAsync(string providerOperationId, string modelId, CancellationToken cancellationToken)
     {
         if (settings.IsGeminiApi && !providerOperationId.StartsWith("projects/", StringComparison.Ordinal))
         {
-            var getUri = OwnAddress(providerOperationId.TrimStart('/'), modelId);
+            var getUri = OwnAddress(providerOperationId.TrimStart('/'), modelId, clip: false);
             var getNode = await SendJsonAsync(HttpMethod.Get, getUri, jsonBody: null, modelId, cancellationToken).ConfigureAwait(false);
             var clips = await DownloadClipsAsync(getNode, modelId, cancellationToken).ConfigureAwait(false);
             return ParseVeoState(getNode, providerName, modelId, providerOperationId, clips);
@@ -448,11 +450,13 @@ internal sealed class GoogleVideoProvider(
         return ParseVeoState(node, providerName, modelId, providerOperationId);
     }
 
+    private static JsonArray Samples(JsonNode operation) => operation["response"]?["generateVideoResponse"]?["generatedSamples"] as JsonArray ?? [];
+
     /// <summary>The Gemini API gives the address of each clip instead of its bytes; reading it takes the same key.</summary>
     private async Task<List<ProviderVideoClip>> DownloadClipsAsync(JsonNode operation, string modelId, CancellationToken cancellationToken)
     {
         var clips = new List<ProviderVideoClip>();
-        foreach (var sample in operation["response"]?["generateVideoResponse"]?["generatedSamples"] as JsonArray ?? [])
+        foreach (var sample in Samples(operation))
         {
             if ((string?)sample?["video"]?["uri"] is not { Length: > 0 } address)
             {
@@ -461,14 +465,18 @@ internal sealed class GoogleVideoProvider(
 
             var http = httpClientFactory.CreateClient(ProviderContext.HttpClientNameFor(providerName));
             http.Timeout = Timeout.InfiniteTimeSpan;
-            using var request = new HttpRequestMessage(HttpMethod.Get, OwnAddress(address, modelId));
+            using var request = new HttpRequestMessage(HttpMethod.Get, OwnAddress(address, modelId, clip: true));
             request.Headers.Add("x-goog-api-key", settings.ApiKey);
             var first = await ProviderHttp.SendAsync(http, request, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
             if ((int)first.StatusCode is 301 or 302 or 303 or 307 or 308 && first.Headers.Location is { } location
                 && new Uri(request.RequestUri!, location) is { Scheme: "https" } storage)
             {
-                // Google may hand the file over to its storage. The address there already contains the permission, so the key stays here.
+                // Google may hand the file over to its storage. The address there already contains the permission, so the key stays here, and so do
+                // the headers that the application gave to the client of the provider (a gateway may take its own key in one of them).
                 first.Dispose();
+                http = httpClientFactory.CreateClient(ProviderContext.HttpClientNameFor(providerName));
+                http.Timeout = Timeout.InfiniteTimeSpan;
+                http.DefaultRequestHeaders.Clear();
                 using var redirected = new HttpRequestMessage(HttpMethod.Get, storage);
                 first = await ProviderHttp.SendAsync(http, redirected, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
             }
@@ -488,10 +496,12 @@ internal sealed class GoogleVideoProvider(
     }
 
     /// <summary>The key goes only to the provider: neither an operation identifier from a forged handle nor a clip address may send it to another server.</summary>
-    private Uri OwnAddress(string address, string modelId)
+    private Uri OwnAddress(string address, string modelId, bool clip)
     {
+        // Files can have another path on the same server (Google: /download/v1beta/…), an operation cannot.
         if (Uri.TryCreate(settings.ApiBase!, address, out var uri)
-            && (settings.ApiBase!.IsBaseOf(uri) || (uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.Host == "generativelanguage.googleapis.com")))
+            && (settings.ApiBase!.IsBaseOf(uri)
+                || (clip && Uri.Compare(settings.ApiBase!, uri, UriComponents.SchemeAndServer, UriFormat.UriEscaped, StringComparison.OrdinalIgnoreCase) == 0)))
         {
             return uri;
         }
@@ -563,7 +573,8 @@ internal sealed class GoogleVideoProvider(
             var status = (int)response.StatusCode;
 
             // A 502/504 gateway may have forwarded the start and not received a response, so it is unknown whether it was accepted.
-            var uncertainStatus = start && status is 502 or 504;
+            // Nor is it known what a server that redirects has done with the request.
+            var uncertainStatus = start && status is 502 or 504 or (>= 300 and < 400);
             byte[] payload;
             try
             {

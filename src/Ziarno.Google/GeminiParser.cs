@@ -240,9 +240,9 @@ internal static class GeminiParser
         if (GeminiTextToSpeechClient.Modality(usage, "promptTokensDetails", "AUDIO") is > 0 and var audio && audio <= result.InputTokenCount)
         {
             result.InputAudioTokenCount = audio;
-            if (GeminiTextToSpeechClient.Modality(usage, "cacheTokensDetails", "AUDIO") is > 0 and var cached)
+            if (GeminiTextToSpeechClient.Modality(usage, "cacheTokensDetails", "AUDIO") is > 0 and var cached && result.CachedInputTokenCount is > 0 and var allCached)
             {
-                (result.AdditionalCounts ??= [])[ZiarnoKeys.CachedAudioInputTokens] = cached;
+                (result.AdditionalCounts ??= [])[ZiarnoKeys.CachedAudioInputTokens] = Math.Min(cached, Math.Min(audio, allCached));
             }
         }
 
@@ -446,6 +446,11 @@ internal sealed class GeminiStreamState(string provider, string model, bool pres
         OutputTokenCount = _usage is { OutputTokenCount: null, TotalTokenCount: not null } ? null : Known(_usage.OutputTokenCount, _knownOutput),
         CachedInputTokenCount = Known(_usage.CachedInputTokenCount, _knownCached), ReasoningTokenCount = _usage.ReasoningTokenCount,
         TotalTokenCount = _usage.TotalTokenCount,
+
+        // Audio has a rate of its own, also in a stream that breaks.
+        InputAudioTokenCount = _usage.InputAudioTokenCount,
+        AdditionalCounts = _usage.AdditionalCounts?.TryGetValue(ZiarnoKeys.CachedAudioInputTokens, out var cachedAudio) == true
+            ? new() { [ZiarnoKeys.CachedAudioInputTokens] = cachedAudio } : null,
     }, _knownInput, _knownOutput, _knownCached);
 
     private static long? Known(long? last, long highest) => last is null && highest == 0 ? null : Math.Max(last ?? 0, highest);

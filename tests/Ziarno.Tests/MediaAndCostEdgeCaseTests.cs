@@ -92,6 +92,52 @@ public sealed class MediaAndCostEdgeCaseTests
         Assert.Equal(0, stranger.Connections);
     }
 
+    [Fact]
+    public async Task Veo_clip_ready_in_the_answer_to_the_start_is_downloaded()
+    {
+        byte[] clip = [0, 0, 0, 24, .. "ftypmp42"u8, 0, 0, 0, 0, .. "mp42isom"u8];
+        var done = VeoDone("v1beta/files/clip-1:download?alt=media");
+        await using var upstream = new FaultyProvider(FaultyReply.Body(done), FaultyReply.Body(done), FaultyReply.Body(clip, "video/mp4"));
+        await using var host = VideoHost(upstream.Url);
+
+        Assert.Equal(clip, (await GenerateAsync(host)).PrimaryVideo.Data.ToArray());
+    }
+
+    [Theory]
+    [InlineData("download/v1beta/files/clip-1:download?alt=media", true)]
+    [InlineData("https://generativelanguage.googleapis.com/v1beta/files/clip-1:download?alt=media", false)]
+    public async Task Clip_comes_from_the_configured_server_only(string address, bool downloaded)
+    {
+        byte[] clip = [0, 0, 0, 24, .. "ftypmp42"u8, 0, 0, 0, 0, .. "mp42isom"u8];
+        await using var upstream = new FaultyProvider(
+            FaultyReply.Body($$"""{"name":"{{Operation}}"}"""),
+            FaultyReply.Body(VeoDone("/" + address).Replace("/https:", "https:", StringComparison.Ordinal)),
+            FaultyReply.Body(clip, "video/mp4"));
+        await using var host = VideoHost(upstream.Url + "v1beta/");
+
+        if (downloaded)
+        {
+            Assert.Equal(clip, (await GenerateAsync(host)).PrimaryVideo.Data.ToArray());
+            Assert.Equal("/" + address, upstream.Requests[2].Path);
+            return;
+        }
+
+        // A gateway has its own key, and Google is a stranger to it.
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => GenerateAsync(host));
+        Assert.Contains("outside the configured provider", error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Start_of_a_video_that_was_redirected_is_uncertain_and_not_repeated()
+    {
+        await using var upstream = new FaultyProvider(FaultyReply.Status(307, "{}"), FaultyReply.Body($$"""{"name":"{{Operation}}"}"""));
+        await using var host = VideoHost(upstream.Url);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => GenerateAsync(host));
+
+        Assert.Single(upstream.Requests);
+    }
+
     // ------------------------------------------------------------ speech
 
     [Fact]
@@ -158,20 +204,30 @@ public sealed class MediaAndCostEdgeCaseTests
 
     // ------------------------------------------------------------ usage and cost
 
-    [Fact]
-    public void Audio_in_a_Gemini_prompt_is_counted_at_its_own_rate()
+    [Theory]
+    [InlineData(200)]
+    [InlineData(260)]   // the details may not add up to the total
+    public void Audio_in_a_Gemini_prompt_is_counted_at_its_own_rate(int audioInDetails)
     {
-        using var usage = JsonDocument.Parse("""
+        var json = $$"""
             {"promptTokenCount":1000,"candidatesTokenCount":10,"cachedContentTokenCount":200,"totalTokenCount":1010,
              "promptTokensDetails":[{"modality":"TEXT","tokenCount":100},{"modality":"AUDIO","tokenCount":900}],
-             "cacheTokensDetails":[{"modality":"AUDIO","tokenCount":200}]}
-            """);
+             "cacheTokensDetails":[{"modality":"AUDIO","tokenCount":{{audioInDetails}}}]}
+            """;
+        using var usage = JsonDocument.Parse(json);
 
         foreach (var counted in new[] { GeminiParser.Usage(usage.RootElement), GeminiParser.ChatUsage(usage.RootElement) })
         {
             Assert.Equal(900, counted.InputAudioTokenCount);
             Assert.Equal(200, counted.AdditionalCounts![ZiarnoKeys.CachedAudioInputTokens]);
         }
+
+        // The same in a stream that breaks after this part.
+        var state = new GeminiStreamState("gemini", "gemini-3.8-flash");
+        var part = "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Dzień\"}]}}],\"usageMetadata\":" + json + "}";
+        Assert.NotEmpty(state.Apply(part).ToList());
+        Assert.Equal(900, state.Received!.InputAudioTokenCount);
+        Assert.Equal(200, state.Received.AdditionalCounts![ZiarnoKeys.CachedAudioInputTokens]);
     }
 
     [Theory]

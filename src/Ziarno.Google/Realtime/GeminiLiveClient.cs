@@ -94,6 +94,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     private const int MaxMessageBytes = 16 * 1024 * 1024;
     private const int MaxManualAudioBytes = 64 * 1024 * 1024;
     private static readonly TimeSpan ReconnectWait = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan StartedMessageGrace = TimeSpan.FromSeconds(5);
 
     private readonly GeminiLiveEndpoint _endpoint;
     private readonly string _model;
@@ -567,7 +568,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                         }
                     }
 
-                    sending = SendFramesAsync(socket, frames);
+                    sending = SendFramesAsync(socket, frames, cancellationToken);
                 }
             }
             finally
@@ -613,21 +614,29 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
 
     /// <summary>
     /// The frames of one message; releases <see cref="_sendLock"/> at the end. Cancelling a send in progress breaks the whole socket, so the token of
-    /// the caller ends only its own waiting, and a message that has been started goes out to the end.
+    /// the caller ends only its own waiting, and a message that has been started gets a moment to go out. A connection that takes nothing in that time
+    /// is given up; holding the semaphore any longer would block the new connection as well.
     /// </summary>
-    private async Task<Exception?> SendFramesAsync(ClientWebSocket socket, List<byte[]> frames)
+    private async Task<Exception?> SendFramesAsync(ClientWebSocket socket, List<byte[]> frames, CancellationToken cancellationToken)
     {
         try
         {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+            await using var grace = cancellationToken.Register(() => limit.CancelAfter(StartedMessageGrace)).ConfigureAwait(false);
             foreach (var frame in frames)
             {
-                await socket.SendAsync(frame, WebSocketMessageType.Text, true, CancellationToken.None).ConfigureAwait(false);
+                await socket.SendAsync(frame, WebSocketMessageType.Text, true, limit.Token).ConfigureAwait(false);
             }
 
             return null;
         }
         catch (Exception ex) when (ex is WebSocketException or IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
         {
+            if (ex is OperationCanceledException)
+            {
+                socket.Abort();   // a message sent in part; the receive loop resumes the conversation
+            }
+
             return ex;
         }
         finally

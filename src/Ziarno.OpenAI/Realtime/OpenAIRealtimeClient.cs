@@ -288,18 +288,42 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
     public async Task SendAsync(RealtimeClientMessage message, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
-        if (message is SessionUpdateRealtimeClientMessage update && update.Options is { } options)
+        if (message is not SessionUpdateRealtimeClientMessage { Options: { } options } update)
         {
-            lock (_options)
+            await SendEventsAsync(message, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var kept = (update.MessageId, options);
+        lock (_options)
+        {
+            _options.Add(kept);
+            if (_options.Count > MaxKeptUpdates)
             {
-                _options.Add((update.MessageId, options));
-                if (_options.Count > MaxKeptUpdates)
-                {
-                    _options.RemoveAt(0);
-                }
+                _options.RemoveAt(0);
             }
         }
 
+        try
+        {
+            await SendEventsAsync(message, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_options)
+            {
+                if (_options.Count > 1)
+                {
+                    _options.Remove(kept);   // not sent, so the earlier settings are still in force
+                }
+            }
+
+            throw;
+        }
+    }
+
+    private async Task SendEventsAsync(RealtimeClientMessage message, CancellationToken cancellationToken)
+    {
         foreach (var raw in OpenAIRealtimeProtocol.ClientEvents(message))
         {
             var node = CallId is not null && message is SessionUpdateRealtimeClientMessage ? OpenAIRealtimeProtocol.WithoutVoice(raw) : raw;

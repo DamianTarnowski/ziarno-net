@@ -54,6 +54,22 @@ public sealed class UnknownSettingsTests
         }
     }
 
+    [Fact]
+    public async Task Warnings_come_when_the_application_starts_and_not_with_its_first_question()
+    {
+        using var log = new Warnings();
+        var builder = Microsoft.Extensions.Hosting.Host.CreateEmptyApplicationBuilder(new());
+        builder.Logging.AddProvider(log);
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>(Valid) { ["Ziarno:Tasks:default:Modle"] = "spare" });
+        builder.Services.AddZiarno(builder.Configuration).AddOpenAI();
+        using var host = builder.Build();
+
+        await host.StartAsync(TestContext.Current.CancellationToken);
+
+        Assert.Contains(log.Lines, l => l.Contains("has no setting", StringComparison.Ordinal));
+        await host.StopAsync(TestContext.Current.CancellationToken);
+    }
+
     private sealed class Warnings : ILoggerProvider, ILogger
     {
         public ConcurrentQueue<string> Lines { get; } = new();

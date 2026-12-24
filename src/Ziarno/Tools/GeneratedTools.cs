@@ -299,9 +299,12 @@ public abstract partial class GeneratedAIFunction : AIFunction
             }
 
             // The name that the model saw in a result or in a field of a record.
-            if (Array.Find(names, n => typeof(TEnum).GetField(n)?.GetCustomAttribute<JsonStringEnumMemberNameAttribute>()?.Name == text) is { } member)
+            var written = Array.ConvertAll(names, static n => typeof(TEnum).GetField(n)?.GetCustomAttribute<JsonStringEnumMemberNameAttribute>()?.Name);
+            var exact = Array.IndexOf(written, text);
+            members = [.. names.Where((_, i) => exact >= 0 ? i == exact : string.Equals(written[i], text, StringComparison.OrdinalIgnoreCase)).Select(Enum.Parse<TEnum>).Distinct()];
+            if (members.Length == 1)
             {
-                return Enum.Parse<TEnum>(member);
+                return members[0];
             }
         }
         else if (value.ValueKind == JsonValueKind.Number)

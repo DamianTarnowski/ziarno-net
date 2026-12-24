@@ -84,7 +84,7 @@ response = await ai.Chat("support").GetResponseAsync(history, options, cancellat
 A few rules follow from this:
 
 - The model may ask for several tools at once. When one of them writes, the requests cover the whole round, also the tools that only read, so answer all of them.
-- Each request gets one answer. When the history has two, a rejection wins. When the user writes a new message instead of answering, the open requests count as rejected, and an approval that arrives later does not run them.
+- Each request gets one answer. When the history has two, a rejection wins. When the user writes a new message instead of answering, the open requests count as rejected. An approval that arrives after the model has answered that message does not run them.
 - Take the requests from the conversation that you saved on the server. If the browser sends the whole request back, the user can approve something that the model never asked for.
 - Two clicks can send the same approval twice at the same moment. The history alone cannot stop that. Let one request at a time work on a conversation, or give the tool a [journal](experimental-apis.md) with a stable `ExecutionId`.
 - When the turn fails after the approved write has run, for example because the model is not available, save the messages you already have. Otherwise the next attempt starts from the approval and writes again.

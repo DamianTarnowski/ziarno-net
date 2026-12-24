@@ -370,6 +370,7 @@ public static class ZiarnoJson
         JsonNode node => Relaxed(node),
         TextContent text => text.Text ?? "",
         DataContent data => FormatDataContent(data),
+        UriContent or HostedFileContent or ErrorContent => FormatContentSequence([(AIContent)result]),
         IEnumerable<AIContent> contents => FormatContentSequence(contents),
         _ => ObjectToText(result),
     };
@@ -426,8 +427,10 @@ public static class ZiarnoJson
 
     private static bool IsSavedContent(JsonElement element) => element.ValueKind switch
     {
+        // Types of the application also use "$type", so the field that such content always has must be there too.
         JsonValueKind.Object => element.TryGetProperty("$type", out var type) && type.ValueKind == JsonValueKind.String
-            && type.GetString() is "text" or "data" or "uri" or "hostedFile",
+            && type.GetString() switch { "text" => "text", "data" or "uri" => "uri", "hostedFile" => "fileId", _ => null } is { } field
+            && element.EnumerateObject().Any(p => string.Equals(p.Name, field, StringComparison.OrdinalIgnoreCase)),
         JsonValueKind.Array => element.GetArrayLength() > 0 && element.EnumerateArray().All(item => item.ValueKind == JsonValueKind.Object && IsSavedContent(item)),
         _ => false,
     };

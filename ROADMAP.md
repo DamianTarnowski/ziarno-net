@@ -15,7 +15,6 @@ These parts already exist and are used in private applications. They need Englis
 - Review of the public API with feedback from people who did not write it
 - A decision for each [experimental area](docs/experimental-apis.md): stabilize it, move it to its own package or remove it
 - A guide for writing a provider
-- A warning at startup about names in the configuration that Ziarno does not know
 - Google credentials from the metadata server and workload identity federation
 
 ## Not planned

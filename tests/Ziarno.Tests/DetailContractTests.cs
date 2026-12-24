@@ -105,6 +105,17 @@ public sealed class DetailContractTests
     }
 
     [Theory]
+    [InlineData("""{"$type":"text","value":"Order 42 confirmed"}""", "Order 42 confirmed")]   // a type of the application
+    [InlineData("""{"$type":"text","text":"Order 42"}""", "Order 42")]
+    [InlineData("""{"$type":"uri","uri":"https://example.com/a.pdf","mediaType":"application/pdf"}""", "[application/pdf file at https://example.com/a.pdf, content not attached]")]
+    public void Saved_result_of_a_tool_is_content_only_when_it_has_the_field_of_that_content(string saved, string expected)
+    {
+        var text = ZiarnoJson.ToolResultToString(JsonDocument.Parse(saved).RootElement);
+        Assert.Contains(expected, text, StringComparison.Ordinal);
+        Assert.Equal(saved.Contains("value", StringComparison.Ordinal), text.Contains("$type", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(400, """{"error":{"message":"Billing hard limit has been reached","type":"invalid_request_error","code":"billing_hard_limit_reached"}}""")]
     [InlineData(429, """{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}""")]
     [InlineData(403, """{"error":{"message":"Spend limit","type":"invalid_request_error","code":"organization_spend_limit_exceeded"}}""")]
@@ -118,7 +129,9 @@ public sealed class DetailContractTests
     public void Gemini_spending_cap_is_exhausted_quota(string message, LlmErrorKind expected)
     {
         var body = JsonSerializer.Serialize(new { error = new { code = 429, message, status = "RESOURCE_EXHAUSTED" } });
-        Assert.Equal(expected, GoogleErrors.FromHttp(429, null, body, "gemini", "gemini-3.8-flash").Kind);
+        var error = GoogleErrors.FromHttp(429, null, body, "gemini", "gemini-3.8-flash");
+        Assert.Equal(expected, error.Kind);
+        Assert.Equal(expected == LlmErrorKind.QuotaExhausted, error.IsProviderBillingFailure);
     }
 
     private sealed class Invoice

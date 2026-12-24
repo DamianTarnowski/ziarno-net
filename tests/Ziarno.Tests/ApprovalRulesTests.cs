@@ -81,6 +81,62 @@ public sealed class ApprovalRulesTests
         Assert.Equal(count, history.Count);
     }
 
+    [Fact]
+    public async Task The_same_answer_added_twice_runs_the_call_once()
+    {
+        List<ChatMessage> history = [new(ChatRole.User, "Pay 5.")];
+        var turn = await RunAsync(new ScriptedRounds(() => [Call("pay", "c1", ("id", "5"))]).Loop(), Approvable("pay"), streaming: false, history);
+        history.AddRange(turn.Messages);
+        AIContent answer = Assert.Single(Contents<ToolApprovalRequestContent>(turn)).CreateResponse(true);
+        history.Add(new(ChatRole.User, [answer, answer]));
+        history.Add(history[^1]);
+
+        await RunAsync(new ScriptedRounds(Text).Loop(), Approvable("pay"), streaming: false, history);
+
+        Assert.Equal(["pay5"], _ran);
+    }
+
+    [Theory]
+    [InlineData(false, false, 1)]
+    [InlineData(true, false, 0)]
+    [InlineData(true, true, 0)]
+    public async Task Approval_after_a_message_runs_only_when_the_model_has_not_answered_that_message(bool answered, bool onlyTextSaved, int writes)
+    {
+        List<ChatMessage> history = [new(ChatRole.User, "Pay 5.")];
+        var turn = await RunAsync(new ScriptedRounds(() => [Call("pay", "c1", ("id", "5"))]).Loop(), Approvable("pay"), streaming: false, history);
+        history.AddRange(turn.Messages);
+        history.Add(new(ChatRole.User, "It is for the electrician."));
+        if (answered)
+        {
+            var answer = await RunAsync(new ScriptedRounds(Text).Loop(), Approvable("pay"), streaming: false, history);
+            history.AddRange(onlyTextSaved ? [new(ChatRole.Assistant, answer.Text)] : answer.Messages);
+        }
+
+        history.Add(new(ChatRole.User, [Assert.Single(Contents<ToolApprovalRequestContent>(turn)).CreateResponse(true)]));
+        var rounds = new ScriptedRounds(Text);
+        await RunAsync(rounds.Loop(), Approvable("pay"), streaming: false, history);
+
+        Assert.Equal(writes, _ran.Count);
+        var result = Assert.Single(rounds.LastRequest.SelectMany(m => m.Contents).OfType<FunctionResultContent>());
+        Assert.Equal(answered, result.Result?.ToString()?.Contains("wrote a new message", StringComparison.Ordinal));
+    }
+
+    /// <summary>An application that keeps only the end of a conversation, or one that sends only the answers.</summary>
+    [Theory]
+    [InlineData("yes yes", 1)]
+    [InlineData("yes no", 0)]
+    [InlineData("no yes", 0)]
+    public async Task Answers_without_their_request_in_the_history_count_once_too(string answers, int writes)
+    {
+        var turn = await RunAsync(new ScriptedRounds(() => [Call("pay", "c1", ("id", "5"))]).Loop(), Approvable("pay"), streaming: false, [new(ChatRole.User, "Pay 5.")]);
+        var request = Assert.Single(Contents<ToolApprovalRequestContent>(turn));
+
+        await RunAsync(new ScriptedRounds(Text).Loop(), Approvable("pay"), streaming: false,
+            [.. answers.Split(' ').Select(a => new ChatMessage(ChatRole.User, [request.CreateResponse(a == "yes")]))]);
+
+        Assert.Equal(writes, _ran.Count);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

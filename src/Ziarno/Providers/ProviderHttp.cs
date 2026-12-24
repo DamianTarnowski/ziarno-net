@@ -109,7 +109,8 @@ public static class ProviderHttp
 
         if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } target)
         {
-            var host = target.IsAbsoluteUri ? target.GetLeftPart(UriPartial.Authority) : target.OriginalString;
+            // Only the server: the rest of the address, or a name before it, can be a signature or a key.
+            var host = target.IsAbsoluteUri ? target.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped) : "another path";
             return new System.Text.Json.Nodes.JsonObject
             {
                 ["error"] = new System.Text.Json.Nodes.JsonObject

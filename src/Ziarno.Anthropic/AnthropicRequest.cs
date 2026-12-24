@@ -279,7 +279,8 @@ internal static partial class AnthropicRequest
             }
 
             unfinished.ForEach(b => content.Remove(b));
-            while (content.Count > 0 && Str(content[^1]?["type"]) is "thinking" or "redacted_thinking")
+            while (content.Count > 0 && (Str(content[^1]?["type"]) is "thinking" or "redacted_thinking"
+                || (Str(content[^1]?["type"]) == "text" && string.IsNullOrWhiteSpace(Str(content[^1]?["text"])))))
             {
                 content.RemoveAt(content.Count - 1);
             }
@@ -290,14 +291,30 @@ internal static partial class AnthropicRequest
             }
 
             turns.RemoveAt(i);
-            if (i > 0 && turns[i - 1]?["content"] is JsonArray before && turns[i]?["content"] is JsonArray after)
+
+            // Two user turns in a row are one. A change of the tools between them goes after both, in front of the answer that comes next.
+            var changed = i > 0 && Str(turns[i - 1]?["role"]) == "system";
+            var question = changed ? i - 2 : i - 1;
+            if (question >= 0 && Str(turns[question]?["role"]) == "user" && Str(turns[i]?["role"]) == "user")
+            {
+                Join(turns, question, i);
+                if (changed && i < turns.Count && Str(turns[i]?["role"]) == "system")
+                {
+                    Join(turns, i - 1, i);
+                }
+            }
+        }
+
+        static void Join(JsonArray turns, int first, int second)
+        {
+            if (turns[first]?["content"] is JsonArray before && turns[second]?["content"] is JsonArray after)
             {
                 foreach (var block in after)
                 {
-                    before.AddNode(block?.DeepClone());   // two user turns in a row are one
+                    before.AddNode(block?.DeepClone());
                 }
 
-                turns.RemoveAt(i);
+                turns.RemoveAt(second);
             }
         }
     }

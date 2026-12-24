@@ -330,7 +330,7 @@ public sealed class LlmException : Exception
             ChatRecovery = ChatRecoveryMode.Stop,
         });
 
-    /// <summary>A transient error: the same request is worth retrying.</summary>
-    public bool IsTransient => ChatRecovery != ChatRecoveryMode.Stop &&
+    /// <summary>A transient error: the same request is worth retrying. A redirect is not one, because the same address would answer the same.</summary>
+    public bool IsTransient => ChatRecovery != ChatRecoveryMode.Stop && StatusCode is not (>= 300 and < 400) &&
         Kind is LlmErrorKind.RateLimited or LlmErrorKind.ServerError or LlmErrorKind.Unavailable or LlmErrorKind.Timeout;
 }

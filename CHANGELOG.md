@@ -6,7 +6,7 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 First public version. The 0.1.x versions were private.
 
-Packages: `Ziarno`, `Ziarno.OpenAI`, `Ziarno.Anthropic`, `Ziarno.Google`, `Ziarno.Ollama` and `Ziarno.Generators`, for .NET 10 and .NET 11. Use the same version of all of them; NuGet refuses a mix.
+Packages: `Ziarno`, `Ziarno.OpenAI`, `Ziarno.Anthropic`, `Ziarno.Google`, `Ziarno.Ollama` and `Ziarno.Generators`, for .NET 10 and .NET 11. Use the same version of all of them; NuGet reports a mix, sometimes only as the warning NU1608.
 
 A few things work differently than you may expect, so they are listed here:
 
@@ -38,9 +38,9 @@ A few things work differently than you may expect, so they are listed here:
 - An image answer from Gemini that did not end normally is an `LlmException`, also when it contains an image.
 - `Failover:OnContentFilter` also covers an answer that the provider stopped before any text, not only a refused request.
 - A round timeout counts only the time spent waiting for the model, not the work of your code that reads the stream.
-- A request that is redirected fails. Redirects are not followed, because the key and the prompt would go to another address.
+- A request that is redirected fails without a retry, and the next model from the list answers. Redirects are not followed, because the key and the prompt would go to another address.
 - The providers check their settings at startup. A key pasted with a space or a new line around it still works.
-- After a user has been asked to approve tool calls, each request gets one answer. When there are two, a rejection wins. When the user writes a new message instead, the open requests count as rejected ([details](docs/tools.md#approve-in-a-second-request)).
+- After a user has been asked to approve tool calls, each request gets one answer. When there are two, a rejection wins. When the user writes a new message instead, the open requests count as rejected, and an approval that comes after the model has answered runs nothing ([details](docs/tools.md#approve-in-a-second-request)).
 - With `ToolErrors: Model`, a tool that keeps failing no longer ends the turn with its exception. The limits of rounds and calls do.
 - When compaction summarizes old turns, the model no longer sees the files and images from them.
 - Startup logs a warning when a configured model is retired or will be within 90 days, when a setting of a provider, model or task has a name that Ziarno does not know, and when a model in the EU has the global price.

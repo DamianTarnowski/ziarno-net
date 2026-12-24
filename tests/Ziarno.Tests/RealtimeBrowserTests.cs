@@ -607,6 +607,41 @@ public sealed class RealtimeBrowserTests
         Assert.Equal("/v1/realtime/calls/rtc_1/hangup", hangup.Path);
     }
 
+    [Fact]
+    public async Task Settings_that_were_not_sent_are_not_the_settings_of_the_session()
+    {
+        await using var server = new LocalServer(_ => new("200 OK", ""), async (socket, received, ct) =>
+        {
+            await received.WaitAsync(ct);
+            var updated = File.ReadAllLines(FixturePath("realtime-sideband-tool.jsonl")).First(l => l.Contains("\"session.updated\"", StringComparison.Ordinal));
+            await socket.SendAsync(Encoding.UTF8.GetBytes(updated), WebSocketMessageType.Text, true, ct);
+            await System.Threading.Tasks.Task.Delay(Timeout.Infinite, ct);
+        });
+        using var host = Host(OpenAIOptions(server.Url + "v1"));
+        await using var session = await host.GetRequiredService<IZiarno>().RealtimeBrowser("glos").AttachAsync(
+            new RealtimeCallAnswer("v=0", "rtc_1", "rt", "openai", "gpt-realtime-2.1-mini"), new RealtimeSessionOptions { Instructions = "Mów krótko." }, Ct);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session.SendAsync(
+            new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Instructions = "Śpiewaj." }), new CancellationToken(canceled: true)));
+
+        Assert.Contains("Mów krótko.", session.Options!.Instructions, StringComparison.Ordinal);
+        Assert.DoesNotContain("Śpiewaj.", session.Options.Instructions, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Call_whose_side_channel_did_not_open_is_hung_up()
+    {
+        // The local server answers the request for a WebSocket with an ordinary response, as a provider that refuses it does.
+        await using var server = new LocalServer(r => r.Path.EndsWith("/hangup", StringComparison.Ordinal) ? new("200 OK", "") : new("401 Unauthorized", "{}"));
+        using var host = Host(OpenAIOptions(server.Url + "v1"));
+
+        await Assert.ThrowsAsync<LlmException>(() => host.GetRequiredService<IZiarno>().RealtimeBrowser("glos")
+            .AttachAsync(new RealtimeCallAnswer("v=0", "rtc_1", "rt", "openai", "gpt-realtime-2.1-mini"), cancellationToken: Ct));
+
+        var hangup = await server.WaitForRequestAsync(r => r.Path.EndsWith("/hangup", StringComparison.Ordinal));
+        Assert.Equal("/v1/realtime/calls/rtc_1/hangup", hangup.Path);
+    }
+
     private sealed class RefusingBudget : ILlmBudget
     {
         public ValueTask<BudgetReservation> ReserveAsync(BudgetRequest request, CancellationToken cancellationToken) =>

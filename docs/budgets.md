@@ -31,7 +31,7 @@ Prices come from two places. `UseKnownPricing: true` turns on a built-in list fo
 
 The numbers above are an example, not a current price. Every entry of the built-in list has a `VerifiedAt` date, and providers change prices. Treat the calculated cost as a good estimate and the provider's invoice as the truth. A call to a model without a price has a cost of `null`. The total of a `UsageScope` can only add up the calls that have a price; `UnpricedCalls` tells you how many it left out, so that you do not show 0 as "free".
 
-The built-in list contains global prices, for Azure OpenAI also the EU data zone, and for Gemini 4 on Vertex also the EU. Regional endpoints often cost more, so any other model with a `Residency` stays without a price until you add your own `Pricing`. The same goes for an OpenAI provider with a regional address, such as `eu.api.openai.com`.
+The built-in list contains global prices, for Azure OpenAI also the EU data zone, and for Gemini 4 Neon, Gemini 4 Hydrogen and Gemini Helium on Vertex also the EU. Regional endpoints often cost more, so any other model with a `Residency` stays without a price until you add your own `Pricing`. The same goes for an OpenAI provider with a regional address, such as `eu.api.openai.com`.
 
 When a price is about to change, put the new one in `Pricing:Changes` with `EffectiveFrom`. Write the offset, for example `2027-01-01T00:00:00Z`, because .NET reads a date without one in the time zone of the server.
 

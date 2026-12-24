@@ -612,6 +612,7 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
         var extraNonFunctions = onDemand?.ExtractExtraNonFunctionTools(options?.Tools);
         var effectiveTools = onDemand is not null ? onDemand.AllTools : options?.Tools;
         var declarationsOnly = DeclarationsOnly(effectiveTools);
+        var done = history.SelectMany(static m => m.Contents).OfType<FunctionResultContent>().Select(static r => r.CallId).ToHashSet(StringComparer.Ordinal);
         var state = new ToolTurnState(
             SettingsFor(options),
             effectiveTools,
@@ -620,8 +621,10 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
             extraNonFunctionTools: extraNonFunctions)
         {
             LastLoopRound = MaximumIterationsPerRequest,
+
+            // An approval is for one call: when that call has its result, it allows nothing more.
             Approved = history.SelectMany(static m => m.Contents).OfType<ToolApprovalResponseContent>().Where(static r => r.Approved)
-                .Select(static r => r.ToolCall).OfType<FunctionCallContent>().Select(static c => (c.CallId, c.Name)).ToHashSet(),
+                .Select(static r => r.ToolCall).OfType<FunctionCallContent>().Where(c => !done.Contains(c.CallId)).Select(static c => (c.CallId, c.Name)).ToHashSet(),
         };
 
         IList<AITool>? loopTools = null;
@@ -672,7 +675,8 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
     /// <summary>
     /// One answer for every request for an approval, in the conversation of this turn only. The MEAI loop runs the call once for every approval it
     /// finds (a double click, a form sent twice), so only one answer stays, and a rejection wins. A request that the user passed over by
-    /// writing something else counts as rejected; without an answer every later turn would throw.
+    /// writing something else counts as rejected; without an answer every later turn would throw. An approval that comes after the model has
+    /// answered that message is too late: the model has been told, and has told the user, that the call did not run.
     /// </summary>
     private static IList<ChatMessage> OneAnswerPerApproval(IList<ChatMessage> history)
     {
@@ -680,16 +684,30 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
         var all = new List<Approval>();
         for (var i = 0; i < history.Count; i++)
         {
-            foreach (var content in history[i].Contents)
+            if (history[i].Role == ChatRole.Assistant)
             {
-                if (content is ToolApprovalRequestContent request)
+                foreach (var approval in all)
+                {
+                    approval.Closed |= approval.PassedOver && approval.Answers.Count == 0;
+                }
+            }
+
+            for (var j = 0; j < history[i].Contents.Count; j++)
+            {
+                if (history[i].Contents[j] is ToolApprovalRequestContent request)
                 {
                     // Servers that repeat the identifiers of calls repeat these too: a new request starts over.
                     all.Add(open[request.RequestId] = new Approval(request, i));
                 }
-                else if (content is ToolApprovalResponseContent response && open.TryGetValue(response.RequestId, out var asked))
+                else if (history[i].Contents[j] is ToolApprovalResponseContent response)
                 {
-                    asked.Answers.Add(response);
+                    if (!open.TryGetValue(response.RequestId, out var asked))
+                    {
+                        // The application sent only the answers, or the request is no longer in a shortened history.
+                        all.Add(open[response.RequestId] = asked = new Approval(null, i));
+                    }
+
+                    (asked.Closed ? asked.Late : asked.Answers).Add((i, j, response.Approved));
                 }
             }
 
@@ -702,27 +720,27 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
             }
         }
 
-        var changed = all.Where(static a => a.Answers.Count > 1 || (a.Answers.Count == 0 && a.PassedOver)).ToList();
+        var changed = all.Where(static a => a.Answers.Count > 1 || a.Late.Count > 0 || (a.Answers.Count == 0 && a.PassedOver)).ToList();
         if (changed.Count == 0)
         {
             return history;
         }
 
-        var dropped = new HashSet<AIContent>(ReferenceEqualityComparer.Instance);
+        var dropped = new HashSet<(int Message, int Content)>();   // places, because the same object may be there twice
         foreach (var approval in changed)
         {
-            var kept = approval.Answers.Find(static r => !r.Approved) ?? approval.Answers.FirstOrDefault();
-            dropped.UnionWith(approval.Answers.Where(r => !ReferenceEquals(r, kept)));
+            var kept = Math.Max(approval.Answers.FindIndex(static a => !a.Approved), 0);
+            dropped.UnionWith(approval.Answers.Where((_, index) => index != kept).Concat(approval.Late).Select(static a => (a.Message, a.Content)));
         }
 
         var result = new List<ChatMessage>(history.Count + 1);
         for (var i = 0; i < history.Count; i++)
         {
             var message = history[i];
-            if (message.Contents.Any(dropped.Contains))
+            if (dropped.Any(place => place.Message == i))
             {
                 message = message.Clone();
-                message.Contents = [.. message.Contents.Where(c => !dropped.Contains(c))];
+                message.Contents = [.. history[i].Contents.Where((_, j) => !dropped.Contains((i, j)))];
             }
 
             if (message.Contents.Count > 0 || history[i].Contents.Count == 0)
@@ -730,7 +748,7 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
                 result.Add(message);
             }
 
-            AIContent[] rejections = [.. changed.Where(a => a.Message == i && a.Answers.Count == 0).Select(static a => a.Request.CreateResponse(false, PassedOverReason))];
+            AIContent[] rejections = [.. changed.Where(a => a.Message == i && a.Answers.Count == 0 && a.Request is not null).Select(static a => a.Request!.CreateResponse(false, PassedOverReason))];
             if (rejections.Length > 0)
             {
                 result.Add(new ChatMessage(ChatRole.User, rejections));
@@ -744,15 +762,20 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
         ? "Użytkownik nie zatwierdził tego wywołania i napisał nową wiadomość."
         : "The user did not approve this call and wrote a new message instead.";
 
-    private sealed class Approval(ToolApprovalRequestContent request, int message)
+    private sealed class Approval(ToolApprovalRequestContent? request, int message)
     {
-        public ToolApprovalRequestContent Request { get; } = request;
+        public ToolApprovalRequestContent? Request { get; } = request;
 
         public int Message { get; } = message;
 
-        public List<ToolApprovalResponseContent> Answers { get; } = [];
+        public List<(int Message, int Content, bool Approved)> Answers { get; } = [];
+
+        /// <summary>Answers that came after the model had been told that the user passed the request over.</summary>
+        public List<(int Message, int Content, bool Approved)> Late { get; } = [];
 
         public bool PassedOver { get; set; }
+
+        public bool Closed { get; set; }
     }
 
     /// <summary>

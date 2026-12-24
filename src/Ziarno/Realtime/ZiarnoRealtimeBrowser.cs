@@ -79,10 +79,10 @@ internal sealed partial class ZiarnoRealtimeBrowser(
         {
             return await realtime.CreateSessionAsync(RealtimeCatalog.WithCall(options, call.CallId, call.ModelAlias), cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not LlmException { Kind: not LlmErrorKind.BudgetExceeded })
+        catch
         {
-            // Refused before the side channel was opened (budget, missing payer), so nothing hangs up the call that the browser already has:
-            // it would go on without tools, cost tracking and limits. A connection error is handled by the closing session itself.
+            // The browser already has the call: without the side channel it would go on without tools, cost tracking and limits. A failure can come
+            // before the session that hangs up exists (budget, health of the model, access token). Hanging up twice does no harm.
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try
             {

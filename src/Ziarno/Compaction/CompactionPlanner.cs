@@ -73,7 +73,9 @@ internal static class CompactionPlanner
         // Call → result pairs: a result is matched to the nearest earlier unpaired call with the same identifier (the same identifier may come
         // back in a later turn, as with simple "1", "2"). There is no boundary between the message with the call and the message with its result.
         // A call without a result (interrupted, but still saved by the application) does not form a pair, so it does not block cutting forever.
+        // A request for an approval stays together with its answer in the same way: the answer alone would look like an approval of nothing.
         var blocked = new int[bodyCount + 1];
+        var requests = new Dictionary<string, int>(StringComparer.Ordinal);
         var unmatched = new Dictionary<string, Stack<int>>(StringComparer.Ordinal);
         for (var i = 0; i < bodyCount; i++)
         {
@@ -92,6 +94,15 @@ internal static class CompactionPlanner
                 {
                     var callAt = calls.Pop();
                     blocked[callAt + 1]++;   // boundaries in (callAt, i] are blocked
+                    blocked[i + 1]--;
+                }
+                else if (content is ToolApprovalRequestContent request)
+                {
+                    requests[request.RequestId] = i;
+                }
+                else if (content is ToolApprovalResponseContent answer && requests.TryGetValue(answer.RequestId, out var askedAt) && askedAt < i)
+                {
+                    blocked[askedAt + 1]++;
                     blocked[i + 1]--;
                 }
             }

@@ -204,6 +204,41 @@ public sealed class CompactionTests
         Assert.True(CompactionTokens.Estimate(call) > CompactionTokens.MessageOverheadTokens);
     }
 
+    [Fact]
+    public void Request_for_an_approval_stays_together_with_its_answer()
+    {
+        var filler = new string('x', 6_000);
+        List<ChatMessage> history = [];
+        for (var i = 0; i < 12; i++)
+        {
+            var request = new ToolApprovalRequestContent($"r{i}", new FunctionCallContent($"c{i}", "pay"));
+            history.Add(new(ChatRole.User, $"Pay {i}. {filler}"));
+            history.Add(new(ChatRole.Assistant, [new TextContent(filler), request]));
+            history.Add(new(ChatRole.User, [new TextContent("Yes. " + filler), request.CreateResponse(true)]));
+            history.Add(new(ChatRole.Assistant, "Paid. " + filler));
+        }
+
+        var cuts = new HashSet<int>();
+        for (var length = 4; length <= history.Count; length++)
+        {
+            cuts.UnionWith(CompactionPlanner.Plan(history[..length], 0, new CompactionSettings(8_000, 1_000, 1_000)).Chain);
+        }
+
+        Assert.NotEmpty(cuts);
+        Assert.All(cuts, cut => Assert.Empty(history[cut].Contents.OfType<ToolApprovalResponseContent>()));
+    }
+
+    [Fact]
+    public void Copy_for_a_summary_does_not_change_with_the_buffer_of_the_application()
+    {
+        var buffer = "Invoice 17"u8.ToArray();
+        var copy = ChatCompactor.Freeze(new ChatMessage(ChatRole.User, [new DataContent(buffer, "text/plain")]));
+
+        "XXXXXXX"u8.CopyTo(buffer);
+
+        Assert.Equal("Invoice 17", System.Text.Encoding.UTF8.GetString(Assert.IsType<DataContent>(Assert.Single(copy.Contents)).Data.Span));
+    }
+
     // ---------------------------------------------------------------- store
 
     private static CompactionSummary Summary(string text) => new(text, "tutor", "szkola", 10, 5000, "luna", DateTimeOffset.UnixEpoch);

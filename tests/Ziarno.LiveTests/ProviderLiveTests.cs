@@ -218,6 +218,29 @@ public sealed class ProviderLiveTests
         Assert.True(truncated > 0, "No limit cut the call off, so this run proves nothing.");
     }
 
+    /// <summary>The newer Claude models run the search in code, and the next question sends the blocks of that code back.</summary>
+    [Fact]
+    public async Task Claude_accepts_its_own_web_search_in_the_next_turn()
+    {
+        LiveHost.Require("claude");
+        await using var host = LiveHost.Build(o =>
+        {
+            o.Models["search"] = new() { Provider = "anthropic", Model = "claude-sonnet-5-6", Reasoning = "low" };
+            o.Tasks["search"] = new() { Model = "search" };
+        });
+        var chat = host.GetRequiredService<IZiarno>().Chat("search");
+        var options = new ChatOptions { Tools = [new HostedWebSearchTool()], MaxOutputTokens = 4000 };
+        List<ChatMessage> history = [new(ChatRole.User, "Search the web: what is the latest stable version of PostgreSQL? One sentence.")];
+
+        var first = await chat.GetResponseAsync(history, options, Ct);
+        history.AddRange(JsonSerializer.Deserialize<List<ChatMessage>>(JsonSerializer.Serialize(first.Messages, AIJsonUtilities.DefaultOptions), AIJsonUtilities.DefaultOptions)!);
+        history.Add(new(ChatRole.User, "Repeat only its number."));
+        var second = await chat.GetResponseAsync(history, options, Ct);
+
+        LiveHost.Log($"{first.Text} | {second.Text}");
+        Assert.Matches("[0-9]{2}", second.Text);
+    }
+
     [Fact]
     public async Task Failover_moves_to_the_next_provider_when_the_first_one_does_not_respond()
     {
