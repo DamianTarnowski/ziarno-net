@@ -35,17 +35,17 @@ Console.WriteLine($"{answer.Text} ({answer.GetModelAlias()}, {answer.GetCost():0
 
 ## What it does
 
-**Tasks instead of model names.** Swapping a model, adding a fallback or changing the reasoning level is a configuration change. The configuration is checked when the application starts, so an unknown model or a missing key shows up then and not with the first customer.
+**Tasks instead of model names.** Swapping a model, adding a fallback or changing the reasoning level is a configuration change. The configuration is checked when the application starts, so a model that is not defined or a missing key shows up then and not with the first customer. `CheckAsync` asks every task a short question, which also finds a wrong key or a model that the provider does not have.
 
 **Failures handled once.** Retries respect `Retry-After`. When a provider is down, out of quota or rejects the key, the next model from the list answers. A model that keeps failing is skipped for a while.
 
-**Costs you can see and limit.** Ziarno calculates the cost of every call, including tool rounds and embeddings. A budget per tenant and per user is checked before the request is sent. The built-in one counts in memory; for several instances you connect your own store.
+**Costs you can see and limit.** Ziarno calculates the cost of every call to a model with a known price, including tool rounds and embeddings. A budget per tenant and per user is checked before the request is sent. The built-in one counts in memory; for several instances you connect your own store.
 
 **Tools that are safe to give to a model.**
 - Text that a tool in a `Toolbox` returns reaches the model marked as data, not as instructions, unless you declare the tool as trusted.
 - A writing tool can run directly, wait for the user's approval or be left out, and you decide this per request.
 - After a turn has read untrusted data, writes can be held by code, whatever the model was talked into.
-- A tool call that was cut off by the output limit never runs with half of its arguments.
+- When the provider reports that the answer was cut off, a tool call from it never runs with half of its arguments.
 
 **No vendor SDKs, ready for Native AOT.** The providers speak HTTP directly. Tools written with the source generator need no reflection at run time.
 
@@ -71,6 +71,8 @@ dotnet add package Ziarno
 dotnet add package Ziarno.OpenAI
 dotnet add package Ziarno.Anthropic
 ```
+
+Use the same version of all Ziarno packages. NuGet refuses a mix.
 
 ## Try it
 

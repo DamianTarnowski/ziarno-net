@@ -5,7 +5,7 @@ A provider is an entry in `Ziarno:Providers` with a `Type`. You can have several
 | Package and registration | `Type` | Required settings |
 |---|---|---|
 | `Ziarno.OpenAI`, `.AddOpenAI()` | `OpenAI` | `ApiKey` |
-| | `AzureOpenAI` | `Endpoint`, and `ApiKey` or a [managed identity](experimental-apis.md) |
+| | `AzureOpenAI` | `Endpoint`, and `ApiKey` or a [managed identity](#openai-and-azure-openai) |
 | | `OpenAICompatible` | `Endpoint`, usually `ApiKey` |
 | | `AzureSpeech` | `Endpoint` or `Settings:Region`, `ApiKey` |
 | `Ziarno.Anthropic`, `.AddAnthropic()` | `Anthropic` | `ApiKey` |
@@ -14,7 +14,9 @@ A provider is an entry in `Ziarno:Providers` with a `Type`. You can have several
 | `Ziarno.Ollama`, `.AddOllama()` | `Ollama` | none; `Endpoint` defaults to `http://localhost:11434` |
 | | `WhisperCpp`, `Piper` | `Endpoint` |
 
-All of them are plain HTTP clients. The `Settings` of each type are described in the XML documentation of the provider class (`OpenAIProvider`, `AnthropicProvider` and so on), so your editor shows them. The most useful ones are below.
+An `Endpoint` has to be complete. For `OpenAI` and `OpenAICompatible` it usually ends with `/v1`, because Ziarno adds only the last part, such as `/responses`. A wrong address and a wrong model name both come back as 404.
+
+All of them are plain HTTP clients. They do not follow redirects. The `Settings` of each type are described in the XML documentation of the provider class (`OpenAIProvider`, `AnthropicProvider` and so on), so your editor shows them. The most useful ones are below.
 
 ## OpenAI and Azure OpenAI
 
@@ -26,6 +28,8 @@ Chat uses the Responses API. Responses are not stored at the provider (`Store` i
   "azure": { "Type": "AzureOpenAI", "Endpoint": "https://my-resource.openai.azure.com" }
 }
 ```
+
+To use the managed identity of Azure App Service instead of a key, set `Settings:TokenSource` to `Application` and register `builder.Services.AddAzureAppServiceOpenAITokens()` ([experimental](experimental-apis.md), `ZIARNO030`). It works only in App Service. Elsewhere, for example in a container or on a virtual machine, register your own `IAzureOpenAIAccessTokenSource`.
 
 For Azure, `Model` is the name of the deployment. Ziarno recognizes GPT-6 by a name that starts with `gpt-6`, so keep the name of the model in the name of the deployment. For these models `Reasoning` is sent as the levels they accept (`none` and `minimal` become `low` for Sol and Astra), and `Temperature` and `TopP` are left out while the model reasons.
 
@@ -52,7 +56,9 @@ When a newer Claude model refuses a request for safety reasons, Anthropic can le
 
 `Vertex` reads a credentials file: the one from `gcloud auth application-default login`, the path in `GOOGLE_APPLICATION_CREDENTIALS` or `Settings:CredentialsPath`. The file may belong to a user or to a service account. The metadata server of Cloud Run or GKE and workload identity federation are not supported directly; there, set `Settings:TokenSource` to `Application` and register your own `IGoogleAccessTokenSource`. `Settings:Location` can be `global`, a multi-region such as `eu`, or a single region.
 
-`GeminiApi` uses a key from Google AI Studio.
+`GeminiApi` uses a key from Google AI Studio. If you set your own `Endpoint`, for example of a proxy, voice needs the address of the live API in `Settings:LiveEndpoint` as well, and tokens for the browser need `Settings:AuthTokensEndpoint`.
+
+Two limits of speech: in a dialog read by a Gemini voice the language comes from the text, and `SpeechTurn.Language` has no effect. Video through the Gemini API is written from its documentation and has not been tested with a real call; Vertex has.
 
 ## Ollama, whisper.cpp and Piper
 
@@ -66,10 +72,31 @@ The other chat providers accept a `JsonObject` with fields of their request in t
 
 Mark models that run on your own hardware with `"Local": true`. Only such models are allowed in tasks with `Sensitive: true`. For a server in a private network, `Settings:PrivateNetwork` set to `true` refuses connections that resolve to a public address. It also turns off redirects and proxies.
 
+## Options that are not sent
+
+Models and their APIs differ in which options of `ChatOptions` they accept. An option that would make the request fail or that the API does not have is left out. For OpenAI and Claude the log gets one warning per model.
+
+| Option | Left out for |
+|---|---|
+| `Temperature`, `TopP` | Claude, Gemini 4, GPT-6 while it reasons |
+| `TopK` | Claude, OpenAI and Gemini 4 |
+| `Seed` | OpenAI and Claude |
+| `FrequencyPenalty`, `PresencePenalty` | OpenAI, Claude and Gemini |
+| `StopSequences` | OpenAI |
+
+`OpenAICompatible` sends all of them, because servers differ. What the model really needs can be sent with `RawRepresentationFactory`.
+
 ## Dates in typed answers
 
 OpenAI, Ollama and OpenAI-compatible servers in the `JsonSchema` mode force the answer to match your schema while the model is writing it. With a `DateOnly` field, a small model then sometimes returns a wrong year in a valid format, for example 3113 instead of 2026. No error is raised. Ziarno adds the expected format to the description of date and time fields for these providers. In our measurement with `gpt-6-luna` and invoices with the date written in words, 20 of 30 dates were correct without the description and 30 of 30 with it. The sample is small, so keep checking important dates in code.
 
 ## Your own provider
 
-Implement `IZiarnoProvider` and register it with `AddProvider<T>()`. The helpers for HTTP, streaming and errors are public but [experimental](experimental-apis.md) (`ZIARNO006`), because their shape may still change.
+Implement `IZiarnoProvider` and register it with `AddProvider<T>()`. Its chat client is an ordinary `IChatClient`; the pipeline of Ziarno around it adds the retries, fallback models, costs and tools. The client can rely on a few things:
+
+- `LlmException` with the right `Kind` gives you the most, because the kind decides about retries and fallback models. An `HttpRequestException`, a `JsonException` and a timeout are translated for you. Other exceptions are treated as errors in the code and go straight to the caller.
+- `TimeoutSeconds` of the provider ends a call without streaming, also when the client does not look at it.
+- Report `UsageDetails`, with cached tokens included in the input. Without it the cost of a model with a price is estimated from the length of the texts.
+- State that the provider needs back in the next round belongs in `AdditionalProperties` of the message, as text.
+
+ The helpers for HTTP, streaming and errors are public but [experimental](experimental-apis.md) (`ZIARNO006`), because their shape may still change.

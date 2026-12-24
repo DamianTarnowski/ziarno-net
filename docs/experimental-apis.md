@@ -12,7 +12,7 @@ Experimental does not mean untested. It means that names and signatures may chan
 
 | Identifier | Area |
 |---|---|
-| `ZIARNO006` | Building blocks for writing your own provider or store, the integration with a LiteLLM gateway, and a few smaller types such as `CompositeLlmBudget` |
+| `ZIARNO006` | Writing your own provider: everything in `Ziarno.Providers`, `IZiarnoProvider` included. Also building blocks for a store, the integration with a LiteLLM gateway, and a few smaller types such as `CompositeLlmBudget` |
 | `ZIARNO008` | Evidence of AI operations: `Ziarno.Audit`, `Ziarno.Evidence` |
 | `ZIARNO009` | Durable journal of tool executions |
 | `ZIARNO010` | Drafts of writes that wait for approval outside the conversation |

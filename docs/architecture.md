@@ -41,7 +41,7 @@ The cost is maintenance. When a provider changes something, Ziarno has to follow
 
 When a model reaches its output limit while writing the arguments of a tool, the provider returns what it has. Depending on the library, that can become a call with missing or empty arguments. If the missing argument was the customer filter of a delete operation, everything is deleted.
 
-Ziarno checks why the answer ended. If it was cut off, the turn ends with an error and the tool does not run. This is easy to miss: Ollama, for example, closes the JSON of the unfinished arguments, so the call looks complete, and only the reason of the ending says otherwise. Live tests cover this for OpenAI, Claude and Ollama.
+Ziarno checks why the answer ended. If it was cut off, the turn ends with an error and the tool does not run. This is easy to miss: Ollama with Gemma 4, for example, closes the JSON of the unfinished arguments, so the call looks complete, and only the reason of the ending says otherwise. Live tests cover this for OpenAI, Claude and Ollama.
 
 ## Safety that does not depend on the model
 

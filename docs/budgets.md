@@ -29,9 +29,11 @@ Prices come from two places. `UseKnownPricing: true` turns on a built-in list fo
 }
 ```
 
-The numbers above are an example, not a current price. Every entry of the built-in list has a `VerifiedAt` date, and providers change prices. Treat the calculated cost as a good estimate and the provider's invoice as the truth. A call to a model without a price has a cost of `null`. The total of a `UsageScope` can only add up the calls that have a price.
+The numbers above are an example, not a current price. Every entry of the built-in list has a `VerifiedAt` date, and providers change prices. Treat the calculated cost as a good estimate and the provider's invoice as the truth. A call to a model without a price has a cost of `null`. The total of a `UsageScope` can only add up the calls that have a price; `UnpricedCalls` tells you how many it left out, so that you do not show 0 as "free".
 
-The built-in list contains global prices, and for Azure OpenAI also the EU data zone. Regional endpoints often cost more, so any other model with a `Residency` stays without a price until you add your own `Pricing`.
+The built-in list contains global prices, for Azure OpenAI also the EU data zone, and for Gemini 4 on Vertex also the EU. Regional endpoints often cost more, so any other model with a `Residency` stays without a price until you add your own `Pricing`. The same goes for an OpenAI provider with a regional address, such as `eu.api.openai.com`.
+
+When a price is about to change, put the new one in `Pricing:Changes` with `EffectiveFrom`. Write the offset, for example `2027-01-01T00:00:00Z`, because .NET reads a date without one in the time zone of the server.
 
 ## Store usage
 
@@ -51,7 +53,7 @@ A chat call leaves a record for every model round. An answer that broke off or t
 
 Embeddings, speech, images and videos follow the same rule: usage that the provider reported before an error or a cancellation is recorded and charged, also when Ziarno rejects the answer afterwards.
 
-Ziarno creates one sink and gives it records from many calls at the same time. If it needs a scoped service, such as an EF Core `DbContext`, inject `IServiceScopeFactory` and create a scope for each record. A sink that throws does not break the call. Records contain no prompts and no answers.
+Ziarno creates one sink and gives it records from many calls at the same time. If it needs a scoped service, such as an EF Core `DbContext`, inject `IServiceScopeFactory` and create a scope for each record. A sink that throws does not break the call. `AddUsageSink<T>` registers the class only as `ILlmUsageSink`. If an endpoint should read the totals as well, keep them in a singleton of their own and inject it into both. Records contain no prompts and no answers.
 
 ## Limit spending
 
@@ -84,13 +86,15 @@ Before each request Ziarno reserves an estimated amount, and afterwards it settl
 
 `RequireSubject` makes a call without a payer fail with an `InvalidOperationException`. Without it, a forgotten payer means a call without a limit, which is easy to miss in a background job.
 
-`InMemoryLlmBudget` counts inside one process and starts from zero after a restart. With several instances, implement `ILlmBudget` on your database. It has to accept a reservation with `AlreadyIncurred`, because that money is already spent, and to refuse one with `CostUnknown` when the currency is not its own. A PostgreSQL version is on the [roadmap](../ROADMAP.md).
+`InMemoryLlmBudget` counts inside one process and starts from zero after a restart. With several instances, implement `ILlmBudget` on your database: `ReserveAsync` refuses a call over the limit with `LlmBudget.Exceeded(…)`, and `SettleAsync` replaces the reservation with the real cost. It has to accept a reservation with `AlreadyIncurred`, because that money is already spent, and to refuse one with `CostUnknown` when the currency is not its own. A PostgreSQL version is on the [roadmap](../ROADMAP.md).
 
 A budget does not see the calls to a model without a price; they go through with one warning per model in the log. Check that every paid model has a price. The [experimental](experimental-apis.md) option `RequirePricing` in `BudgetOptions` (`ZIARNO006`) refuses chat and embeddings of models without one. It looks only at calls with a payer, so use it together with `RequireSubject`.
 
+The [experimental](experimental-apis.md) `CompositeLlmBudget` (`ZIARNO006`) puts several budgets together, for example one of the tenant and one of a single case. The tiers are asked in order, and a call has to fit into every one of them. A tier in the mode `Monitor` only reports.
+
 ## Background jobs
 
-A batch keeps the payer that was set when you sent it. A batch sent without one charges nobody, not even the tenant that collects the results; the log warns about it.
+A batch keeps the payer that was set when you sent it, or the one from `WithBudget` in the options of its requests. All its requests need the same payer. A batch sent without one charges nobody, not even the tenant that collects the results; the log warns about it.
 
 The payer follows the asynchronous flow, and a job queue breaks that flow. Capture the context when you add the job and restore it when the job runs:
 

@@ -47,4 +47,14 @@ services.AddSingleton<ILlmBudget>(new InMemoryLlmBudget(new BudgetLimits(TenantD
 services.AddSingleton(new BudgetOptions { DefaultSubject = new BudgetSubject("tests") });
 ```
 
-`ToolCatalogPreflight.Analyze` checks tool schemas against the limits of the providers without calling them.
+`ToolCatalogPreflight.Analyze` checks tool schemas against the limits of one provider without calling it, by default Claude. To check all of them:
+
+```csharp
+foreach (var profile in Enum.GetValues<StrictProviderProfile>())
+{
+    var report = ToolCatalogPreflight.Analyze(tools, new ToolCatalogPreflightOptions { Profile = profile });
+    Assert.True(report.IsClean, report.Describe());
+}
+```
+
+Without a key you can still test everything around the model: replace the `IChatClient` that your class gets with one that returns a prepared `ChatResponse`. Such a test shows that your code handles the answer, not that the model gives it.

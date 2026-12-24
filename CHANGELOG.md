@@ -6,7 +6,7 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 First public version. The 0.1.x versions were private.
 
-Packages: `Ziarno`, `Ziarno.OpenAI`, `Ziarno.Anthropic`, `Ziarno.Google`, `Ziarno.Ollama` and `Ziarno.Generators`, for .NET 10 and .NET 11.
+Packages: `Ziarno`, `Ziarno.OpenAI`, `Ziarno.Anthropic`, `Ziarno.Google`, `Ziarno.Ollama` and `Ziarno.Generators`, for .NET 10 and .NET 11. Use the same version of all of them; NuGet refuses a mix.
 
 A few things work differently than you may expect, so they are listed here:
 
@@ -20,15 +20,30 @@ A few things work differently than you may expect, so they are listed here:
 - With `UntrustedDataWritePolicy.HoldWrites`, untrusted data holds the writes of every `Toolbox` used in the turn, not only of the one that read it.
 - The spending limits of a provider and an empty account are `QuotaExhausted`. They are not retried, and the next model from the list answers.
 - `model` and `stream` in the object from `RawRepresentationFactory` cannot change the request. Another value than the one Ziarno sends is refused before sending; the configuration and the call decide about both.
-- `Temperature` and `TopP` are left out for GPT-6 models that reason and for Gemini 4, because these models reject or ignore them.
-- Where a provider enforces the schema of a typed answer, date and time fields get a description of the expected format ([why](docs/providers.md#dates-in-typed-answers)).
+- `Temperature`, `TopP` and other options that a model or its API does not accept are left out. This concerns GPT-6 models that reason, Gemini 4 and Claude ([table](docs/providers.md#options-that-are-not-sent)).
+- OpenAI, Ollama and compatible servers in the `JsonSchema` mode get a description of the expected format with every date and time field of a typed answer ([why](docs/providers.md#dates-in-typed-answers)).
+- `ExtractAsync` and `GenerateAsync` treat an answer without a required field, or with null in it, as `InvalidJson`. The object would otherwise have 0 or an empty text there, and your check could not see the difference.
+- A limit that a strict schema cannot express, such as a pattern, goes into the description of the field. A tool with a parameter that can only be left out is sent without strict mode.
 - Tools from the generator refuse ambiguous arguments. `05/12/2026` is not accepted as a date and `12,50` is not accepted as a number; the model gets an error and can try again.
 - A number that is not a member of an enum, or that is too large for `float` or `double`, is refused at any depth of the arguments, also in tools from `AIFunctionFactory`.
 - When a provider reports usage for a call that failed, was retried or was cancelled, that usage is recorded and charged to the budget.
+- Failed calls that the provider charges for count toward `MaxCost` of a generation.
+- When your own provider reports no usage, the cost of a model with a price is an estimate from the length of the texts.
 - A budget counts in one currency. A voice conversation with a model priced in another one is refused before the connection is made, and so is one whose model and transcription are priced in different currencies.
 - `GetCost()` is null when the cost of a call is not known. That includes a hedged call whose cancelled attempt is still closing; its record arrives later.
+- The payer given with `WithBudget` also pays for the calls made by the tools of that turn. A stream keeps the payer from the moment of the call, not from the moment it is read.
+- All requests of a batch need the same payer; different ones in the options are refused.
+- An OpenAI provider with a regional address has no built-in prices, because regional processing costs more. Add your own `Pricing`.
 - An image answer from Gemini that did not end normally is an `LlmException`, also when it contains an image.
-- Startup logs a warning when a configured model is retired or will be within 90 days.
+- `Failover:OnContentFilter` also covers an answer that the provider stopped before any text, not only a refused request.
+- A round timeout counts only the time spent waiting for the model, not the work of your code that reads the stream.
+- A request that is redirected fails. Redirects are not followed, because the key and the prompt would go to another address.
+- The providers check their settings at startup. A key pasted with a space or a new line around it still works.
+- After a user has been asked to approve tool calls, each request gets one answer. When there are two, a rejection wins. When the user writes a new message instead, the open requests count as rejected ([details](docs/tools.md#approve-in-a-second-request)).
+- With `ToolErrors: Model`, a tool that keeps failing no longer ends the turn with its exception. The limits of rounds and calls do.
+- When compaction summarizes old turns, the model no longer sees the files and images from them.
+- Startup logs a warning when a configured model is retired or will be within 90 days, when a setting of a provider, model or task has a name that Ziarno does not know, and when a model in the EU has the global price.
 - Tasks with `Sensitive: true` never write prompts to traces.
+- Personal data is also masked in JSON texts where a number follows an escaped character such as `\n`.
 - When your own code throws, the log keeps the type, the code and the stack trace of the exception, but not its message.
 - Texts that Ziarno writes for a model are in English, or in Polish with `Ziarno:Language` set to `Polish`.

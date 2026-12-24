@@ -81,7 +81,7 @@ Invoice invoice = response.Result;
 public sealed record Invoice(string Number, DateOnly IssuedOn, decimal TotalDue, string Currency);
 ```
 
-The JSON schema comes from the record. For documents where a mistake is expensive, use `ExtractAsync`: your code checks the result, and a second model reads the document again when the check fails. The example assumes two more tasks in the configuration, each with a different model.
+`Result` throws when the answer is not such an object, for example because the output limit cut it off. Use `TryGetResult` and look at `FinishReason` when this can happen. The JSON schema comes from the record. For documents where a mistake is expensive, use `ExtractAsync`: your code checks the result, and a second model reads the document again when the check fails. The example assumes two more tasks in the configuration, each with a different model.
 
 ```csharp
 using System.Text.Json;
@@ -125,7 +125,7 @@ catch (LlmException ex) when (ex.Kind is LlmErrorKind.RateLimited or LlmErrorKin
 
 ## Check a deployment
 
-`CheckAsync` sends a very short question to every task and tells you what does not work: a wrong key, a missing deployment, a task answered only by its fallback. Run it after a deployment or from an admin page. It costs as much as one short question to each task, instructions included, usually a fraction of a cent.
+`CheckAsync` sends a very short question to every task and tells you what does not work: a wrong key, a missing deployment, a task answered only by its fallback. Run it after a deployment or from an admin page. It costs as much as one short question to each task, instructions included, usually a fraction of a cent. A fallback model is called only when the ones before it do not answer, so a mistake in it stays hidden; to check it, put it into a task of its own.
 
 ```csharp
 foreach (var check in await ai.CheckAsync())
@@ -135,6 +135,16 @@ foreach (var check in await ai.CheckAsync())
 ```
 
 `builder.Services.AddZiarnoHealthChecks()` adds a health check that reports the current state of the models without calling them.
+
+## Cache answers
+
+`IChatClient` from Ziarno works with the caching client of Microsoft.Extensions.AI. Its key is made of the messages and the options, and the task is in neither of them, so add it. Otherwise two tasks with different instructions could share an answer.
+
+```csharp
+var cached = new DistributedCachingChatClient(ai.Chat("assistant"), cache) { CacheKeyAdditionalValues = ["assistant"] };
+```
+
+An answer from the cache still has the cost of the call that made it.
 
 ## Next
 

@@ -2,7 +2,7 @@
 
 Everything lives in the `Ziarno` section. `AddZiarno(builder.Configuration)` reads it, and `AddZiarno(options => …)` does the same in code. The configuration is validated when the application starts. An unknown model, a task without a model or a missing key stops the start with a message that names the setting. This works in applications that use the .NET host; without a host, the check runs when `IZiarno` is first resolved.
 
-A misspelled *name of a setting* is not detected, because .NET configuration ignores keys it does not know. Check names such as `Sensitive`, `Residency` and `Fallback` carefully. `ai.Compliance` shows the mode and the violations that were found.
+A misspelled *name of a setting* does not stop the start, because .NET configuration ignores keys it does not know. For providers, models, tasks and embeddings Ziarno logs a warning, for example about `Fallbacks` instead of `Fallback`. In code, or in other sections, nothing warns you, so look at the log after a change and check `Sensitive` and `Residency` carefully. `ai.Compliance` shows the mode and the violations that were found.
 
 ```json
 {
@@ -45,8 +45,8 @@ Keep keys out of this file. Use user secrets in development and environment vari
 | `HedgeAfterSeconds` | If the model is still silent after this time, also ask the next one and take the faster answer. You may pay for both |
 | `MaxToolRounds`, `MaxToolCalls`, `MaxWriteCalls` | Limits of one turn with tools |
 | `ToolErrors` | `Model` lets the model correct a wrong tool call, `Fail` ends the turn with `ToolCallException` |
-| `Sensitive` | Only models with `Local: true` may be used |
-| `Residency` | Required data region, for example `eu` |
+| `Sensitive` | Only models with `Local: true` may be used. Tasks for images, video, speech and voice have it too |
+| `Residency` | Required data region, for example `eu`. Also in tasks for images, video, speech and voice |
 | `PromptCacheTtl` | How long the provider keeps the cached beginning of a prompt, for example `1h`. `off` sends no automatic cache marks (Claude, GPT-6, Gemini 4), which saves the price of writing a prompt you will not repeat |
 | `Compaction` | Summarizes old parts of a long conversation |
 
@@ -64,7 +64,7 @@ A timeout is not retried when the task has a fallback, because a silent provider
 
 The next model answers when the previous one is unavailable, returns a server error, times out, is rate limited, has run out of quota or rejects the credentials. The same happens when the budget does not allow the call, because a cheaper model may still fit.
 
-Failover does not happen for an invalid request, a context that is too long or an answer cut off by the output limit. Another model would most likely fail in the same way, and you would pay twice to learn it. A content filter block switches models only with `Failover:OnContentFilter`.
+Failover does not happen for an invalid request, a context that is too long or an answer cut off by the output limit. Another model would most likely fail in the same way, and you would pay twice to learn it. A content filter block switches models only with `Failover:OnContentFilter`. That covers a request the provider rejected and an answer it stopped before any text, for example Gemini `SAFETY` or a refusal by Claude. The blocked attempt has its own usage record (`abandoned`), because providers usually charge for it.
 
 After three failures in a row (`Failover:BreakAfterFailures`) a model moves to the end of the list for 60 seconds, and for longer if it keeps failing. An exhausted quota or a rejected key does this at once and for 15 minutes; a daily quota does it until the quota resets. `ai.ModelStatuses()` shows the current state.
 
@@ -74,7 +74,23 @@ After three failures in a row (`Failover:BreakAfterFailures`) a model moves to t
 
 `Sensitive: true` allows only models marked `Local: true`, and a violation stops the start in every environment. The only exception is `Compliance:RelaxSensitive`, which works in relaxed mode and is meant for tests with invented data.
 
-`Ziarno:Compliance` changes the mode (`Auto`, `Strict`, `Relaxed`) and sets a residency for the whole application, including embeddings, speech, images and voice. Ziarno checks what you declared. It cannot check where a provider really runs a model.
+`Ziarno:Compliance` changes the mode (`Auto`, `Strict`, `Relaxed`) and sets a residency for the whole application, including embeddings, speech, images and voice. A task can replace it with its own `Residency`, and `any` removes the requirement for that task. Ziarno checks what you declared. It cannot check where a provider really runs a model.
+
+## Console programs
+
+The host of a web application reads `appsettings.json` from the project folder. A console program started from another folder does not find it there. Copy the file to the output and set the content root:
+
+```csharp
+var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args, ContentRootPath = AppContext.BaseDirectory });
+```
+
+```xml
+<ItemGroup>
+  <Content Include="appsettings*.json" CopyToOutputDirectory="PreserveNewest" />
+</ItemGroup>
+```
+
+User secrets are read only when the environment is `Development`, so set `DOTNET_ENVIRONMENT`. When Ziarno finds no providers, models or tasks at all, it logs a warning at startup.
 
 ## Model changes
 

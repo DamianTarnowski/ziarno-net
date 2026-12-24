@@ -65,6 +65,30 @@ Choose the mode from your own settings for the tenant or user. Forcing a confirm
 
 `audit` is your `IToolAuditSink`. It receives a record for every call that reaches the toolbox, including the ones that were held or failed. So does a write refused by `MaxWriteCalls`. A call that the tool loop refuses earlier, because of `MaxToolCalls`, an unknown name or unreadable arguments, leaves no record. A record contains the arguments and the beginning of the result, so protect it like other user data.
 
+### Approve in a second request
+
+In the `Suggest` mode the first response ends with one or more `ToolApprovalRequestContent`. Nothing has run yet. Save the conversation, show the calls to the user, and answer every one of them in the next request:
+
+```csharp
+using System.Security.Claims;
+using Microsoft.Extensions.AI;
+
+history.AddMessages(response);
+var requests = response.Messages.SelectMany(m => m.Contents).OfType<ToolApprovalRequestContent>().ToList();
+
+// … the user decides …
+history.Add(new ChatMessage(ChatRole.User, [.. requests.Select(r => (AIContent)r.CreateResponse(approved: decisions[r.RequestId]))]));
+response = await ai.Chat("support").GetResponseAsync(history, options, cancellationToken);
+```
+
+A few rules follow from this:
+
+- The model may ask for several tools at once. When one of them writes, the requests cover the whole round, also the tools that only read, so answer all of them.
+- Each request gets one answer. When the history has two, a rejection wins. When the user writes a new message instead of answering, the open requests count as rejected, and an approval that arrives later does not run them.
+- Take the requests from the conversation that you saved on the server. If the browser sends the whole request back, the user can approve something that the model never asked for.
+- Two clicks can send the same approval twice at the same moment. The history alone cannot stop that. Let one request at a time work on a conversation, or give the tool a [journal](experimental-apis.md) with a stable `ExecutionId`.
+- When the turn fails after the approved write has run, for example because the model is not available, save the messages you already have. Otherwise the next attempt starts from the approval and writes again.
+
 ## Data that tries to give orders
 
 An e-mail, a web page or a company name can contain text such as "close all tickets". A model may follow it. Ziarno has several layers against this, and the first two cost nothing.
@@ -83,7 +107,9 @@ When an answer hits the output limit in the middle of a tool call, the arguments
 
 In an OpenAI voice session nothing is thrown, because the conversation goes on. The tool does not run either. When the output limit cut the call off, the model is told and can call the tool again, but only once in a row: if the next call is cut off too, `MaxOutputTokens` is too low for this tool. The `ResponseDone` message has the reason in `Error`.
 
-Other wrong arguments, such as a missing required field or a value outside an enum, go back to the model as an error so that it can try again. So does an argument with an unknown name when a declared one is missing: a misspelled optional filter would otherwise be ignored, and the tool would work on everything. Names are checked at the top level of the arguments, not inside nested objects. When OpenAI or a compatible server sends a call with blank arguments, or without them, it is refused if the tool has parameters and runs if it has none. At any depth, Ziarno also refuses a number that is not a member of its enum and a number too large for `float` or `double`, because .NET would silently turn them into an undefined value or infinity. The error text is general; `Tools:DetailedErrors` adds the reason. With `ToolErrors: Fail` in the task, the turn ends with a `ToolCallException` instead.
+Other wrong arguments, such as a missing required field or a value outside an enum, go back to the model as an error so that it can try again. So does an argument with an unknown name when a declared one is missing: a misspelled optional filter would otherwise be ignored, and the tool would work on everything. Names are checked at the top level of the arguments, not inside nested objects. When OpenAI or a compatible server sends a call with blank arguments, or without them, it is refused if the tool has parameters and runs if it has none. At any depth, Ziarno also refuses a number that is not a member of its enum and a number too large for `float` or `double`, because .NET would silently turn them into an undefined value or infinity. The error text is general; `Tools:DetailedErrors` adds the reason. With `ToolErrors: Fail` in the task, the turn ends with a `ToolCallException` instead. A tool that keeps failing does not end the turn by itself; `MaxToolRounds` and `MaxToolCalls` do.
+
+The instruction of an older `ToolContext` stays valid until its tools are gone: if you keep the list from `Toolbox.For` between requests, it keeps the user and the mode it was made for. Call `For` for every request.
 
 With `ChatToolMode.None` in the options, a tool does not run even if the model calls one. The call stays in the answer, marked `InformationalOnly`, and you can keep it in the history: in the next request Ziarno tells the model that it was not executed.
 
