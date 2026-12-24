@@ -127,6 +127,38 @@ public sealed class StrictSchemaLimitsTests
         }
     }
 
+    /// <summary>What the rule means for C# types: a plain settable property is a field the model may only leave out, unless it is <c>required</c> or nullable.</summary>
+    [Fact]
+    public void Class_parameter_keeps_strict_only_when_its_properties_are_required_or_nullable()
+    {
+        var generated = new RequiredFieldsTools().ZiarnoTools().ToDictionary(t => t.Name, StringComparer.Ordinal);
+        (AITool Tool, bool Strict)[] cases =
+        [
+            (generated["save_form"], false),   // { get; set; } without required
+            (generated["save_note"], true),    // record with nullable fields
+            (generated["set_page"], true),     // record with default values
+            (AIFunctionFactory.Create((List<PersonForm> forms) => "ok", "forms"), false),
+            (AIFunctionFactory.Create((List<StrictLine> lines) => "ok", "lines"), true),
+            (AIFunctionFactory.Create((List<StrictPage> pages) => "ok", "pages"), true),
+            (AIFunctionFactory.Create((PageSettings settings) => "ok", "page_struct"), false),   // the serializer builds a struct without its constructor
+        ];
+
+        var body = ResponsesRequest.Build([new ChatMessage(ChatRole.User, "x")], new ChatOptions { ModelId = "gpt-6-luna", Tools = [.. cases.Select(c => c.Tool)] }, ResponsesRequestTests.Settings with { StrictTools = true }, stream: false);
+
+        Assert.Equal(cases.Select(c => (c.Tool.Name, c.Strict)), body["tools"]!.AsArray().Select(t => ((string)t!["name"]!, (bool)t["strict"]!)));
+    }
+
+    private sealed record StrictPage(string Key, int Limit = 10);
+
+    private sealed class StrictLine
+    {
+        public required string Name { get; set; }
+
+        public required decimal Price { get; set; }
+
+        public string? Note { get; set; }
+    }
+
     [Fact]
     public void Date_parameter_of_a_strict_tool_gets_the_same_hint_as_a_typed_answer()
     {
