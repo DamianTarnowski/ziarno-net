@@ -11,7 +11,7 @@
     <Deterministic>true</Deterministic>
     <IsPackable>false</IsPackable>
 
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <Authors>Damian Tarnowski</Authors>
     <Company>Damian Tarnowski</Company>
     <Product>Ziarno</Product>

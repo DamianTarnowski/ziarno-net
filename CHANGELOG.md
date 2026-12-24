@@ -2,7 +2,7 @@
 
 Changes in behavior are listed even when no signature changed. Before 1.0 a minor version may contain breaking changes.
 
-## Not released yet
+## 0.2.1 (2026-12-24)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.
 - When Claude calls the web search and one of your tools in the same step, the search now runs. Ziarno used to leave it out of the next request, so the model had to ask for it again.
