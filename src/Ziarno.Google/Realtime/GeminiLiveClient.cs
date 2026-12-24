@@ -115,6 +115,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     private readonly List<(PendingItem? Item, string Text)> _pendingText = [];
     private readonly List<(PendingItem Item, string CallId, JsonObject Response)> _pendingResults = [];
     private ClientWebSocket? _socket;
+    private ClientWebSocket? _latest;   // the last connection; stays also after the session is closed, which takes _socket away
     private TaskCompletionSource _swapped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _manualBytes;
     private int _lastRate;
@@ -168,7 +169,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     {
         WarnAboutRequiredTool(Options!);
         var (socket, setup) = await OpenAsync(Options!, resumeHandle: null, cancellationToken).ConfigureAwait(false);
-        _socket = socket;
+        _latest = _socket = socket;
         lock (_translatorLock)
         {
             Queue([.. setup.SelectMany(root => Translate(root))]);
@@ -796,22 +797,21 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 failure = ex;
             }
 
-            if (stopped is not null || Volatile.Read(ref _disposed) == 1)
+            if (stopped is not null)
             {
-                // A cancelled receive, an unreadable message or a closed session ends the turn here. Its first message is enough for the accounting;
-                // the rest waits for the next reader.
-                document?.Dispose();
+                // A cancelled receive or an unreadable message ends the turn here. Its first message is enough for the accounting; the rest waits
+                // for the next reader.
                 EndTurn();
                 if (TryTakeReady(out var last))
                 {
                     yield return last;
                 }
 
-                stopped?.Throw();
-                yield break; // closed by the application or a Ziarno limit: end of stream, not an error
+                stopped.Throw();
             }
 
-            if (!ReferenceEquals(socket, Volatile.Read(ref _socket)))
+            // A closed session goes on the usual way: a message received just before the close may carry usage.
+            if (Replaced(socket))
             {
                 document?.Dispose();
                 continue; // the connection was switched while receiving (reconfiguration) — read from the new one
@@ -834,7 +834,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
 
                 if (Volatile.Read(ref _disposed) == 1)
                 {
-                    yield break; // closed while the application was reading the end of the turn
+                    yield break; // closed by the application or a Ziarno limit: end of stream, not an error
                 }
 
                 if (failure is null && socket.CloseStatus == WebSocketCloseStatus.NormalClosure && !goAway && !Resumable)
@@ -867,7 +867,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 lock (_translatorLock)
                 {
                     // The sockets are swapped under the same lock: a message from the old one does not get into the new conversation or overwrite its handle.
-                    if (!ReferenceEquals(socket, Volatile.Read(ref _socket)))
+                    if (Replaced(socket))
                     {
                         continue;
                     }
@@ -939,6 +939,21 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
         {
             Queue(_translator.ConnectionLost());
         }
+    }
+
+    /// <summary>The conversation already goes over another connection. Closing the session does not replace it.</summary>
+    private bool Replaced(ClientWebSocket socket) => !ReferenceEquals(socket, Volatile.Read(ref _latest));
+
+    private List<RealtimeServerMessage> TakeUnread()
+    {
+        EndTurn();   // the session was closed in the middle of an answer: the usage comes with its end
+        List<RealtimeServerMessage> left = [];
+        while (TryTakeReady(out var message))
+        {
+            left.Add(message);
+        }
+
+        return left;
     }
 
     private bool TryTakeReady([NotNullWhen(true)] out RealtimeServerMessage? message)
@@ -1136,6 +1151,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                                 Queue([.. setup.SelectMany(root => Translate(root))]);
 
                                 // Last: a receive loop that already sees the new socket finds in the queue everything it has to hand over before it waits on it.
+                                Volatile.Write(ref _latest, next);
                                 old = Interlocked.Exchange(ref _socket, next);
                             }
 
@@ -1277,7 +1293,9 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null) =>
-        serviceKey is null && serviceType.IsInstanceOfType(this) ? this : null;
+        serviceKey is null && serviceType.IsInstanceOfType(this) ? this
+        : serviceKey is UnreadMessages.Key ? new Func<IReadOnlyList<RealtimeServerMessage>>(TakeUnread)
+        : null;
 
     public async ValueTask DisposeAsync()
     {

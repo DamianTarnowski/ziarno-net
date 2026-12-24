@@ -80,6 +80,8 @@ Limits are in the currency of your prices, which is US dollars for the built-in 
 
 The cost of a voice conversation is not known before the first response, so a budget that already counts in another currency refuses the conversation before it connects. Give the model, its fallbacks and the transcription of a voice task prices in the same currency. `MaxSessionCost` adds up the same prices, so a task with this limit needs one currency for the model and its transcription also without a budget.
 
+The provider sends the usage of a spoken answer when the answer ends. If the conversation is closed earlier, for example because the user hangs up while the model is speaking, that last answer has no cost in the usage records, in the budget and in `MaxSessionCost`, although the provider may bill the part it has generated. Compare the totals of voice with the provider's invoice.
+
 Put the middleware after `UseAuthentication`, and use an identifier that does not change, not a display name. A payer without a user has only the limits of the tenant.
 
 Before each request Ziarno reserves an estimated amount, and afterwards it settles the real cost. Calls running at the same time count against the same limit. The reservation is an estimate, so spending can end slightly above the limit, mostly when an answer is longer than expected. Set `MaxOutputTokens` in the task to keep the estimate close. When the limit is reached, the call fails with `LlmErrorKind.BudgetExceeded` before anything is sent, and `LlmException.Budget` tells you which limit it was.

@@ -10,6 +10,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Ziarno.Budgets;
 using Ziarno.Google;
 using Ziarno.OpenAI;
 using Ziarno.Providers;
@@ -2516,6 +2517,11 @@ public sealed class GeminiRealtimeTests
         using var provider = Host(server.Port, resumption: false);
         using var usage = UsageScope.Begin();
         await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.GetService<GeminiLiveSession>()!.Observer = message =>
+        {
+            if (message.TryGetProperty("usageMetadata", out _)) received.TrySetResult();
+        };
         var reading = Task.Run(async () =>
         {
             await foreach (var _ in session.GetStreamingResponseAsync(Ct))
@@ -2523,11 +2529,78 @@ public sealed class GeminiRealtimeTests
             }
         }, Ct);
 
-        await Task.Delay(500, Ct);
+        await received.Task.WaitAsync(TimeSpan.FromSeconds(20), Ct);
         await session.DisposeAsync();
         await reading.WaitAsync(TimeSpan.FromSeconds(10), Ct);
 
         Assert.Equal(100, Assert.Single(usage.Records, r => r.Operation == "realtime").InputTokens);
+    }
+
+    /// <summary>The app closes the session after a message was received and before it was read: its usage is paid for, but its call must not run any more.</summary>
+    [Fact]
+    public async Task Message_received_just_before_closing_is_billed_and_its_call_is_not_given_out()
+    {
+        var message = RecordedCall();
+        message["usageMetadata"] = new JsonObject { ["promptTokenCount"] = 100, ["totalTokenCount"] = 100 };
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            await connection.SendAsync([message.ToJsonString()], ct);
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port, resumption: false);
+        using var usage = UsageScope.Begin();
+        var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        var closed = false;
+        session.GetService<GeminiLiveSession>()!.Observer = received =>
+        {
+            if (received.TryGetProperty("toolCall", out _))
+            {
+                session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                closed = true;
+            }
+        };
+        var seen = new ConcurrentQueue<RealtimeServerMessage>();
+
+        await ReadInBackground(session, seen, Ct).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Assert.True(closed);
+        Assert.Equal(100, Assert.Single(usage.Records, r => r.Operation == "realtime").InputTokens);
+        Assert.DoesNotContain(seen, m => m is ResponseOutputItemRealtimeServerMessage);
+    }
+
+    /// <summary>The app stops reading in the middle of a paid answer and closes the session: the usage already received must reach the budget too.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Usage_received_before_the_reader_stopped_is_billed_once_when_the_session_closes(bool closeWhileReading)
+    {
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            await connection.SendAsync(["{\"serverContent\":{\"modelTurn\":{\"parts\":[{\"text\":\"ok\"}]}},\"usageMetadata\":{\"promptTokenCount\":1000,\"totalTokenCount\":1000}}"], ct);
+            await connection.HoldAsync(ct);
+        });
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m));
+        using var provider = Host(server.Port, resumption: false, services: s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(new BudgetSubject("firma", "osoba"));
+        using var usage = UsageScope.Begin();
+        var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        await foreach (var update in session.GetStreamingResponseAsync(Ct))
+        {
+            if (update.Type == RealtimeServerMessageType.OutputTextDelta)
+            {
+                if (closeWhileReading) await session.DisposeAsync();
+                break;
+            }
+        }
+
+        await session.DisposeAsync();
+
+        var record = Assert.Single(usage.Records, r => r.Operation == "realtime");
+        Assert.Equal(1000, record.InputTokens);
+        Assert.True(record.Cost > 0);
+        Assert.Equal(record.Cost, budget.Spent("firma").Today);
     }
 
     [Theory]
