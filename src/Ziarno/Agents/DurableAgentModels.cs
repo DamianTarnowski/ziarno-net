@@ -768,7 +768,7 @@ public sealed record AgentRunCheckpoint
     public long TotalOutputTokens { get; init; }
     public int StepsCompleted { get; init; }
 
-    /// <summary>Request to extend the lease. A store with its own clock (a database server) computes the time itself from <see cref="AgentRunLimits.LeaseDuration"/>.</summary>
+    /// <summary>Request to extend the lease; it never shortens it, because a renewal may have extended it while the step was being saved. A store with its own clock (a database server) computes the time itself from <see cref="AgentRunLimits.LeaseDuration"/>.</summary>
     public DateTimeOffset? ExtendLeaseUntilUtc { get; init; }
 }
 

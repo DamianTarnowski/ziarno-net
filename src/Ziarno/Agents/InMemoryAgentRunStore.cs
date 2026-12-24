@@ -207,7 +207,7 @@ public sealed class InMemoryAgentRunStore : IAgentRunStore
             {
                 Version = run.Version + 1,
                 UpdatedAtUtc = now,
-                LeaseUntilUtc = extendLeaseUntilUtc?.ToUniversalTime() ?? run.LeaseUntilUtc,
+                LeaseUntilUtc = Later(run.LeaseUntilUtc, extendLeaseUntilUtc),
                 ActiveToolCall = activeToolCall,
             };
             _runs[(tenant, runId)] = updated;
@@ -263,7 +263,7 @@ public sealed class InMemoryAgentRunStore : IAgentRunStore
                 TotalOutputTokens = checkpoint.TotalOutputTokens,
                 UpdatedAtUtc = now,
                 LeaseOwner = clearLease ? null : run.LeaseOwner,
-                LeaseUntilUtc = clearLease ? null : (checkpoint.ExtendLeaseUntilUtc?.ToUniversalTime() ?? run.LeaseUntilUtc),
+                LeaseUntilUtc = clearLease ? null : Later(run.LeaseUntilUtc, checkpoint.ExtendLeaseUntilUtc),
                 LeaseFence = clearLease ? Guid.Empty : run.LeaseFence,
                 HasUntrustedToolData = run.HasUntrustedToolData || checkpoint.HasUntrustedToolData,
                 GuardState = AgentRunGuardState.Merge(run.GuardState, checkpoint.GuardState),
@@ -282,6 +282,10 @@ public sealed class InMemoryAgentRunStore : IAgentRunStore
             return Task.FromResult<AgentRunRecord?>(Clone(updated));
         }
     }
+
+    /// <summary>The time was computed before the saving, and a renewal may have extended the lease in the meantime.</summary>
+    private static DateTimeOffset? Later(DateTimeOffset? current, DateTimeOffset? requested) =>
+        requested is { } until && !(current > until) ? until.ToUniversalTime() : current;
 
     public Task ReleaseLeaseAsync(string tenant, string runId, Guid leaseFence, CancellationToken cancellationToken = default)
     {
