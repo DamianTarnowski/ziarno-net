@@ -45,6 +45,10 @@ internal static partial class AnthropicRequest
             throw new InvalidOperationException($"{settings.ProviderName}: ChatOptions.ModelId (the Claude model name) is missing.");
         }
 
+        var overrides = RawRequest.Read(options, client, settings.ProviderName, model, new JsonObject { ["model"] = model }, stream);
+        var serverTools = overrides?["tools"] is { } rawTools
+            ? rawTools is JsonArray list && list.Any(t => Str(t?["type"]) is { } type && type != "custom")
+            : options?.Tools?.Any(static t => t is HostedWebSearchTool) == true;
         var system = new List<string>();
         var instructionsPart = -1;
         HashSet<int>? systemBreaks = null;   // system parts with a cache breakpoint (ZiarnoKeys.CacheBreakpoint on TextContent)
@@ -93,7 +97,7 @@ internal static partial class AnthropicRequest
         }
 
         toolChanges?.Flush(turns);
-        RemoveUnfinished(turns, options?.Tools?.Any(static t => t is HostedWebSearchTool) == true || options?.RawRepresentationFactory is not null);
+        RemoveUnfinished(turns, serverTools);
 
         if (ShouldCacheConversationPrefix(options))
         {
@@ -211,7 +215,7 @@ internal static partial class AnthropicRequest
             }
         }
 
-        if (RawRequest.Read(options, client, settings.ProviderName, model, body, stream) is { } overrides)
+        if (overrides is not null)
         {
             foreach (var (key, value) in overrides)
             {
@@ -333,7 +337,7 @@ internal static partial class AnthropicRequest
             // Two user turns in a row are one. A change of the tools between them goes after both, in front of the answer that comes next.
             var changed = i > 0 && Str(turns[i - 1]?["role"]) == "system";
             var question = changed ? i - 2 : i - 1;
-            if (question >= 0 && Str(turns[question]?["role"]) == "user" && Str(turns[i]?["role"]) == "user")
+            if (question >= 0 && i < turns.Count && Str(turns[question]?["role"]) == "user" && Str(turns[i]?["role"]) == "user")
             {
                 Join(turns, question, i);
                 if (changed && i < turns.Count && Str(turns[i]?["role"]) == "system")

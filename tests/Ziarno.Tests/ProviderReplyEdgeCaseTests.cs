@@ -440,6 +440,28 @@ public sealed class ProviderReplyEdgeCaseTests
         // Any other text closes the turn, and a request without the search tool cannot run the search.
         Assert.Equal(["tool_use", "tool_result", "text"], Types([.. waiting, new(ChatRole.User, "Hurry up.")], options));
         Assert.Equal(["tool_use", "tool_result"], Types(waiting, new ChatOptions { ModelId = options.ModelId }));
+
+        // Tools of the raw request count instead; a factory that changes something else does not offer a search.
+        Assert.Equal(["tool_use", "tool_result"], Types(waiting, Raw(new JsonObject { ["top_k"] = 5 })));
+        Assert.Equal(["tool_use", "tool_result"], Types(waiting, Raw(new JsonObject { ["tools"] = new JsonArray(new JsonObject { ["name"] = "read_stock" }) })));
+        Assert.Equal(["server_tool_use", "tool_use", "tool_result"],
+            Types(waiting, Raw(new JsonObject { ["tools"] = new JsonArray(new JsonObject { ["type"] = "web_search_20260209", ["name"] = "web_search" }) })));
+
+        ChatOptions Raw(JsonObject body) => new() { ModelId = options.ModelId, RawRepresentationFactory = _ => body.DeepClone() };
+    }
+
+    /// <summary>The last answer had only the result of a search that is missing, so nothing is left of it.</summary>
+    [Fact]
+    public void Conversation_that_ends_with_the_result_of_a_missing_search_is_still_sent()
+    {
+        var (history, options) = SearchThatWaited();
+        history[1].AdditionalProperties = null;
+        using var document = JsonDocument.Parse(Fixture("anthropic-search-waits-for-tool-02.json"));
+        var segment = AnthropicSegment.FromJson(document.RootElement);
+        segment.Blocks.RemoveRange(3, segment.Blocks.Count - 3);
+        history[3] = AnthropicChatClient.BuildResponse([segment], "anthropic", "claude-sonnet-5-6").Messages[0];
+
+        Assert.Equal(["tool_use", "tool_result"], Types(history, options));
     }
 
     [Fact]
@@ -498,8 +520,18 @@ public sealed class ProviderReplyEdgeCaseTests
     }
 
     private static List<JsonObject> Blocks(List<ChatMessage> history, ChatOptions options) =>
-        [.. ((JsonArray)AnthropicRequest.Build(history, options, Claude, stream: false, useFallback: false)["messages"]!)
+        [.. ((JsonArray)AnthropicRequest.Build(history, options, Claude, stream: false, useFallback: false, client: NoClient.Instance)["messages"]!)
             .Skip(1).SelectMany(m => (JsonArray)m!["content"]!).OfType<JsonObject>()];
+
+    /// <summary>Only an argument for RawRepresentationFactory; it does not call a model.</summary>
+    private sealed class NoClient : IChatClient
+    {
+        public static readonly NoClient Instance = new();
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
 
     private static IEnumerable<string> Types(List<ChatMessage> history, ChatOptions options) => Blocks(history, options).Select(b => (string)b["type"]!);
 

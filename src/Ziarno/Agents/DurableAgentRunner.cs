@@ -1196,17 +1196,17 @@ namespace Ziarno.Agents
                 if (!wasAlreadyActive && callerCt.IsCancellationRequested)
                 {
                     // The journal answered after the caller had cancelled.
-                    await FinishJournalAsync(run, call, () => _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, CancellationToken.None)).ConfigureAwait(false);
+                    await FinishJournalAsync(run, call, () => ReleaseJournalAsync(_toolJournal, run.Tenant, activeCall.ExecutionId, journalFence)).ConfigureAwait(false);
                     await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);
                     callerCt.ThrowIfCancellationRequested();
                 }
 
                 var journalOutcome = await InvokeToolSafelyAsync(run, fence, tool, call, wasAlreadyActive, activity, leaseLostCts, stepCt, callerCt,
-                    () => _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, CancellationToken.None)).ConfigureAwait(false);
+                    () => ReleaseJournalAsync(_toolJournal, run.Tenant, activeCall.ExecutionId, journalFence)).ConfigureAwait(false);
                 if (journalOutcome.TerminalResult is not null)
                 {
                     await FinishJournalAsync(run, call, () => journalOutcome.NotStarted
-                        ? _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, CancellationToken.None)
+                        ? ReleaseJournalAsync(_toolJournal, run.Tenant, activeCall.ExecutionId, journalFence)
                         : _toolJournal.MarkUncertainAsync(run.Tenant, activeCall.ExecutionId, journalFence, ToolExecutionFailure.Canceled, CancellationToken.None)).ConfigureAwait(false);
                     return GuardedToolExecution.Stop(run, journalOutcome.TerminalResult.Value);
                 }
@@ -1248,6 +1248,13 @@ namespace Ziarno.Agents
                 directOutcome with { TouchedUntrusted = directOutcome.TouchedUntrusted || state.HasUntrustedData(null) },
                 ExtractGuardState(run.GuardState, state),
                 null);
+        }
+
+        /// <summary>Withdraws the entry of a call that did not start. The wait has a limit, because the run keeps its lease until this ends.</summary>
+        private static async Task ReleaseJournalAsync(IToolExecutionJournal journal, string tenant, string executionId, Guid fence)
+        {
+            using var limit = new CancellationTokenSource(JournaledAIFunction.FinalizeTimeout);
+            await journal.ReleaseAsync(tenant, executionId, fence, limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
         }
 
         private async Task FinishJournalAsync(AgentRunRecord run, AgentRunToolCallSnapshot call, Func<Task> finish)

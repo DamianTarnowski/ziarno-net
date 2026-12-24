@@ -120,6 +120,8 @@ public sealed class PiiRedactionAndAuditTests
     [InlineData("+1 500 2026-12-24")]
     [InlineData("+1500.00 2300.00")]
     [InlineData("+1500.00 -200.00 24.12.2026")]
+    [InlineData("+48 601.23 24.12.2026")]
+    [InlineData("+48 601.23 2300.00")]
     public void Amount_with_a_sign_before_a_date_or_another_amount_is_not_a_phone(string text) =>
         Assert.Equal(text, PiiMasker.Mask(text, PiiMaskOptions.StrictPrivacy).RedactedText);
 
@@ -130,6 +132,8 @@ public sealed class PiiRedactionAndAuditTests
     [InlineData("+33612.34.56.78", "[phone]")]
     [InlineData("+4989 1234 5678", "[phone]")]
     [InlineData("+298 123 456 1500.00", null)]
+    [InlineData("tel. +48 601.23 45.67", "tel. [phone]")]
+    [InlineData("+48601.23 45.67", "[phone]")]
     [InlineData("+1500 2026-12-24, tel. +48 601 234 567", "+1500 2026-12-24, tel. [phone]")]
     public void Phone_before_a_date_or_an_amount_is_still_masked(string text, string? expected)
     {

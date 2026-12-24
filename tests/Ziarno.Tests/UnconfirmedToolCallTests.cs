@@ -842,6 +842,22 @@ public sealed class UnconfirmedToolCallTests
         Assert.Equal(["call_a=EUR"], await AssembleAsync(ChatStream(
             Fragment(null, "call_a", "pobierz_kurs", """{"waluta":"EUR"}"""),
             Fragment(null, "call_b", "pobierz_kurs", ""))));
+
+        // An index of its own makes the second one a separate call.
+        Assert.Equal(["call_a=", "call_b="], await AssembleAsync(ChatStream(
+            Fragment(0, "call_a", "pobierz_kurs", "{}"),
+            Fragment(null, "call_b", "pobierz_kurs", ""),
+            Fragment(1, "call_b", null, ""))));
+    }
+
+    /// <summary>The id of a call may come after its name. Two calls instead of one would run a write twice.</summary>
+    [Fact]
+    public async Task Call_that_gets_its_id_later_together_with_its_name_is_one_call()
+    {
+        Assert.Equal(["call_a="], await AssembleAsync(ChatStream(
+            Fragment(0, null, "pobierz_kurs", ""),
+            Fragment(null, "call_a", "pobierz_kurs", ""),
+            Fragment(0, "call_a", null, ""))));
     }
 
     [Fact]
