@@ -484,9 +484,10 @@ public static partial class AnswerVerifier
                 if (found is null && date.Uncertain)
                 {
                     // „Etap 1 – 31.12.2026”, "In March 12 invoices": not a date of the source, so it is checked below as an ordinary number. Even a
-                    // small one when nothing is counted after it: "The deadline is March 5." may be a wrong date.
+                    // small one when nothing is counted after it: "The deadline is March 5." may be a wrong date. The first number of "Phase 1 – 5 March"
+                    // may be a count or a label, like any other small number.
                     var end = date.Start + date.Length;
-                    if (date.English && !CountedAfter().IsMatch(masked.AsSpan(end)))
+                    if (date is { English: true, YearOfRange: false } && !CountedAfter().IsMatch(masked.AsSpan(end)))
                     {
                         days.Add(char.IsDigit(masked[end - 2]) ? end - 2 : end - 1);
                     }
@@ -1316,8 +1317,10 @@ public static partial class AnswerVerifier
         return [.. markers.Where(m => values.Contains(m.Value - 1) || values.Contains(m.Value + 1)).Select(m => m.Index)];
     }
 
-    /// <summary>A word that can name what is counted: "March 5 invoices", but not "March 5 is", "March 5 at noon".</summary>
-    [GeneratedRegex(@"^[ \u00A0]+(?!(?:is|are|was|were|will|and|or|at|in|on|of|to|for|by|as|if|when|before|after|until|the|a|an)\b)\p{L}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    /// <summary>A word that can name what is counted: "March 5 invoices", but not "March 5 is", "March 5 has passed", "March 5 at noon".</summary>
+    [GeneratedRegex(@"^[ \u00A0]+(?!(?:is|are|was|were|be|been|has|have|had|do|does|did|will|would|shall|should|can|could|may|might|must|cannot"
+        + @"|not|and|or|but|so|than|then|that|this|these|those|which|who|where|when|while|because|if|as|at|in|on|of|to|from|for|by|with|within|without"
+        + @"|before|after|until|till|since|through|during|between|per|via|only|also|already|still|the|a|an|he|she|it|we|you|they|i)\b)\p{L}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CountedAfter();
 
     [GeneratedRegex(@"^[ \t>#*]*(?<n>\d{1,3})[.)](?=(?:[^\S\n]|\*)+[^\s*])", RegexOptions.Multiline)]

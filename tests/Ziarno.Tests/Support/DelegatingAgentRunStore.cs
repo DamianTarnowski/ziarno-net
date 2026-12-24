@@ -27,7 +27,7 @@ internal abstract class DelegatingAgentRunStore(IAgentRunStore inner) : IAgentRu
     public virtual Task<AgentRunRecord?> AppendCheckpointAsync(string tenant, string runId, AgentRunCheckpoint checkpoint, CancellationToken cancellationToken = default) =>
         inner.AppendCheckpointAsync(tenant, runId, checkpoint, cancellationToken);
 
-    public Task ReleaseLeaseAsync(string tenant, string runId, Guid leaseFence, CancellationToken cancellationToken = default) =>
+    public virtual Task ReleaseLeaseAsync(string tenant, string runId, Guid leaseFence, CancellationToken cancellationToken = default) =>
         inner.ReleaseLeaseAsync(tenant, runId, leaseFence, cancellationToken);
 
     public Task<AgentRunApprovalResult> RecordApprovalDecisionAsync(string tenant, string? user, string runId, AgentRunApprovalDecision decision, CancellationToken cancellationToken = default) =>

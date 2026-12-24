@@ -133,6 +133,20 @@ public sealed class StructuredOutputMatchTests
 
     /// <summary>What the options of the application let the reader pass over must not switch the check off.</summary>
     [Fact]
+    public void Answer_that_starts_with_a_comment_is_checked_when_the_options_allow_comments()
+    {
+        var options = new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { ReadCommentHandling = JsonCommentHandling.Skip };
+        var response = new ChatResponse(new ChatMessage(ChatRole.Assistant, """
+            ```json
+            // Invoice amounts
+            {"number":"F/1","status":"Paid","lines":[]}
+            ```
+            """));
+
+        Assert.Contains("total is missing", StructuredOutputs.Mismatch<Invoice>(response, options, null), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Answer_with_a_trailing_comma_is_checked_when_the_options_allow_the_comma()
     {
         var options = new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { AllowTrailingCommas = true, ReadCommentHandling = JsonCommentHandling.Skip };

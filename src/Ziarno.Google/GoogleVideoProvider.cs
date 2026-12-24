@@ -475,6 +475,7 @@ internal sealed class GoogleVideoProvider(
                 // Google may hand the file over to its storage. The address there already contains the permission, so the key stays here, and so do
                 // the headers and the handlers that the application gave to the client of the provider (a gateway may take its own key from them).
                 // What remains is the connection itself, with its proxy, certificates and private network rules.
+                response.Dispose();   // releases its connection, which may be the only one allowed to this address
                 var chain = handlers.CreateHandler(ProviderContext.HttpClientNameFor(providerName));
                 using var plain = new HttpClient(ConnectionOf(chain), disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
                 using var redirected = new HttpRequestMessage(HttpMethod.Get, storage);

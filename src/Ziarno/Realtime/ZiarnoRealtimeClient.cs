@@ -186,6 +186,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
 
     // Options from code: from the start, and then after every sent change that the provider did not refuse. The next change goes on top of the last one.
     private readonly List<(string? Update, RealtimeSessionOptions? Code)> _codeOptions;
+    private readonly SemaphoreSlim _updating = new(1, 1);
     private readonly UsageReporter _reporter;
     private readonly ILlmBudget? _budget;
     private readonly BudgetSubject? _payer;
@@ -305,9 +306,23 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
 
         if (message is SessionUpdateRealtimeClientMessage update)
         {
-            // Configuration change during the session: the same merge rule as when establishing it, so the voice, transcription model and limits
-            // from configuration do not disappear when the application gives only new instructions.
-            // The update gives only the changed fields: the other options from code (instructions, disabled VAD, audio format) stay as established.
+            return UpdateAsync(update, cancellationToken);
+        }
+
+        return SendCoreAsync(message, cancellationToken);
+    }
+
+    /// <summary>
+    /// Configuration change during the session: the same merge rule as when establishing it, so the voice, transcription model and limits
+    /// from configuration do not disappear when the application gives only new instructions.
+    /// The update gives only the changed fields: the other options from code (instructions, disabled VAD, audio format) stay as established.
+    /// </summary>
+    private async Task UpdateAsync(SessionUpdateRealtimeClientMessage update, CancellationToken cancellationToken)
+    {
+        // One change at a time: each carries everything that the earlier ones have set, also one that would be cancelled before it was sent.
+        await _updating.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
             // The identifier comes back in the error of the provider (OpenAI, Azure) and tells which change was refused.
             var id = update.MessageId is { Length: > 0 } given ? given : "ziarno_" + Guid.NewGuid().ToString("N");
             RealtimeSessionOptions merged;
@@ -322,23 +337,20 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
                 }
             }
 
-            return UpdateAsync(
-                new SessionUpdateRealtimeClientMessage(merged) { MessageId = id, RawRepresentation = update.RawRepresentation }, id, cancellationToken);
+            try
+            {
+                await SendCoreAsync(
+                    new SessionUpdateRealtimeClientMessage(merged) { MessageId = id, RawRepresentation = update.RawRepresentation }, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                ForgetUpdate(id);
+                throw;
+            }
         }
-
-        return SendCoreAsync(message, cancellationToken);
-    }
-
-    private async Task UpdateAsync(SessionUpdateRealtimeClientMessage message, string id, CancellationToken cancellationToken)
-    {
-        try
+        finally
         {
-            await SendCoreAsync(message, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            ForgetUpdate(id);
-            throw;
+            _updating.Release();
         }
     }
 

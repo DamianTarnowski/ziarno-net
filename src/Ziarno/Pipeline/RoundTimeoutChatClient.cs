@@ -38,7 +38,7 @@ internal sealed class RoundTimeoutChatClient(IChatClient innerClient, TimeSpan t
         using var deadline = new CancellationTokenSource();
         using var round = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         AttemptDeadline.Set(deadline.Token);
-        var finished = false;
+        var (started, finished) = (false, false);
         var left = timeout;   // only the time spent waiting for the model: a slow reader of the stream is not a slow model
         var updates = base.GetStreamingResponseAsync(messages, options, round.Token).GetAsyncEnumerator(round.Token);
         try
@@ -46,7 +46,7 @@ internal sealed class RoundTimeoutChatClient(IChatClient innerClient, TimeSpan t
             while (true)
             {
                 bool hasNext;
-                var usedUp = left <= TimeSpan.Zero;
+                var usedUp = left <= TimeSpan.Zero || deadline.IsCancellationRequested;   // a timer can be a moment ahead of the measured time
                 try
                 {
                     var waiting = Stopwatch.GetTimestamp();
@@ -71,15 +71,23 @@ internal sealed class RoundTimeoutChatClient(IChatClient innerClient, TimeSpan t
 
                 if (!hasNext)
                 {
+                    if (deadline.IsCancellationRequested && !finished && !cancellationToken.IsCancellationRequested)
+                    {
+                        // A client may also end its stream quietly when it is told to stop, and that is not the end of the answer.
+                        throw Timeout(new OperationCanceledException(round.Token));
+                    }
+
                     yield break;
                 }
 
                 finished |= updates.Current.FinishReason is not null;
+                usedUp |= !started && deadline.IsCancellationRequested;   // the caller has nothing yet, so another attempt is still possible
                 if (usedUp && !finished && !cancellationToken.IsCancellationRequested)
                 {
                     throw Timeout(AttemptDeadline.Ended(round.Token, updates.Current));   // a client that does not look at its token
                 }
 
+                started = true;
                 yield return updates.Current;
             }
         }

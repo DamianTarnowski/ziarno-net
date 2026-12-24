@@ -573,9 +573,10 @@ namespace Ziarno.Agents
             finally
             {
                 heartbeatCts.Cancel();
+                using var cleanupCts = new CancellationTokenSource(SaveTimeout, _time);   // a store that hangs must not hold the caller; the lease expires by itself
                 try
                 {
-                    await heartbeatTask.ConfigureAwait(false);
+                    await WithinAsync(heartbeatTask, cleanupCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -590,7 +591,7 @@ namespace Ziarno.Agents
                 {
                     try
                     {
-                        await _store.ReleaseLeaseAsync(run.Tenant, run.RunId, fence, CancellationToken.None).ConfigureAwait(false);
+                        await WithinAsync(_store.ReleaseLeaseAsync(run.Tenant, run.RunId, fence, cleanupCts.Token), cleanupCts.Token).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException)
                     {
@@ -2272,9 +2273,15 @@ namespace Ziarno.Agents
         /// <summary>Waits for a store that may ignore its token. Nobody waits for what it does after the limit, so its error is only observed.</summary>
         private static async Task<T> WithinAsync<T>(Task<T> work, CancellationToken limit)
         {
+            await WithinAsync((Task)work, limit).ConfigureAwait(false);
+            return await work.ConfigureAwait(false);
+        }
+
+        private static async Task WithinAsync(Task work, CancellationToken limit)
+        {
             try
             {
-                return await work.WaitAsync(limit).ConfigureAwait(false);
+                await work.WaitAsync(limit).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

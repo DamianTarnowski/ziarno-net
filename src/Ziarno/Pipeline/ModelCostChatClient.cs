@@ -76,7 +76,8 @@ internal sealed partial class ModelCostChatClient(
             if (accounting || unreported || prior is not null || progress.ReturnedSeveral)
             {
                 var inputEstimate = accounting || unreported ? EstimatedInput() : 0;
-                var outputEstimate = accounting ? reservedOutput : unreported ? estimator.EstimateForBudget([.. response.Messages], null) : 0;
+                var outputEstimate = accounting ? reservedOutput
+                    : unreported || progress.ReturnedSeveral ? estimator.EstimateForBudget([.. response.Messages], null) : 0;
                 var billing = ChatUsageAccounting.Resolve(model, response.Usage, inputEstimate, outputEstimate, transport.HasLiteLlm);
                 var inputConfirmed = billing.InputConfirmed;
                 if (transport.ResolveLiteLlmCost(response.Usage, model.Pricing, streaming: false) is { } gatewayCost)
@@ -166,10 +167,42 @@ internal sealed partial class ModelCostChatClient(
         var inputConfirmed = false;
         ChatAccounting? billing = null;
         Exception? failure = null;
-        var output = new OutputText();
+        var output = new OutputText();   // of the current request
+        var answer = new OutputText();
         var sampledRequest = 0L;
         var progress = new ProviderUsageProgress(model.Provider, model.ModelId);
         IAsyncEnumerator<ChatResponseUpdate>? updates = null;
+
+        // The cost of a finished answer, the same when the caller reads the stream to its end and when it stops at the last update. Null when the
+        // price list alone tells it.
+        ChatAccounting? Finished()
+        {
+            var prior = progress.HasAccepted
+                ? progress.FailedUsage(model, EstimatedInput(), reservedOutput, 0, 0, previousOnly: true, transport.HasLiteLlm) : null;
+            var unreported = !accounting && ChatUsageAccounting.LacksCounters(model.Pricing, sawUsage ? usage : null);
+            if (!accounting && !unreported && prior is null && !progress.ReturnedSeveral)
+            {
+                return null;
+            }
+
+            var inputEstimate = accounting || unreported ? EstimatedInput() : 0;
+            var outputEstimate = accounting ? reservedOutput : unreported || progress.ReturnedSeveral ? answer.Estimate(estimator) : 0;
+            var charge = ChatUsageAccounting.Resolve(model, sawUsage ? usage : null, inputEstimate, outputEstimate, transport.HasLiteLlm);
+            inputConfirmed = charge.InputConfirmed;
+            if (transport.ResolveLiteLlmCost(sawUsage ? usage : null, model.Pricing, streaming: true) is { } gatewayCost)
+                charge = charge with { Cost = gatewayCost, Currency = "USD" };
+            else if (charge.Cost is not null
+                && progress.Returned(model, charge, inputEstimate, outputEstimate, transport.HasLiteLlm) is { } byRequest)
+                charge = byRequest;
+            return prior is { } earlier ? ProviderUsageProgress.Combine(earlier, charge) : charge;
+        }
+
+        void Sample(string? text)
+        {
+            output.Append(text);
+            answer.Append(text);
+        }
+
         try
         {
             try
@@ -218,17 +251,17 @@ internal sealed partial class ModelCostChatClient(
                         }
                         else if (content is TextContent text)
                         {
-                            output.Append(text.Text);
+                            Sample(text.Text);
                         }
                         else if (content is TextReasoningContent reasoning)
                         {
-                            output.Append(reasoning.Text);
+                            Sample(reasoning.Text);
                         }
                         else if (content is FunctionCallContent call)
                         {
                             // A tool call is generated output too (arguments can be long).
-                            output.Append(call.Name);
-                            output.Append(Providers.ZiarnoJson.SerializeArguments(call.Arguments));
+                            Sample(call.Name);
+                            Sample(Providers.ZiarnoJson.SerializeArguments(call.Arguments));
                         }
                     }
 
@@ -241,31 +274,14 @@ internal sealed partial class ModelCostChatClient(
                     await transport.CompleteSwitchPermitsAsync(logger).ConfigureAwait(false);
                 }
 
-                var prior = progress.HasAccepted
-                    ? progress.FailedUsage(model, EstimatedInput(), reservedOutput, 0, 0, previousOnly: true, transport.HasLiteLlm) : null;
-                var unreported = !accounting && ChatUsageAccounting.LacksCounters(model.Pricing, sawUsage ? usage : null);
-                if (accounting || unreported || prior is not null || progress.ReturnedSeveral)
+                billing = Finished();
+                providerCompleted = true;
+                if (billing is { } settled)
                 {
-                    var inputEstimate = accounting || unreported ? EstimatedInput() : 0;
-                    var outputEstimate = accounting ? reservedOutput : unreported ? output.Estimate(estimator) : 0;
-                    billing = ChatUsageAccounting.Resolve(model, sawUsage ? usage : null, inputEstimate, outputEstimate, transport.HasLiteLlm);
-                    inputConfirmed = billing.Value.InputConfirmed;
-                    if (transport.ResolveLiteLlmCost(sawUsage ? usage : null, model.Pricing, streaming: true) is { } gatewayCost)
-                        billing = billing.Value with { Cost = gatewayCost, Currency = "USD" };
-                    else if (billing.Value.Cost is not null
-                        && progress.Returned(model, billing.Value, inputEstimate, outputEstimate, transport.HasLiteLlm) is { } byRequest)
-                        billing = byRequest;
-                    if (prior is { } earlier)
-                        billing = ProviderUsageProgress.Combine(earlier, billing.Value);
-                    providerCompleted = true;
                     var properties = new AdditionalPropertiesDictionary();
-                    ChatUsageAccounting.Stamp(properties, billing.Value);
+                    ChatUsageAccounting.Stamp(properties, settled);
                     // Not UsageContent: ToChatResponseAsync must preserve the absence of provider counters.
                     yield return new ChatResponseUpdate { AdditionalProperties = properties };
-                }
-                else
-                {
-                    providerCompleted = true;
                 }
             }
             finally
@@ -296,6 +312,14 @@ internal sealed partial class ModelCostChatClient(
                 sawUsage = true;
             }
 
+            // An application's own provider returned the whole answer, and the caller stopped at its last update.
+            var stoppedAtEnd = !providerCompleted && !accounting && failure is null && sawFinish && progress.HasReturned;
+            if (stoppedAtEnd && !sawUsage && progress.ReturnedUsage is { } told)
+            {
+                usage.Add(told);
+                sawUsage = true;
+            }
+
             if (sawFinish || answered) transport.MarkAnswered();
             await transport.CompleteSwitchPermitsAsync(logger).ConfigureAwait(false);
             if (providerCompleted)
@@ -311,6 +335,11 @@ internal sealed partial class ModelCostChatClient(
                 {
                     Calibrate(history, options, usage);
                 }
+            }
+            else if (stoppedAtEnd && Finished() is { } complete)
+            {
+                actual = complete.Cost;
+                await ReportObservedInterruptedAsync(complete, progress.ProviderModel, null, true, started, options, transport).ConfigureAwait(false);
             }
             else if (progress.HasAccepted && progress.FailedUsage(model, EstimatedInput(), reservedOutput, output.Estimate(estimator), sampledRequest,
                          previousOnly: false, transport.HasLiteLlm) is { } partial)

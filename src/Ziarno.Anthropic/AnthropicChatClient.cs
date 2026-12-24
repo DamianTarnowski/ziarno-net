@@ -193,13 +193,15 @@ internal sealed partial class AnthropicChatClient(
     private async Task<AnthropicSegment> ReadMessageAsync(
         HttpResponseMessage response, ProviderUsageProgress.Request? progress, bool liteLlm, string model, CancellationToken cancellationToken)
     {
+        var refused = false;
         try
         {
             var payload = await ProviderHttp.ReadStringAsync(response, settings.RequestTimeout, settings.ProviderName, model, cancellationToken)
                 .ConfigureAwait(false);
             return ProviderHttp.ParseJson(payload, settings.ProviderName, model, root =>
             {
-                if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
+                refused = root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object;
+                if (refused)
                     throw AnthropicSegment.Charged((liteLlm ? AnthropicLiteLlm.Map(null, response.Headers, payload, settings.ProviderName, model) : null)
                         ?? AnthropicErrors.FromResponseError(liteLlm ? default : error, settings.ProviderName, model), root);
                 return AnthropicSegment.FromMessage(root, settings.ProviderName, model);
@@ -213,6 +215,10 @@ internal sealed partial class AnthropicChatClient(
                 if (answer.Billed is { } billed)
                 {
                     progress.Update(billed, null, completed: true);
+                }
+                else if (refused && !liteLlm)
+                {
+                    progress.Reject();   // an error instead of an answer, and no usage: nothing was generated
                 }
 
                 BilledUsage.Attach(e, null);

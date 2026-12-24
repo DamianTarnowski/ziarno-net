@@ -600,6 +600,9 @@ public sealed class RealtimeLimitsTests
         /// <summary>How many times the session was told to close.</summary>
         public int CloseCalls { get; private set; }
 
+        /// <summary>When set, sending waits until the test completes it.</summary>
+        public TaskCompletionSource? Sending { get; set; }
+
         /// <summary>How many sessions were opened.</summary>
         public int Opened { get; private set; }
 
@@ -635,15 +638,19 @@ public sealed class RealtimeLimitsTests
             return Task.FromResult<IRealtimeClientSession>(this);
         }
 
-        public Task SendAsync(RealtimeClientMessage message, CancellationToken cancellationToken = default)
+        public async Task SendAsync(RealtimeClientMessage message, CancellationToken cancellationToken = default)
         {
+            if (Sending is { } sending)
+            {
+                await sending.Task.WaitAsync(cancellationToken);
+            }
+
             if (message is SessionUpdateRealtimeClientMessage update)
             {
                 Options = update.Options;
             }
 
             Sent.Enqueue(message);
-            return Task.CompletedTask;
         }
 
         public async IAsyncEnumerable<RealtimeServerMessage> GetStreamingResponseAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -669,6 +676,29 @@ public sealed class RealtimeLimitsTests
         public void Dispose()
         {
         }
+    }
+
+    /// <summary>A change cancelled before it was sent must not reach the provider inside the next one, which was already waiting behind it.</summary>
+    [Fact]
+    public async Task Cancelled_session_update_is_not_sent_with_the_one_that_waited_behind_it()
+    {
+        using var provider = new ChannelProvider();
+        await using var host = Host(provider);
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(new RealtimeSessionOptions { Instructions = "Be brief." }, Ct);
+        provider.Sending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        var cancelled = session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Instructions = "Sing." }), stop.Token);
+        var next = session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { MaxOutputTokens = 77 }), Ct);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        provider.Sending.SetResult();
+        await next;
+
+        var sent = Assert.Single(provider.Sent.OfType<SessionUpdateRealtimeClientMessage>()).Options!;
+        Assert.Equal(77, sent.MaxOutputTokens);
+        Assert.Contains("Be brief.", sent.Instructions, StringComparison.Ordinal);
+        Assert.DoesNotContain("Sing.", sent.Instructions, StringComparison.Ordinal);
     }
 
     /// <summary>OpenAI and Azure refuse a whole change of the settings with an error event. The next change must not carry the refused field, or it would be lost too.</summary>

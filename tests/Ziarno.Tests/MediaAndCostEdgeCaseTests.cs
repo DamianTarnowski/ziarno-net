@@ -159,6 +159,43 @@ public sealed class MediaAndCostEdgeCaseTests
         Assert.All(network.Requests.Where(r => r != stored), r => Assert.Contains("secret-2", r, StringComparison.Ordinal));
     }
 
+    /// <summary>With one connection allowed to the server, the clip would wait for the redirect that still holds it.</summary>
+    [Fact]
+    public async Task Redirect_releases_its_connection_before_the_clip_is_requested()
+    {
+        var redirect = Redirect();
+        var body = new Body();
+        redirect.Content = body;
+        var releasedInTime = false;
+        using var network = new Network(request =>
+        {
+            if (request.RequestUri!.Host == "storage.example.com")
+            {
+                releasedInTime = body.Released;
+                return new(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent([0, 0, 0, 24, .. "ftypmp42"u8, 0, 0, 0, 0, .. "mp42isom"u8]) };
+            }
+
+            return request.RequestUri.AbsolutePath.Contains("files", StringComparison.Ordinal) ? redirect
+                : new(System.Net.HttpStatusCode.OK) { Content = new StringContent(request.Method == HttpMethod.Post ? $$"""{"name":"{{Operation}}"}""" : VeoDone("v1beta/files/clip-1:download?alt=media")) };
+        });
+        await using var host = VideoHost("https://gateway.example.com/", s => s.AddHttpClient("ziarno-g").ConfigurePrimaryHttpMessageHandler(() => network));
+
+        await GenerateAsync(host);
+
+        Assert.True(releasedInTime);
+    }
+
+    private sealed class Body() : ByteArrayContent([1])
+    {
+        public bool Released { get; private set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            Released = true;
+            base.Dispose(disposing);
+        }
+    }
+
     [Fact]
     public async Task Address_of_a_redirect_with_a_signature_does_not_reach_the_error_message()
     {

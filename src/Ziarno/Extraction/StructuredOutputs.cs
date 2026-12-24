@@ -101,7 +101,7 @@ internal static class StructuredOutputs
     {
         var text = ResultText(response);
         text = Unfenced(text) ?? text;
-        if (text is not ['{' or '[', ..])
+        if (text is not ['{' or '[' or '/', ..])   // the options of the call may allow a comment before the value
         {
             return null;
         }
@@ -119,6 +119,11 @@ internal static class StructuredOutputs
             {
                 AllowTrailingCommas = reading.AllowTrailingCommas, CommentHandling = reading.ReadCommentHandling, MaxDepth = reading.MaxDepth,
             });
+            if (!reader.Read() || reader.TokenType is not (JsonTokenType.StartObject or JsonTokenType.StartArray))
+            {
+                return null;
+            }
+
             using var document = JsonDocument.ParseValue(ref reader);
             var root = document.RootElement;
 

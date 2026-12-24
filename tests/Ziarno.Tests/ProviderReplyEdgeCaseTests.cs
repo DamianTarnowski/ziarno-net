@@ -169,6 +169,27 @@ public sealed class ProviderReplyEdgeCaseTests
         Assert.Equal(whole.FinishReason, streamed.FinishReason);
     }
 
+    /// <summary>The parts of a recorded stream in one JSON array: the usage from the last one is known although the caller stops at the first.</summary>
+    [Fact]
+    public async Task Usage_of_a_whole_Gemini_answer_is_exact_when_the_caller_stops_at_its_first_part()
+    {
+        var parts = Fixture("gemini-text-after-tools.sse").Split('\n').Where(l => l.StartsWith("data:", StringComparison.Ordinal)).Select(l => l[5..].Trim()).ToList();
+        Assert.True(parts.Count > 1);
+        await using var upstream = new FaultyProvider(FaultyReply.Body("[" + string.Join(",", parts) + "]"));
+        using var host = Host(GoogleProvider.GeminiApiType, upstream, "gemini-3.8-flash");
+        using var usage = UsageScope.Begin();
+
+        await foreach (var _ in host.GetRequiredService<IZiarno>().Chat().GetStreamingResponseAsync("x", cancellationToken: Ct))
+        {
+            break;
+        }
+
+        var last = JsonNode.Parse(parts[^1])!["usageMetadata"]!;
+        var record = Assert.Single(usage.Records);
+        Assert.Equal(last["promptTokenCount"]!.GetValue<long>(), record.InputTokens);
+        Assert.Equal((last["candidatesTokenCount"]?.GetValue<long>() ?? 0) + (last["thoughtsTokenCount"]?.GetValue<long>() ?? 0), record.OutputTokens);
+    }
+
     /// <summary>The recorded message without its content: the reported tokens are charged once, not next to an estimate of the same request.</summary>
     [Theory]
     [InlineData(false, false)]
@@ -205,6 +226,35 @@ public sealed class ProviderReplyEdgeCaseTests
         var record = Assert.Single(sink.All, r => r.Cost > 0);
         Assert.Equal((usage["input_tokens"]!.GetValue<long>() + usage["cache_read_input_tokens"]!.GetValue<long>(), usage["output_tokens"]!.GetValue<long>()),
             (record.InputTokens, record.OutputTokens));
+    }
+
+    /// <summary>A gateway that puts a refusal into a 200 response: nothing was generated, so there is nothing to charge or to estimate.</summary>
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(true, "")]
+    [InlineData(false, ",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}")]
+    public async Task A_refusal_in_a_successful_Claude_response_costs_nothing(bool streaming, string usage)
+    {
+        await using var upstream = new FaultyProvider(FaultyReply.Body(
+            "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}" + usage + "}"));
+        var sink = new Records();
+        var services = new ServiceCollection();
+        services.AddSingleton<ILlmUsageSink>(sink);
+        services.AddZiarno(o =>
+        {
+            o.Retry.MaxRetries = 0;
+            o.Providers["p"] = new() { Type = AnthropicProvider.Type, Endpoint = upstream.Url, ApiKey = "offline-fixture" };
+            o.Models["m"] = new() { Provider = "p", Model = "claude-haiku-5-5", Pricing = new() { InputPerMillion = 1m, OutputPerMillion = 5m } };
+            o.Tasks["default"] = new() { Model = "m" };
+        }).AddAnthropic();
+        await using var host = services.BuildServiceProvider();
+        var chat = host.GetRequiredService<IZiarno>().Chat();
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => streaming
+            ? chat.GetStreamingResponseAsync("x", cancellationToken: Ct).ToChatResponseAsync(Ct) : chat.GetResponseAsync("x", cancellationToken: Ct));
+
+        Assert.Equal(LlmErrorKind.Unavailable, error.Kind);
+        Assert.DoesNotContain(sink.All, r => r.Cost > 0);
     }
 
     private sealed class Records : ILlmUsageSink

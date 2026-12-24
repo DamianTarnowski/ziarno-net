@@ -25,6 +25,6 @@ internal static class AttemptDeadline
             (usage ??= new()).Add(content.Details);
         }
 
-        return BilledUsage.Interrupted(new OperationCanceledException(token), usage);
+        return BilledUsage.Interrupted(new OperationCanceledException(token), ProviderUsageProgress.TakeLate(usage) ? null : usage);
     }
 }

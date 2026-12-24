@@ -56,6 +56,7 @@ internal sealed partial class GeminiChatClient(VertexSettings settings, GoogleAc
             : StreamReaders.ReadServerSentEventsAsync(stream, settings.StreamIdleTimeout, settings.ProviderName, model, cancellationToken))
             .GetAsyncEnumerator(cancellationToken);
         var ended = false;
+        var held = whole ? new List<ChatResponseUpdate>() : null;   // already here as a whole, so its usage is known before the caller can stop
         try
         {
             while (true)
@@ -72,10 +73,21 @@ internal sealed partial class GeminiChatClient(VertexSettings settings, GoogleAc
                     throw;
                 }
 
+                if (held is not null)
+                {
+                    held.AddRange(updates);
+                    continue;
+                }
+
                 foreach (var update in updates)
                 {
                     yield return update;
                 }
+            }
+
+            foreach (var update in held ?? [])
+            {
+                yield return update;
             }
 
             var last = state.Complete();

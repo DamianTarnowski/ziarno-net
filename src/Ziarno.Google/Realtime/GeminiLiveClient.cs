@@ -624,16 +624,12 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     {
         try
         {
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
-            await using var grace = cancellationToken.Register(() => limit.CancelAfter(StartedMessageGrace)).ConfigureAwait(false);
+            using var grace = new CancellationTokenSource();   // for all the remaining frames together
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token, grace.Token);
+            await using var givenUp = cancellationToken.Register(() => grace.CancelAfter(StartedMessageGrace)).ConfigureAwait(false);
             foreach (var frame in frames)
             {
                 limit.CancelAfter(FrameTimeout);
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    limit.CancelAfter(StartedMessageGrace);
-                }
-
                 await socket.SendAsync(frame, WebSocketMessageType.Text, true, limit.Token).ConfigureAwait(false);
             }
 

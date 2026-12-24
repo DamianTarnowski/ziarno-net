@@ -38,6 +38,26 @@ public sealed class ProviderUsageProgress
         get { lock (_gate) return _invocations.LastOrDefault(value => value.Returned)?.Requests.Count(value => value is { Rejected: false, Usage: not null }) > 1; }
     }
 
+    /// <summary>What the requests of the returned response reported, in one sum; null before the response is returned or when they reported nothing.</summary>
+    internal UsageDetails? ReturnedUsage
+    {
+        get
+        {
+            lock (_gate)
+            {
+                UsageDetails? sum = null;
+                foreach (var request in _invocations.LastOrDefault(value => value.Returned)?.Requests ?? [])
+                {
+                    if (request is { Rejected: false, Usage: { } usage }) (sum ??= new()).Add(ChatUsageAccounting.Copy(usage));
+                }
+
+                return sum;
+            }
+        }
+    }
+
+    internal bool HasReturned { get { lock (_gate) return _invocations.Exists(value => value.Returned); } }
+
     /// <summary>The provider reported the current attempt here itself, so an interruption is not added separately.</summary>
     internal bool CurrentAttemptCounted
     {
@@ -46,6 +66,22 @@ public sealed class ProviderUsageProgress
 
     /// <summary>Like <see cref="CurrentAttemptCounted"/>, for a layer below the settlement that does not have its object.</summary>
     internal static bool AttemptCounted => Current.Value?.CurrentAttemptCounted == true;
+
+    /// <summary>
+    /// Usage from an update that came too late for the caller. True when the provider reports the requests of this attempt here itself: then the
+    /// usage is already counted, or it completes the request that has not reported any.
+    /// </summary>
+    internal static bool TakeLate(UsageDetails? usage)
+    {
+        if (Current.Value is not { } owner) return false;
+        lock (owner._gate)
+        {
+            var counted = owner._invocations.SelectMany(value => value.Requests).Where(value => value.Id > owner._retried && !value.Rejected).ToList();
+            if (counted.Count == 0) return false;
+            if (usage is not null && counted.TrueForAll(static value => value.Usage is null)) counted[^1].Update(usage, null, completed: false);
+            return true;
+        }
+    }
 
     /// <summary>
     /// Usage that the provider had sent before the caller stopped reading the stream. It goes to the caller with the end of the response, so
@@ -156,7 +192,7 @@ public sealed class ProviderUsageProgress
     /// threshold applies to one request, so their sum must not be compared with it. A request without its counters gets the estimate of a call of
     /// its own, because in the sum (<paramref name="whole"/>) the counters of the other requests hide it. Null for a single request.
     /// </summary>
-    internal ChatAccounting? Returned(ModelRoute route, ChatAccounting whole, long estimatedInput, long reservedOutput, bool useConfiguredPricing)
+    internal ChatAccounting? Returned(ModelRoute route, ChatAccounting whole, long estimatedInput, long expectedOutput, bool useConfiguredPricing)
     {
         List<UsageDetails> requests;
         lock (_gate)
@@ -166,25 +202,31 @@ public sealed class ProviderUsageProgress
         }
 
         if (requests.Count < 2) return null;
-        var parts = requests.ConvertAll(usage => ChatUsageAccounting.Resolve(route, usage, estimatedInput, reservedOutput, useConfiguredPricing));
-        if (parts.TrueForAll(static part => part.Source == UsageTokenSource.Provider))
-            return whole with { Cost = parts.Aggregate((decimal?)0m, static (sum, part) => sum + part.Cost) };
+        var parts = requests.ConvertAll(usage => ChatUsageAccounting.Resolve(route, usage, estimatedInput, expectedOutput, useConfiguredPricing));
+        if (parts.TrueForAll(static part => part.Source == UsageTokenSource.Provider)) return Together();
 
         if (ChatUsageAccounting.Applies(route)) return parts.Aggregate(Combine);
 
         // An application's own provider: the missing output is estimated from the text of the whole answer, which cannot be divided between the
         // requests. What they do not tell goes to the last one without the counter, and the input of each keeps its own price.
-        if (requests.Exists(static usage => usage.InputTokenCount is not > 0)) return null;
         parts = requests.ConvertAll(usage => ChatUsageAccounting.Resolve(route, usage, 0, 0, useConfiguredPricing));
-        var missing = whole.Output - parts.Aggregate(0L, static (sum, part) => Sum(sum, part.Output));
-        if (missing > 0)
+        if (parts.Exists(static part => part is { InputConfirmed: false } or { Input: <= 0 })) return null;
+        var known = parts.Aggregate(0L, static (sum, part) => Sum(sum, part.Output));
+        var open = requests.FindLastIndex(static usage => usage is { OutputTokenCount: null, TotalTokenCount: null });
+        if (open < 0 && whole.Output > known) return null;
+        if (open >= 0 && Math.Max(whole.Output, expectedOutput) - known is > 0 and var missing)
         {
-            var open = requests.FindLastIndex(static usage => usage is { OutputTokenCount: null, TotalTokenCount: null });
-            if (open < 0) return null;
             parts[open] = ChatUsageAccounting.Resolve(route, requests[open], 0, Sum(parts[open].Output, missing), useConfiguredPricing);
         }
 
-        return whole with { Cost = parts.Aggregate((decimal?)0m, static (sum, part) => sum + part.Cost) };
+        return Together();
+
+        // The sum of the counters hides one that a single request did not report, so the parts may know more than the whole.
+        ChatAccounting Together()
+        {
+            var sum = parts.Aggregate(Combine);
+            return sum.Input == whole.Input && sum.Output == whole.Output ? whole with { Cost = sum.Cost } : sum;
+        }
     }
 
     internal static ChatAccounting Combine(ChatAccounting left, ChatAccounting right)

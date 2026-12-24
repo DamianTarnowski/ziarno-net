@@ -88,6 +88,11 @@ internal sealed class OwnProviderChatClient(IChatClient innerClient, string prov
 
                     if (!await next.ConfigureAwait(false))
                     {
+                        if (limit.IsCancellationRequested && !finished)
+                        {
+                            throw new OperationCanceledException(call.Token);   // told to stop, the client ended its stream quietly
+                        }
+
                         break;
                     }
 
@@ -111,9 +116,24 @@ internal sealed class OwnProviderChatClient(IChatClient innerClient, string prov
         {
             if (!leftBehind)
             {
-                await updates.DisposeAsync().ConfigureAwait(false);
+                limit.CancelAfter(_timeout);
+                await CloseAsync(updates, wait.Token).ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>Releases the stream within the same limits. After a limit it no longer matters how that ends: the caller gets the timeout.</summary>
+    private static async Task CloseAsync(IAsyncEnumerator<ChatResponseUpdate> updates, CancellationToken limit)
+    {
+        var closing = updates.DisposeAsync().AsTask();
+        if (await EndsInTimeAsync(closing, limit).ConfigureAwait(false) && !limit.IsCancellationRequested)
+        {
+            await closing.ConfigureAwait(false);
+            return;
+        }
+
+        _ = closing.ContinueWith(static late => late.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     /// <summary>

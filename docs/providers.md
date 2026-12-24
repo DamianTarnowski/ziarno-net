@@ -98,6 +98,7 @@ Implement `IZiarnoProvider` and register it with `AddProvider<T>()`. Its chat cl
 
 - `LlmException` with the right `Kind` gives you the most, because the kind decides about retries and fallback models. An `HttpRequestException`, a `JsonException` and a timeout are translated for you. Other exceptions are treated as errors in the code and go straight to the caller.
 - `TimeoutSeconds` of the provider ends a call without streaming, and in a stream it limits each wait for the next update (600 seconds when you do not set it). It works also when the client does not look at its cancellation token.
+- Set `FinishReason` on the last update of a stream. An answer that ends at the moment when its time runs out is kept only when the client has marked its end.
 - Report `UsageDetails`, with cached tokens included in the input. Without it the cost of a model with a price is estimated from the length of the texts.
 - State that the provider needs back in the next round belongs in `AdditionalProperties` of the message, as text.
 

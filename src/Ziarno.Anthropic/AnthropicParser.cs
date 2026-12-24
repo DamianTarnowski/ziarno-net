@@ -384,13 +384,15 @@ internal sealed class AnthropicSegment
     /// <summary>Adds the usage given next to an error: an answer that cannot be used can still be charged for.</summary>
     public static LlmException Charged(LlmException error, JsonElement root)
     {
-        var billed = new AnthropicSegment();
-        if (root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+        if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
         {
-            billed.ReadUsage(JsonNode.Parse(usage.GetRawText()));
+            return BilledUsage.Attach(error, null);
         }
 
-        return BilledUsage.Attach(error, AnthropicChatClient.SegmentUsage(billed));
+        var segment = new AnthropicSegment();
+        segment.ReadUsage(JsonNode.Parse(usage.GetRawText()));
+        var billed = AnthropicChatClient.SegmentUsage(segment);
+        return BilledUsage.Attach(error, BilledUsage.Charged(billed) ? billed : null);
     }
 
     public static AnthropicSegment FromJson(JsonElement root)

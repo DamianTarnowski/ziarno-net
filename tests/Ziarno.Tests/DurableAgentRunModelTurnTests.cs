@@ -676,6 +676,26 @@ public sealed class DurableAgentRunModelTurnTests
         await Assert.ThrowsAsync<IOException>(() => running.WaitAsync(Wait, Ct));
     }
 
+    /// <summary>The lease expires by itself, so a store that hangs while it is being released must not hold the answer of the run.</summary>
+    [Fact]
+    public async Task Lease_that_cannot_be_released_holds_the_caller_only_for_a_short_time()
+    {
+        var clock = Clock();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(FaultyReply.Silent());
+        using var host = Host(provider);
+        var store = new HangingReleaseStore(new InMemoryAgentRunStore(clock));
+
+        var running = new DurableAgentRunner(Client(host), store, time: clock).StartOrResumeAsync(Request(), stop.Token);
+        await provider.WaitForRequestsAsync(1, Wait, Ct);
+        await stop.CancelAsync();
+        await store.Releasing.Task.WaitAsync(Wait, Ct);
+        Assert.False(running.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(15));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(Wait, Ct));
+    }
+
     /// <summary>The first save reached the database although it failed, and the sink of its audit event does not answer.</summary>
     [Fact]
     public async Task Audit_that_hangs_after_a_recovered_save_holds_a_cancellation_only_for_a_short_time()
@@ -1179,6 +1199,17 @@ public sealed class DurableAgentRunModelTurnTests
     }
 
     /// <summary>A store that never finishes saving and ignores the cancellation.</summary>
+    private sealed class HangingReleaseStore(IAgentRunStore inner) : DelegatingAgentRunStore(inner)
+    {
+        public TaskCompletionSource Releasing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override Task ReleaseLeaseAsync(string tenant, string runId, Guid leaseFence, CancellationToken cancellationToken = default)
+        {
+            Releasing.TrySetResult();
+            return new TaskCompletionSource().Task;
+        }
+    }
+
     private sealed class StuckStore(IAgentRunStore inner) : DelegatingAgentRunStore(inner)
     {
         public bool Stuck { get; set; } = true;

@@ -671,7 +671,7 @@ public sealed class ProviderPipelineHardeningTests
             for (var i = 0; i < updates; i++)
             {
                 await Task.Delay(pauseMs, CancellationToken.None);
-                yield return new ChatResponseUpdate(ChatRole.Assistant, "x");
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "x") { FinishReason = i == updates - 1 ? ChatFinishReason.Stop : null };
             }
         }
 
