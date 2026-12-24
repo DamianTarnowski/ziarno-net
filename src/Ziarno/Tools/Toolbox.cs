@@ -576,6 +576,28 @@ public sealed partial class Toolbox
 
         protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
         {
+            var begun = new System.Runtime.CompilerServices.StrongBox<bool>();
+            try
+            {
+                return await InvokeAsync(arguments, begun, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                if (begun.Value)
+                {
+                    Execution.ToolStart.Happened(ex, this);
+                }
+                else if (ex is OperationCanceledException)
+                {
+                    Execution.ToolStart.Missed(ex, this);   // for example cancelled during the check of the write policy
+                }
+
+                throw;
+            }
+        }
+
+        private async ValueTask<object?> InvokeAsync(AIFunctionArguments arguments, System.Runtime.CompilerServices.StrongBox<bool> begun, CancellationToken cancellationToken)
+        {
             using var toolActivity = ZiarnoTelemetry.StartToolCall(Name, writes);
             var operation = AiOperationScope.Current;
             arguments.Context ??= new Dictionary<object, object?>();
@@ -651,7 +673,7 @@ public sealed partial class Toolbox
             cancellationToken.ThrowIfCancellationRequested();
             // A write from another Toolbox is counted by the outer one: the refusal goes to its audit and takes no step of a journal that stands between them.
             var counted = false;
-            if (writes && activeTurn is not null && !activeTurn.TryStartWrite(owner, out counted))
+            if (writes && activeTurn is not null && !activeTurn.TryStartWrite(this, owner, out counted))
             {
                 toolActivity?.SetTag("ziarno.tool.held", true);
                 ToolLoopChatClient.LogWriteLimitNotice(logger, activeTurn.Settings.Task, Name, activeTurn.WriteAttempts);
@@ -668,10 +690,11 @@ public sealed partial class Toolbox
             string? data;
             List<AIContent>? binary;
             string? auditText = null;
+            begun.Value = true;
             try
             {
                 // With an active limit the slot stays used also on a replay, an error or a business refusal of the callback.
-                using (counted ? activeTurn!.CoverInnerWrite(owner) : null)
+                using (writes ? activeTurn?.CoverInnerWrite(owner, InnerFunction.GetService(typeof(IToolWriteLimitBoundary)), counted) : null)
                 {
                     result = await base.InvokeCoreAsync(arguments, cancellationToken).ConfigureAwait(false);
                 }

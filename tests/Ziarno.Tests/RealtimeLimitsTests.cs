@@ -319,6 +319,25 @@ public sealed class RealtimeLimitsTests
         Assert.IsType<RealtimeSessionEndedMessage>(reader.Current);
     }
 
+    /// <summary>The application closes the session, and the cost limit comes while the provider is still closing: both wait for the same closing.</summary>
+    [Fact]
+    public async Task Limit_during_closing_by_the_application_waits_for_the_same_closing()
+    {
+        var provider = new ChannelProvider { Closing = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        await using var host = Host(provider, o => o.Realtime.Tasks["voice"].MaxSessionSeconds = 1);
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        await provider.ClosedSignal.Task.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Task[] closing = [session.DisposeAsync().AsTask(), ReadAsync(session)];
+        await Task.WhenAny([.. closing, Task.Delay(200, Ct)]);
+        var early = closing.Any(c => c.IsCompleted);
+        provider.Closing.SetResult();
+        await Task.WhenAll(closing).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Assert.False(early);
+        Assert.Equal(1, provider.CloseCalls);
+    }
+
     [Theory, InlineData(true), InlineData(false)]
     public async Task Time_limit_is_reported_after_the_provider_session_is_closed(bool reading)
     {
@@ -578,6 +597,9 @@ public sealed class RealtimeLimitsTests
 
         public int Closed => _closed;
 
+        /// <summary>How many times the session was told to close.</summary>
+        public int CloseCalls { get; private set; }
+
         /// <summary>How many sessions were opened.</summary>
         public int Opened { get; private set; }
 
@@ -637,6 +659,7 @@ public sealed class RealtimeLimitsTests
         public ValueTask DisposeAsync()
         {
             // Ziarno closes the session on a limit and the application disposes it afterwards; like the real ones, the second call does not wait.
+            CloseCalls++;
             var first = Interlocked.Exchange(ref _closed, 1) == 0;
             _messages.Writer.TryComplete();
             ClosedSignal.TrySetResult();

@@ -167,17 +167,22 @@ public static partial class BudgetGuard
     /// </summary>
     internal static string? VoiceCurrency(string task, RealtimeModelRoute model)
     {
-        var paid = new[] { model.Pricing, model.TranscriptionPricing }.OfType<ModelPricing>().Where(static price => !price.IsFreeVoice).ToList();
-        if (paid.Count > 1 && !string.Equals(paid[0].Currency, paid[1].Currency, StringComparison.OrdinalIgnoreCase))
+        var paid = VoiceCurrencies(model);
+        if (paid.Count > 1)
         {
             throw new LlmException(LlmErrorKind.InvalidRequest,
-                $"Voice task '{task}': the conversation model is priced in {paid[0].Currency} and transcription in {paid[1].Currency}. The cost of a " +
+                $"Voice task '{task}': the conversation model is priced in {paid[0]} and transcription in {paid[1]}. The cost of a " +
                 "conversation is counted in one currency, so give both prices in the same one.", model.Provider, model.ModelId)
             { ModelAlias = model.ModelAlias, ChatRecovery = ChatRecoveryMode.Stop };
         }
 
-        return paid.FirstOrDefault()?.Currency;
+        return paid.FirstOrDefault();
     }
+
+    /// <summary>The currencies of what is paid in a voice conversation: the model, then transcription. A free price has no say.</summary>
+    internal static IReadOnlyList<string> VoiceCurrencies(RealtimeModelRoute model) =>
+        [.. new[] { model.Pricing, model.TranscriptionPricing }.OfType<ModelPricing>().Where(static price => !price.IsFreeVoice)
+            .Select(static price => price.Currency).Distinct(StringComparer.OrdinalIgnoreCase)];
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Budget for model {Model}: no pricing, so cost reservation is unavailable.")]
     private static partial void LogPricingMissing(ILogger logger, string model);

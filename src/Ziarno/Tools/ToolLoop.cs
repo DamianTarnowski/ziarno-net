@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
@@ -361,41 +362,49 @@ internal sealed class ToolTurnState(
     }
 
     /// <summary>
-    /// The slot in the limit for a write from a Toolbox. A write that runs inside another write (a Toolbox in a Toolbox) uses the slot of the outer
-    /// one, but only the first, and only from another Toolbox: a tool that writes several times inside, or calls the writes of its own Toolbox,
-    /// takes a slot for every next one.
+    /// The slot in the limit for a write from a Toolbox. A tool of one Toolbox added to another one is one write, however many of them it goes
+    /// through. A tool that calls a write in its own code shares its slot only with the first one, and only from another Toolbox: a tool that
+    /// writes several times inside, or calls the writes of its own Toolbox, takes a slot for every next one.
     /// </summary>
-    /// <param name="owner">The Toolbox of the write.</param>
+    /// <param name="write">The function of the Toolbox that is about to write.</param>
+    /// <param name="owner">Its Toolbox.</param>
     /// <param name="counted">Whether the write took a slot of its own.</param>
-    public bool TryStartWrite(object owner, out bool counted)
+    public bool TryStartWrite(AIFunction write, object owner, out bool counted)
     {
         counted = false;
-        return OuterWrite.Value?.TryTake(this, owner) == true || (counted = TryCountWrite());
+        return OuterWrite.Value?.TryTake(this, write, owner) == true || (counted = TryCountWrite());
     }
 
     /// <summary>
-    /// While a write that took a slot runs, passes the slot to the write inside. It follows the flow of the call and not the arguments, because a wrapper of the
+    /// While a write runs, passes its slot to the write inside. It follows the flow of the call and not the arguments, because a wrapper of the
     /// application can call the write with its own.
     /// </summary>
-    public IDisposable? CoverInnerWrite(object owner) => settings.MaxWriteCalls is null ? null : new CoveredWrite(this, owner);
+    /// <param name="owner">The Toolbox of the write that runs.</param>
+    /// <param name="wrapped">The Toolbox function that it wraps: the slot is for this one only.</param>
+    /// <param name="counted">Whether the write took a slot of its own. A shared slot goes only to a wrapped function.</param>
+    public IDisposable? CoverInnerWrite(object owner, object? wrapped, bool counted) =>
+        settings.MaxWriteCalls is null || (wrapped is null && !counted) ? null : new CoveredWrite(this, owner, wrapped);
 
     private sealed class CoveredWrite : IDisposable
     {
         private readonly ToolTurnState _turn;
         private readonly object _owner;
+        private readonly object? _wrapped;
         private readonly CoveredWrite? _previous = OuterWrite.Value;
         private int _taken;
 
-        public CoveredWrite(ToolTurnState turn, object owner)
+        public CoveredWrite(ToolTurnState turn, object owner, object? wrapped)
         {
             _turn = turn;
             _owner = owner;
+            _wrapped = wrapped;
             OuterWrite.Value = this;
         }
 
         /// <summary>An agent loop started in a tool has its own turn and its own limit, so it does not take a slot of another one.</summary>
-        public bool TryTake(ToolTurnState turn, object owner) =>
-            ReferenceEquals(turn, _turn) && !ReferenceEquals(owner, _owner) && Interlocked.Exchange(ref _taken, 1) == 0;
+        public bool TryTake(ToolTurnState turn, AIFunction write, object owner) =>
+            ReferenceEquals(turn, _turn) && (_wrapped is null ? !ReferenceEquals(owner, _owner) : ReferenceEquals(write, _wrapped))
+            && Interlocked.Exchange(ref _taken, 1) == 0;
 
         public void Dispose()
         {
@@ -803,7 +812,7 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
                 return WriteLimitNotice;
             }
 
-            using var covered = writes ? state.CoverInnerWrite(context.Function) : null;
+            using var covered = writes ? state.CoverInnerWrite(context.Function, wrapped: null, counted: true) : null;
             return await InvokeWithSwitchAsync(context, state, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (state.Settings.Strict && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
@@ -1394,15 +1403,49 @@ internal static class ToolArguments
     /// </summary>
     internal static bool LacksArguments(AIFunctionDeclaration? function, FunctionCallContent call) =>
         ZiarnoJson.HasBlankArguments(call)
-        && (function is null || (function.JsonSchema is { ValueKind: JsonValueKind.Object } schema && schema.EnumerateObject().Any(DeclaresParameters)));
+        && (function is null || DeclaresParameters(function.JsonSchema, function.JsonSchema, []));
 
-    // A reference or a composition may bring parameters in from another place of the schema, so it counts as declaring them.
-    private static bool DeclaresParameters(JsonProperty field) => field.Name switch
+    /// <summary>Whether the schema names any parameter, also through a composition or a reference. A reference that leads elsewhere may name one.</summary>
+    private static bool DeclaresParameters(JsonElement schema, JsonElement root, HashSet<string> followed) =>
+        schema.ValueKind == JsonValueKind.Object && schema.EnumerateObject().Any(field => field.Name switch
+        {
+            "properties" or "patternProperties" => field.Value.ValueKind == JsonValueKind.Object && field.Value.EnumerateObject().Any(),
+            "allOf" or "anyOf" or "oneOf" => field.Value.ValueKind == JsonValueKind.Array
+                && field.Value.EnumerateArray().Any(part => DeclaresParameters(part, root, followed)),
+            "if" or "then" or "else" => DeclaresParameters(field.Value, root, followed),
+            "$ref" when field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is { } pointer =>
+                followed.Add(pointer) && (Target(root, pointer) is not { } target || DeclaresParameters(target, root, followed)),
+            "$dynamicRef" => true,
+            _ => false,
+        });
+
+    private static JsonElement? Target(JsonElement root, string pointer)
     {
-        "properties" or "patternProperties" => field.Value.ValueKind == JsonValueKind.Object && field.Value.EnumerateObject().Any(),
-        "$ref" or "$dynamicRef" or "allOf" or "anyOf" or "oneOf" or "if" => true,
-        _ => false,
-    };
+        if (pointer != "#" && !pointer.StartsWith("#/", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var current = root;
+        foreach (var segment in pointer.Split('/').Skip(1).Select(s => s.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal)))
+        {
+            if (current.ValueKind == JsonValueKind.Object && current.TryGetProperty(segment, out var field))
+            {
+                current = field;
+            }
+            else if (current.ValueKind == JsonValueKind.Array && int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+                && index < current.GetArrayLength())
+            {
+                current = current[index];
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return current;
+    }
 
     internal static bool IsUnreadable(FunctionCallContent call) => HasWireError(call)
         || call.Arguments is { Count: > 0 } arguments && AiPseudonymizationSession.HasUnrestoredValue(ZiarnoJson.SerializeArguments(arguments));

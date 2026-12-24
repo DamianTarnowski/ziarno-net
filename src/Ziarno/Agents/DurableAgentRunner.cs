@@ -1191,21 +1191,20 @@ namespace Ziarno.Agents
                     return GuardedToolExecution.Stop(run, uncertain is null ? StepResult.Lost() : StepResult.Ok(uncertain));
                 }
 
+                if (!wasAlreadyActive && callerCt.IsCancellationRequested)
+                {
+                    // The journal answered after the caller had cancelled.
+                    await FinishJournalAsync(run, call, () => _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, CancellationToken.None)).ConfigureAwait(false);
+                    await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);
+                    callerCt.ThrowIfCancellationRequested();
+                }
+
                 var journalOutcome = await InvokeToolSafelyAsync(run, fence, tool, call, wasAlreadyActive, activity, leaseLostCts, stepCt, callerCt).ConfigureAwait(false);
                 if (journalOutcome.TerminalResult is not null)
                 {
-                    try
-                    {
-                        await (journalOutcome.NotStarted
-                            ? _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, CancellationToken.None)
-                            : _toolJournal.MarkUncertainAsync(run.Tenant, activeCall.ExecutionId, journalFence, ToolExecutionFailure.Canceled, CancellationToken.None))
-                            .ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is not OutOfMemoryException)
-                    {
-                        LogJournalFinalizeFailed(_logger, run.RunId, run.Tenant, call.ToolName, LoggedException.From(ex));
-                    }
-
+                    await FinishJournalAsync(run, call, () => journalOutcome.NotStarted
+                        ? _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, CancellationToken.None)
+                        : _toolJournal.MarkUncertainAsync(run.Tenant, activeCall.ExecutionId, journalFence, ToolExecutionFailure.Canceled, CancellationToken.None)).ConfigureAwait(false);
                     return GuardedToolExecution.Stop(run, journalOutcome.TerminalResult.Value);
                 }
 
@@ -1244,6 +1243,18 @@ namespace Ziarno.Agents
                 directOutcome with { TouchedUntrusted = directOutcome.TouchedUntrusted || state.HasUntrustedData(null) },
                 ExtractGuardState(run.GuardState, state),
                 null);
+        }
+
+        private async Task FinishJournalAsync(AgentRunRecord run, AgentRunToolCallSnapshot call, Func<Task> finish)
+        {
+            try
+            {
+                await finish().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogJournalFinalizeFailed(_logger, run.RunId, run.Tenant, call.ToolName, LoggedException.From(ex));
+            }
         }
 
         private async Task<StepResult> ExecuteModelTurnAsync(
@@ -1805,17 +1816,18 @@ namespace Ziarno.Agents
             }
             catch (OperationCanceledException ex) when (stepCt.IsCancellationRequested && !callerCt.IsCancellationRequested)
             {
-                invoked = startedEarlier || (invoked && !JournaledAIFunction.IsUnclaimed(ex, tool));
+                invoked = startedEarlier || (invoked && !ToolStart.WasMissed(ex, tool));
                 return new ToolInvokeOutcome("", true, false, await StopInterruptedAsync(
                     invoked ? run : run with { ActiveToolCall = null }, fence, activity, "tool execution").ConfigureAwait(false)) { NotStarted = !invoked };
             }
-            catch (Exception ex) when (!startedEarlier && ex is not OutOfMemoryException && JournaledAIFunction.IsUnclaimed(ex, tool))
+            catch (Exception ex) when (!startedEarlier && ex is not OutOfMemoryException && ToolStart.WasMissed(ex, tool))
             {
-                await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);   // the same as for the journal of the runner
+                await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);   // it certainly did not start: the same as for the journal of the runner
                 throw;
             }
             catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
             {
+                if (!invoked) await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);   // cancelled while the start mark was being saved
                 throw;
             }
             catch (ToolExecutionException tex)

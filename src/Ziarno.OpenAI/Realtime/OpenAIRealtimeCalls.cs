@@ -14,24 +14,21 @@ namespace Ziarno.OpenAI;
 internal sealed class OpenAIRealtimeCalls(string provider, string model)
 {
     private readonly List<(ResponseOutputItemRealtimeServerMessage Message, string? ResponseId)> _held = [];
-    private readonly HashSet<string> _argued = new(StringComparer.Ordinal);   // open calls that have come with argument text
-    private readonly Dictionary<(string? ResponseId, string ItemId), string> _callIds = [];   // the call id that the first event of an item gave
-    private readonly HashSet<(string? ResponseId, string ItemId)> _conflicts = [];   // items that later came with another call id
+    private readonly List<Said> _said = [];   // what the events of the open responses have said about their calls
     private bool _answered;   // the previous response was cut off in a call and the model was told
-    private string? _current;   // the last response started; an item without a response id belongs to it
+    private string? _current;   // the last response started; an event without a response id belongs to it
+
+    private enum Source { Start, Arguments, Item, Final }
+
+    /// <summary>What one event said about a call; null where it said nothing. <c>Argued</c>: it carried text of the arguments.</summary>
+    private sealed record Said(Source Source, string? ResponseId, string? Item, string? CallId, string? Name, JsonElement? Arguments, bool Argued);
 
     /// <summary>What to hand over now: nothing for a held item, and at the end of a response its held items followed by the message itself.</summary>
     public IReadOnlyList<RealtimeServerMessage> Apply(RealtimeServerMessage message)
     {
-        if (message.Type.Value == "response.function_call_arguments.done" && message.RawRepresentation is JsonElement raw
-            && ResponsesParser.GivesArguments(OpenAIRealtimeProtocol.Str(raw, "arguments")) && OpenAIRealtimeProtocol.Str(raw, "call_id") is { } argued)
-        {
-            _argued.Add(argued);
-        }
-
         if (message.RawRepresentation is JsonElement { ValueKind: JsonValueKind.Object } evt)
         {
-            RememberCallId(evt);
+            Listen(evt);
         }
 
         if (message is ResponseOutputItemRealtimeServerMessage { Item: { } item } output && Calls(item).Any())
@@ -39,11 +36,6 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
             if (message.Type == RealtimeServerMessageType.ResponseOutputItemDone)
             {
                 _held.Add((output, output.ResponseId ?? _current));
-                foreach (var call in Calls(item).Where(c => c.Arguments is not null && !ResponsesParser.HasBlankArguments(c)))
-                {
-                    _argued.Add(call.CallId);
-                }
-
                 return [];
             }
 
@@ -67,26 +59,106 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
         return message.Type == RealtimeServerMessageType.ResponseDone ? [.. Release(response), response] : [message];
     }
 
-    /// <summary>The events of a response that name a call: its item when it starts and ends, and the fragments and the end of the arguments.</summary>
-    private void RememberCallId(JsonElement evt)
+    /// <summary>Remembers what the event says about a call: its item when it starts and ends, and the fragments and the end of the arguments.</summary>
+    private void Listen(JsonElement evt)
     {
-        var (item, id) = OpenAIRealtimeProtocol.Str(evt, "type") switch
+        var response = OpenAIRealtimeProtocol.Str(evt, "response_id") ?? _current;
+        var said = OpenAIRealtimeProtocol.Str(evt, "type") switch
         {
-            "response.output_item.added" or "response.output_item.done" when evt.TryGetProperty("item", out var given)
-                && given.ValueKind == JsonValueKind.Object => (given, "id"),
-            "response.function_call_arguments.delta" or "response.function_call_arguments.done" => (evt, "item_id"),
-            _ => default,
+            "response.output_item.added" when CallItem(evt) is { } item => Read(Source.Start, response, item, "id"),
+            "response.output_item.done" when CallItem(evt) is { } item => Read(Source.Item, response, item, "id"),
+            "response.function_call_arguments.done" => Read(Source.Arguments, response, evt, "item_id"),
+            "response.function_call_arguments.delta" => Read(Source.Arguments, response, evt, "item_id") with
+            {
+                Argued = ResponsesParser.GivesArguments(OpenAIRealtimeProtocol.Str(evt, "delta")),
+            },
+            _ => null,
         };
-        if (id is null || OpenAIRealtimeProtocol.Str(item, id) is not { } itemId || string.IsNullOrWhiteSpace(itemId)
-            || OpenAIRealtimeProtocol.Str(item, "call_id") is not { } callId || string.IsNullOrWhiteSpace(callId))
+        if (said is not null && (said.Arguments is not null || !_said.Contains(said)))   // the many fragments of one call say the same
         {
-            return;
+            _said.Add(said);
         }
 
-        var response = OpenAIRealtimeProtocol.Str(evt, "response_id") ?? _current;
-        if (!_callIds.TryAdd((response, itemId), callId) && _callIds[(response, itemId)] != callId)
+        static JsonElement? CallItem(JsonElement evt) =>
+            evt.TryGetProperty("item", out var item) && item.ValueKind == JsonValueKind.Object && OpenAIRealtimeProtocol.Str(item, "type") == "function_call" ? item : null;
+    }
+
+    private static Said Read(Source source, string? responseId, JsonElement owner, string id)
+    {
+        var arguments = Arguments(owner);
+        return new(source, responseId, Text(owner, id), Text(owner, "call_id"), Text(owner, "name"), arguments, arguments is not null);
+
+        static string? Text(JsonElement owner, string name) =>
+            OpenAIRealtimeProtocol.Str(owner, name) is { } text && !string.IsNullOrWhiteSpace(text) ? text : null;
+    }
+
+    /// <summary>The value of the arguments, given as text or as the object itself; null when the event does not give them. Unreadable text stays text.</summary>
+    private static JsonElement? Arguments(JsonElement owner)
+    {
+        if (!owner.TryGetProperty("arguments", out var given) || given.ValueKind == JsonValueKind.Null)
         {
-            _conflicts.Add((response, itemId));
+            return null;
+        }
+
+        if (given.ValueKind != JsonValueKind.String)
+        {
+            return given;
+        }
+
+        if (!ResponsesParser.GivesArguments(given.GetString()))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var parsed = JsonDocument.Parse(given.GetString()!);
+            return parsed.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return given;
+        }
+    }
+
+    /// <summary>
+    /// Whether the events of one response contradict each other about a call. Nobody can tell then what the provider confirms and which call
+    /// a result answers, so nothing runs. The final record may correct the arguments of an item, and nothing more.
+    /// </summary>
+    private static bool Contradict(List<Said> said)
+    {
+        // One item is one call of one function.
+        if (said.Where(s => s.Item is not null).GroupBy(s => s.Item).Any(item => Several(item.Select(s => s.CallId)) || Several(item.Select(s => s.Name))))
+        {
+            return true;
+        }
+
+        var final = said.Exists(s => s.Source == Source.Final) ? Source.Final : Source.Item;
+        foreach (var call in said.Where(s => s.CallId is not null || s.Source >= Source.Item).GroupBy(s => s.CallId))
+        {
+            // One call id is one call: one function, one item in the output, and the same arguments under every item id it was given.
+            if (Several(call.Select(s => s.Name))
+                || call.Where(s => s.Source >= Source.Item).GroupBy(s => s.Source).Any(output => Several(output.Select(s => s.Item)) || Differ(output))
+                || call.Any(a => call.Any(b => a.Item is not null && b.Item is not null && a.Item != b.Item && a.Arguments is not null && b.Arguments is not null && Differ([a, b]))))
+            {
+                return true;
+            }
+
+            // Arguments that came on the way and are gone at the end.
+            if (call.Any(s => s.Source == final && s.Arguments is null && said.Exists(o => o.Argued && (o.CallId == s.CallId || (o.Item is not null && o.Item == s.Item)))))
+            {
+                return true;
+            }
+        }
+
+        return false;
+
+        static bool Several(IEnumerable<string?> values) => values.OfType<string>().Distinct(StringComparer.Ordinal).Skip(1).Any();
+
+        static bool Differ(IEnumerable<Said> calls)
+        {
+            var first = calls.First().Arguments;
+            return calls.Skip(1).Any(s => s.Arguments is { } other ? first is null || !JsonElement.DeepEquals(first.Value, other) : first is not null);
         }
     }
 
@@ -94,7 +166,8 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
     {
         // Some servers leave the output out of the final record; the items collected on the way are then all there is.
         var final = done.Items is { Count: > 0 } items ? items : null;
-        var released = _held.FindAll(h => h.ResponseId == done.ResponseId
+        var id = done.ResponseId ?? _current;
+        var released = _held.FindAll(h => h.ResponseId == id
             || ((h.ResponseId is null || done.ResponseId is null) && final is not null && Calls(h.Message.Item!).All(c => Find(final, c) is not null)));
         _held.RemoveAll(released.Contains);
 
@@ -103,22 +176,14 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
         var listed = (final ?? []).Where(i => Calls(i).Any()).ToList();
         var unfinished = held.Concat(listed).Aggregate(
             (string?)null, (earlier, i) => i.RawRepresentation is JsonElement raw ? ResponsesParser.Unfinished(raw, earlier) : earlier);
-        var id = done.ResponseId ?? _current;
-        // An event without a response id, before any response has started, belongs to the response that names its item.
-        var named = held.Concat(listed).Select(i => i.Id).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        bool OfThisResponse((string? ResponseId, string ItemId) key) => key.ResponseId == id || (key.ResponseId is null && named.Contains(key.ItemId));
-        var contradictory = _conflicts.RemoveWhere(OfThisResponse) > 0 || ShareAnId(held) || ShareAnId(listed) || held.Any(h => listed.Any(l => Replaces(l, h)))
-            || held.Concat(listed).Any(i => i.Id is not null && Calls(i).First().CallId is { Length: > 0 } last
-                && _callIds.Any(first => first.Key.ItemId == i.Id && OfThisResponse(first.Key) && first.Value != last))
-            || held.Concat(listed).Where(i => !string.IsNullOrEmpty(i.Id)).GroupBy(i => i.Id, StringComparer.Ordinal).Any(DifferentCalls)
+        // An event without a response id, before any response has started, belongs to the response that names its item or its call.
+        var said = held.Concat(listed).Select(i => i.RawRepresentation).OfType<JsonElement>().Select(i => Read(Source.Final, id, i, "id")).ToList();
+        bool OfThisResponse(Said s) => s.ResponseId == id || (s.ResponseId is null && said.Exists(o => (o.Item is not null && o.Item == s.Item) || (o.CallId is not null && o.CallId == s.CallId)));
+        var earlier = _said.FindAll(OfThisResponse);
+        _said.RemoveAll(OfThisResponse);
+        var contradictory = Contradict([.. earlier, .. listed.Select(i => i.RawRepresentation).OfType<JsonElement>().Select(i => Read(Source.Final, id, i, "id"))])
             || released.Zip(held).Where(r => r.First.Message.OutputIndex is not null).GroupBy(r => r.First.Message.OutputIndex, r => r.Second)
-                .Any(place => place.Any(i => string.IsNullOrEmpty(i.Id)) && DifferentCalls(place))
-            || (final is null ? held : listed).SelectMany(Calls).Any(c => ResponsesParser.HasBlankArguments(c) && _argued.Contains(c.CallId));
-
-        foreach (var known in _callIds.Keys.Where(OfThisResponse).ToList())
-        {
-            _callIds.Remove(known);
-        }
+                .Any(place => place.Any(i => string.IsNullOrEmpty(i.Id)) && DifferentCalls(place));
 
         if (final is null && released.Count > 0)
         {
@@ -156,7 +221,6 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
             }
         }
 
-        _argued.ExceptWith(seen);
         var withCalls = released.Select(r => r.Message.Item!).Concat(listed).Where(i => Calls(i).Any()).ToList();
         var reason = done.AdditionalProperties?.TryGetValue("status_reason", out var given) == true ? given as string : null;
         var confirmed = done.Status == "completed" && unfinished is null && reason is null && !contradictory;
@@ -204,25 +268,7 @@ internal sealed class OpenAIRealtimeCalls(string provider, string model)
     private static void Withdraw(RealtimeConversationItem item) => item.Contents = [.. item.Contents.Where(c => c is not FunctionCallContent)];
 
     /// <summary>
-    /// Different calls under one call id: nobody can tell which of them the provider confirms and which one a result answers. An exact copy of
-    /// an item is the same call.
-    /// </summary>
-    private static bool ShareAnId(IEnumerable<RealtimeConversationItem> items) => items.GroupBy(i => Calls(i).First().CallId, StringComparer.Ordinal)
-        .Any(same => ResponsesParser.Differ([.. same.Select(i => i.RawRepresentation).OfType<JsonElement>()]));
-
-    /// <summary>
-    /// Whether the final record gives another call under the call id of a held one: another item with another name or other arguments. The final
-    /// record may correct the arguments only of the same item.
-    /// </summary>
-    private static bool Replaces(RealtimeConversationItem listed, RealtimeConversationItem held) =>
-        !string.IsNullOrEmpty(listed.Id) && !string.IsNullOrEmpty(held.Id) && listed.Id != held.Id
-        && Calls(listed).First().CallId == Calls(held).First().CallId
-        && listed.RawRepresentation is JsonElement last && held.RawRepresentation is JsonElement first
-        && (OpenAIRealtimeProtocol.Str(last, "name") != OpenAIRealtimeProtocol.Str(first, "name")
-            || OpenAIRealtimeProtocol.Str(last, "arguments") != OpenAIRealtimeProtocol.Str(first, "arguments"));
-
-    /// <summary>
-    /// One item with different call ids: one occurrence of a call must not run twice. The position in the output tells items apart only when one
+    /// One place of the output with different call ids: one occurrence of a call must not run twice. The position in the output tells items apart only when one
     /// of them has no id, because a compatible server may give every item the position 0.
     /// </summary>
     private static bool DifferentCalls(IEnumerable<RealtimeConversationItem> items) =>

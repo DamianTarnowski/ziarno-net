@@ -147,15 +147,16 @@ public static class StrictSchema
             return true;
         }
 
-        var unproven = new HashSet<JsonNode>(ReferenceEqualityComparer.Instance) { root };
-        AddReferenced(root, root, unproven);
+        var targets = new HashSet<JsonNode>(ReferenceEqualityComparer.Instance) { root };
+        AddReferenced(root, root, targets);
 
-        // Every pass proves more types from the ones already proven; with no progress the rest has no finite value.
-        while (unproven.RemoveWhere(type => IsFinite(type, root, unproven)) > 0)
+        // Every pass proves more from what is already proven: that a type has a finite value of this kind. With no progress the rest has none.
+        var unproven = targets.SelectMany(static type => JsonKinds.Select(kind => (Type: type, Kind: kind))).ToHashSet();
+        while (unproven.RemoveWhere(fact => Ends(fact.Type, fact.Kind, root, unproven)) > 0)
         {
         }
 
-        return unproven.Count == 0;
+        return targets.All(type => JsonKinds.Any(kind => !unproven.Contains((type, kind))));
     }
 
     private static void AddReferenced(JsonNode? node, JsonObject root, HashSet<JsonNode> targets)
@@ -176,40 +177,33 @@ public static class StrictSchema
         }
     }
 
-    private static bool IsFinite(JsonNode? node, JsonObject root, HashSet<JsonNode> unproven)
+    /// <summary>
+    /// Whether the schema has a finite value of this JSON type. Everything in one schema applies together: its fields, one of the alternatives of its
+    /// union and the referenced type must allow the same type of value.
+    /// </summary>
+    private static bool Ends(JsonNode? node, string kind, JsonObject root, HashSet<(JsonNode Type, string Kind)> unproven)
     {
-        if (node is not JsonObject schema || schema.ContainsKey("enum") || schema.ContainsKey("const"))
+        if (node is not JsonObject schema)
         {
             return true;
         }
 
-        if (Reference(schema) is { } pointer)
+        var values = Values(schema);
+        if (!Kinds(schema, values).Contains(kind)
+            || (Reference(schema) is { } pointer && (pointer == "#" ? root : ResolvePointer(root, pointer)) is { } target && unproven.Contains((target, kind)))
+            || (Union(schema) is { } alternatives && !alternatives.Any(alternative => Ends(alternative, kind, root, unproven))))
         {
-            return (pointer == "#" ? root : ResolvePointer(root, pointer)) is not { } target || !unproven.Contains(target);
+            return false;
         }
 
-        var kinds = Kinds(schema, values: null);
-        if (Union(schema) is { } alternatives)
+        return values is not null || kind switch
         {
-            // The fields next to the union apply too, so an alternative of a type that they do not allow does not end anything.
-            return alternatives.Any(alternative => IsFinite(alternative, root, unproven)
-                    && (alternative is not JsonObject option || Kinds(option, Values(option)).Overlaps(kinds)))
-                && EndsInOneOf(kinds, schema, root, unproven);
-        }
+            "array" => !HasRequiredItems(schema) || HasEnd(schema["items"]),
+            "object" => Required(schema).All(name => HasEnd((schema["properties"] as JsonObject)?[name])),
+            _ => true,
+        };
 
-        return EndsInOneOf(kinds, schema, root, unproven);
-    }
-
-    /// <summary>One type that can end is enough: an empty array, text, a number or null.</summary>
-    private static bool EndsInOneOf(HashSet<string> kinds, JsonObject schema, JsonObject root, HashSet<JsonNode> unproven)
-    {
-        if (kinds.Remove("array") && (!HasRequiredItems(schema) || IsFinite(schema["items"], root, unproven)))
-        {
-            return true;
-        }
-
-        return !kinds.SetEquals(["object"]) && kinds.Count > 0
-            || (kinds.Contains("object") && Required(schema).All(name => IsFinite((schema["properties"] as JsonObject)?[name], root, unproven)));
+        bool HasEnd(JsonNode? inner) => JsonKinds.Any(any => Ends(inner, any, root, unproven));
     }
 
     // 1, 1.0 and 1e0 are the same number in JSON Schema.
@@ -402,6 +396,9 @@ public static class StrictSchema
     private static List<JsonNode?>? Values(JsonObject schema) =>
         schema.TryGetPropertyValue("const", out var constant) ? [constant] : schema["enum"] is JsonArray values ? [.. values] : null;
 
+    /// <summary>The simple types go first: most schemas end with one of them, without a look inside.</summary>
+    private static readonly string[] JsonKinds = ["null", "boolean", "number", "string", "array", "object"];
+
     /// <summary>JSON types the schema may allow. An integer is also a number.</summary>
     private static HashSet<string> Kinds(JsonObject schema, List<JsonNode?>? values)
     {
@@ -409,7 +406,7 @@ public static class StrictSchema
         {
             JsonValue single when single.TryGetValue<string>(out var type) => [type],
             JsonArray list => [.. list.Select(n => n is JsonValue v && v.TryGetValue<string>(out var type) ? type : null).OfType<string>()],
-            _ => ["object", "array", "string", "number", "boolean", "null"],
+            _ => [.. JsonKinds],
         };
         if (kinds.Remove("integer"))
         {

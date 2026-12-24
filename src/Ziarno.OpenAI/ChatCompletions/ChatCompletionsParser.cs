@@ -654,7 +654,7 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
         {
             if (known is not null || id is not null)
             {
-                return known ?? (name is null ? Single(c => c.Id is null) : NextIndex(_calls));
+                return known ?? (name is null ? Single(c => c.Id is null) : Open(repeated: _calls.TryGetValue(_lastCall, out var before) && before.Name == name));
             }
 
             // Without index and id (some servers) a name after complete arguments opens a new call, unless an open call has the same name, and

@@ -710,12 +710,17 @@ public sealed class UnconfirmedToolCallTests
     }
 
     /// <summary>Some servers repeat the name in a closing fragment with a new id and nothing in the arguments; the text null is nothing too.</summary>
-    [Theory, InlineData(""), InlineData("null"), InlineData(" null ")]
-    public async Task Closing_fragment_with_a_new_id_and_no_arguments_is_not_another_call(string arguments)
+    [Theory]
+    [InlineData(0, "")]
+    [InlineData(0, "null")]
+    [InlineData(0, " null ")]
+    [InlineData(null, "")]
+    [InlineData(null, "null")]
+    public async Task Closing_fragment_with_a_new_id_and_no_arguments_is_not_another_call(int? index, string arguments)
     {
         var calls = await AssembleAsync(ChatStream(
-            Fragment(0, "call_a", "pobierz_kurs", """{"waluta":"EUR"}"""),
-            Fragment(0, "call_b", "pobierz_kurs", arguments)));
+            Fragment(index, "call_a", "pobierz_kurs", """{"waluta":"EUR"}"""),
+            Fragment(index, "call_b", "pobierz_kurs", arguments)));
 
         Assert.Equal(["call_a=EUR"], calls);
     }
@@ -1099,7 +1104,8 @@ public sealed class UnconfirmedToolCallTests
     [InlineData("incomplete", "max_output_tokens", true)]
     [InlineData("incomplete", "max_output_tokens", false)]
     [InlineData("completed", null, false)]
-    public async Task Realtime_response_with_a_call_is_not_a_turn(string status, string? reason, bool withOutput)
+    [InlineData("completed", null, false, false)]
+    public async Task Realtime_response_with_a_call_is_not_a_turn(string status, string? reason, bool withOutput, bool withId = true)
     {
         // The recorded session goes on after this response: the answer that follows is the one turn that the limit allows.
         var lines = Fixture("realtime-tool-call.jsonl").Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
@@ -1110,6 +1116,11 @@ public sealed class UnconfirmedToolCallTests
         if (!withOutput)
         {
             Assert.True(done["response"]!.AsObject().Remove("output"));
+        }
+
+        if (!withId)
+        {
+            Assert.True(done["response"]!.AsObject().Remove("id"));
         }
 
         lines[end] = done.ToJsonString();
@@ -1142,6 +1153,52 @@ public sealed class UnconfirmedToolCallTests
         Assert.Equal(1, responses);
         var end = Assert.Single(messages.OfType<ResponseCreatedRealtimeServerMessage>(), m => m.Type == RealtimeServerMessageType.ResponseDone);
         Assert.Equal(code, end.Error?.ErrorCode);
+    }
+
+    /// <summary>Arguments given as an object, as some servers do, are compared like the ones given as text; the order of the fields does not matter.</summary>
+    [Theory]
+    [InlineData("""{"miasto":"Kraków","dni":1}""", """{"dni":1,"miasto":"Kraków"}""", 1)]
+    [InlineData("""{"miasto":"Kraków","dni":1}""", """{"miasto":"Kraków","dni":2}""", 0)]
+    [InlineData(""" "{\"miasto\":\"Kraków\"}" """, """{"miasto":"Kraków"}""", 1)]
+    [InlineData(""" "{\"miasto\":\"Kraków\"}" """, """{"miasto":"Gdynia"}""", 0)]
+    public async Task Realtime_arguments_of_two_items_are_compared_by_value(string streamed, string final, int expected)
+    {
+        var lines = SessionWithItem(item => item["arguments"] = JsonNode.Parse(streamed), done =>
+        {
+            CallItem(done)["id"] = "item_other";
+            CallItem(done)["arguments"] = JsonNode.Parse(final);
+        });
+        lines.RemoveAll(l => l.StartsWith("{\"type\":\"response.function_call_arguments.", StringComparison.Ordinal));
+
+        var (messages, runs, _) = await TalkAsync(lines);
+
+        Assert.Equal(expected, runs);
+        Assert.Equal(expected == 0 ? "ServerError" : null, Ended(messages).Error?.ErrorCode);
+    }
+
+    /// <summary>The first item of the call was announced as another function and never finished; the call id then came back with this one.</summary>
+    [Theory]
+    [InlineData("lookup", null, 0)]
+    [InlineData(null, """{"miasto":"Gdynia"}""", 0)]
+    [InlineData(null, """{"miasto":"Kraków"}""", 1)]
+    public async Task Realtime_call_id_of_an_unfinished_call_does_not_run_another_one(string? name, string? arguments, int expected)
+    {
+        var lines = Session(null);
+        var added = lines.FindIndex(l => l.StartsWith("{\"type\":\"response.output_item.added\"", StringComparison.Ordinal) && l.Contains("\"function_call\"", StringComparison.Ordinal));
+        var ended = lines.FindIndex(l => l.StartsWith("{\"type\":\"response.function_call_arguments.done\"", StringComparison.Ordinal));
+        var first = JsonNode.Parse(lines[added])!;
+        first["item"]!["id"] = "item_first";
+        first["item"]!["name"] = name ?? (string)first["item"]!["name"]!;
+        var text = JsonNode.Parse(lines[ended])!;
+        text["item_id"] = "item_first";
+        text["arguments"] = arguments ?? (string)text["arguments"]!;
+        text.AsObject().Remove("name");
+        lines.InsertRange(added, [first.ToJsonString(), text.ToJsonString()]);
+
+        var (messages, runs, _) = await TalkAsync(lines);
+
+        Assert.Equal(expected, runs);
+        Assert.Equal(expected == 0 ? "ServerError" : null, Ended(messages).Error?.ErrorCode);
     }
 
     /// <summary>Another item under the same call id: the final record may correct the arguments, but not replace the call with another one.</summary>

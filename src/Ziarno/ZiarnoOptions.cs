@@ -610,13 +610,18 @@ public sealed class ModelPricing
         }
     }
 
-    /// <summary>A voice conversation with this pricing costs nothing: only zeros, also in the audio and image rates.</summary>
+    /// <summary>
+    /// A voice conversation with this pricing costs nothing: only zeros, also in the audio and image rates. A price change within a day counts too,
+    /// because it may come during the conversation.
+    /// </summary>
     internal bool IsFreeVoice
     {
         get
         {
-            var price = Current;
-            return price.UseProviderCost != true && new[]
+            var now = DateTimeOffset.UtcNow;
+            return IsFree(At(now)) && (Changes ?? []).All(change => change.EffectiveFrom is not { } from || from <= now || from > now.AddDays(1) || IsFree(At(from)));
+
+            static bool IsFree(ModelPricing price) => price.UseProviderCost != true && new[]
             {
                 price.InputPerMillion, price.CachedInputPerMillion, price.OutputPerMillion, price.LongContextInputPerMillion,
                 price.LongContextCachedInputPerMillion, price.LongContextOutputPerMillion, price.AudioInputPerMillion,

@@ -64,10 +64,10 @@ internal sealed partial class ZiarnoRealtimeClient(
                 health.Failure(previous.Model, failure);
             }
 
-            // The cost of a conversation is one sum, so a model priced in another currency cannot take it over.
+            // The cost of a conversation is one sum, so a model that costs in another currency, also by its transcription, cannot take it over.
             configured = configured.Where(c => !string.Equals(c.ModelAlias, previous.Model, StringComparison.OrdinalIgnoreCase)
                 && !continuation.ExcludedModels.Contains(c.ModelAlias, StringComparer.OrdinalIgnoreCase)
-                && (previous.Currency is null || c.Pricing?.Currency is not { } currency || currency == previous.Currency)).ToList();
+                && (previous.Currency is null || BudgetGuard.VoiceCurrencies(c).All(currency => string.Equals(currency, previous.Currency, StringComparison.OrdinalIgnoreCase)))).ToList();
             if (configured.Count == 0)
             {
                 throw new LlmException(
@@ -195,7 +195,8 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
     private readonly Activity? _activity;
     private readonly bool _telemetry;
     private BudgetReservation? _reservation;   // taken with Interlocked.Exchange: whoever takes it settles it
-    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);   // the provider session closed by a limit
+    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);   // the provider session has closed, see CloseAsync
+    private int _closing;
     private RealtimeSessionEndedMessage? _end;   // why Ziarno ended the session; set once
 
     /// <summary>Details of the budget that ended the session; they go to <see cref="RealtimeSessionEndedMessage.Budget"/>.</summary>
@@ -235,7 +236,9 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         var before = callId is null ? (codeOptions as ZiarnoRealtimeSessionOptions)?.Continuation?.Previous : null;
         var now = time.GetUtcNow();
         _info = new RealtimeSessionInfo(
-            route.Task, candidate.ModelAlias, candidate.Provider, candidate.ModelId, candidate.Pricing?.Currency ?? before?.Currency, before?.StartedAt ?? now)
+            route.Task, candidate.ModelAlias, candidate.Provider, candidate.ModelId,
+            BudgetGuard.VoiceCurrencies(candidate).FirstOrDefault() ?? before?.Currency ?? candidate.Pricing?.Currency ?? candidate.TranscriptionPricing?.Currency,
+            before?.StartedAt ?? now)
         {
             CallId = callId,
 
@@ -473,16 +476,29 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
             return;
         }
 
-        if (Interlocked.CompareExchange(ref _end, message, null) is not null)
+        if (Interlocked.CompareExchange(ref _end, message, null) is null)
         {
-            await _closed.Task.ConfigureAwait(false);   // the time limit is closing the session, with nobody waiting for it
+            _ended = true;
+            _info.EndReason = reason;
+            _activity?.SetTag("ziarno.end_reason", reason.ToString());
+            LogEnded(_logger, _route.Task, _candidate.ModelAlias, reason, detail, _info.Cost);
+        }
+
+        await CloseAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Closes the provider session once and waits until it has closed, whoever started it: a limit, the application or both at the same time. The
+    /// provider's own second call may return at once, and closing also hangs up a browser call.
+    /// </summary>
+    private async Task CloseAsync()
+    {
+        if (Interlocked.Exchange(ref _closing, 1) == 1)
+        {
+            await _closed.Task.ConfigureAwait(false);
             return;
         }
 
-        _ended = true;
-        _info.EndReason = reason;
-        _activity?.SetTag("ziarno.end_reason", reason.ToString());
-        LogEnded(_logger, _route.Task, _candidate.ModelAlias, reason, detail, _info.Cost);
         try
         {
             await _inner.DisposeAsync().ConfigureAwait(false);
@@ -624,8 +640,8 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         {
             return (RealtimeEndReason.MaxCost,
                 (ZiarnoTexts.Polish
-                    ? $"Koszt sesji {total:0.######} {pricing?.Currency ?? "USD"} osiągnął limit {_route.MaxSessionCost:0.######} zadania „{_route.Task}”."
-                    : $"The session cost {total:0.######} {pricing?.Currency ?? "USD"} reached the limit {_route.MaxSessionCost:0.######} of task '{_route.Task}'."));
+                    ? $"Koszt sesji {total:0.######} {_info.Currency ?? "USD"} osiągnął limit {_route.MaxSessionCost:0.######} zadania „{_route.Task}”."
+                    : $"The session cost {total:0.######} {_info.Currency ?? "USD"} reached the limit {_route.MaxSessionCost:0.######} of task '{_route.Task}'."));
         }
 
         return turnEnded ? CountTurn() : (null, null);
@@ -702,12 +718,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
             _activity.Dispose();
         }
 
-        await _inner.DisposeAsync().ConfigureAwait(false);
-        if (Volatile.Read(ref _end) is not null)
-        {
-            await _closed.Task.ConfigureAwait(false);   // a limit closed the session first, and closing also hangs up a browser call
-        }
-
+        await CloseAsync().ConfigureAwait(false);
         _deadline.Dispose();
     }
 
@@ -720,7 +731,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Realtime {Task}: error while closing the provider stream after a limit: {Error}")]
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Realtime {Task}: error while closing the provider session: {Error}")]
     private static partial void LogDisposeFailed(ILogger logger, string task, string error);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Realtime {Task} → {Model}: session ended by Ziarno ({Reason}): {Detail} Session cost {Cost}.")]

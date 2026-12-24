@@ -169,6 +169,34 @@ public sealed class RealtimeContinuationTests
         Assert.Equal(LlmErrorKind.QuotaExhausted, ai.ModelStatuses().Single(s => s.Model == "rt1").LastErrorKind);
     }
 
+    /// <summary>What is paid decides about the currency: here only the transcription, because the model is free.</summary>
+    [Theory, InlineData("EUR", false), InlineData("USD", true)]
+    public async Task Paid_transcription_of_a_free_model_has_the_currency_of_the_conversation(string transcription, bool taken)
+    {
+        await using var failed = new FaultyProvider(FaultyReply.Unauthorized());
+        await using var free = new FaultyProvider(FaultyReply.WebSocket(Recording().Take(2)));
+        await using var host = Host([failed, free], o =>
+        {
+            o.Models["rt2"].Pricing = new ModelPricing { Currency = "PLN" };
+            o.Models["stt"] = new() { Provider = "p2", Model = "gpt-4o-mini-transcribe", Pricing = Pricing(transcription) };
+            o.Models["stt1"] = new() { Provider = "p1", Model = "gpt-4o-mini-transcribe", Pricing = Pricing() };
+            o.Realtime.Tasks["voice"].Transcription = new() { Model = "stt1", Fallback = ["stt"] };
+        });
+
+        var opening = host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(
+            new ZiarnoRealtimeSessionOptions { Continuation = new RealtimeContinuation(Previous()) }, Ct);
+
+        if (taken)
+        {
+            await using var session = await opening;
+            Assert.Equal(("rt2", "USD"), (session.GetService<RealtimeSessionInfo>()!.Model, session.GetService<RealtimeSessionInfo>()!.Currency));
+        }
+        else
+        {
+            Assert.Equal(LlmErrorKind.Unavailable, (await Assert.ThrowsAsync<LlmException>(() => opening)).Kind);
+        }
+    }
+
     [Fact]
     public async Task Without_another_model_the_conversation_is_not_taken_over()
     {

@@ -150,6 +150,78 @@ public sealed class DurableAgentRunSafetyTests
         Assert.Equal(1, writes);
     }
 
+    /// <summary>The store or the journal answered after the application had stopped: the tool did not start, and nothing is left behind.</summary>
+    [Theory]
+    [InlineData(null, "mark")]
+    [InlineData(false, "mark")]
+    [InlineData(true, "mark")]
+    [InlineData(false, "claim")]
+    [InlineData(true, "claim")]
+    public async Task Tool_runs_after_a_stop_that_came_before_its_start(bool? selfJournaled, string during)
+    {
+        var store = new InMemoryAgentRunStore();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var journal = new PlainJournal(new InMemoryToolExecutionJournal()) { OnClaimed = during == "claim" ? stop.Cancel : null };
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var request = Request(ToolWriteMode.AutoExecute);
+        DurableAgentRunner Worker()
+        {
+            var write = WriteFunction(() => writes++);
+            return new(Client(host), during == "mark" ? new StopAfterMarkStore(store, stop) : store,
+                new Toolbox().Write(selfJournaled == true ? Journaled(write, journal) : write, trusted: true), toolJournal: selfJournaled == false ? journal : null);
+        }
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Worker().StartOrResumeAsync(request, stop.Token));
+        Assert.Equal(0, writes);
+
+        var resumed = await Worker().StartOrResumeAsync(request, Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 1), (resumed.Run.Status, writes));
+    }
+
+    /// <summary>The application stopped during the check of the write policy that comes right before a write.</summary>
+    [Fact]
+    public async Task Write_runs_after_a_stop_during_the_check_of_the_write_policy()
+    {
+        var store = new InMemoryAgentRunStore();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var request = Request(ToolWriteMode.AutoExecute);
+        request = request with
+        {
+            WritePolicyVerifierAsync = (_, ct) =>
+            {
+                stop.Cancel();
+                ct.ThrowIfCancellationRequested();
+                return ValueTask.FromResult<ToolWritePolicySnapshot?>(new(ToolWriteMode.AutoExecute, "v1"));
+            },
+        };
+        DurableAgentRunner Worker() => new(Client(host), store, new Toolbox().Write(WriteFunction(() => writes++), trusted: true));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Worker().StartOrResumeAsync(request, stop.Token));
+        Assert.Equal(0, writes);
+
+        var resumed = await Worker().StartOrResumeAsync(
+            request with { WritePolicyVerifierAsync = static (_, _) => ValueTask.FromResult<ToolWritePolicySnapshot?>(new(ToolWriteMode.AutoExecute, "v1")) }, Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 1), (resumed.Run.Status, writes));
+    }
+
+    private sealed class StopAfterMarkStore(IAgentRunStore inner, CancellationTokenSource stop) : DelegatingAgentRunStore(inner)
+    {
+        public override async Task<AgentRunRecord?> MarkToolCallStartedAsync(string tenant, string runId, int expectedVersion, Guid leaseFence,
+            AgentRunActiveToolCall call, DateTimeOffset? leaseUntilUtc = null, CancellationToken cancellationToken = default)
+        {
+            var marked = await base.MarkToolCallStartedAsync(tenant, runId, expectedVersion, leaseFence, call, leaseUntilUtc, cancellationToken);
+            stop.Cancel();
+            return marked;
+        }
+    }
+
     /// <summary>A running tool called another one, whose journal did not accept the call. The first one has already written, so it does not run again.</summary>
     [Theory]
     [InlineData(false)]
@@ -614,11 +686,16 @@ public sealed class DurableAgentRunSafetyTests
         /// <summary>What happens at a failed claim, for example the application stops.</summary>
         public Action? OnFailedClaim { get; init; }
 
-        public Task<ToolExecutionClaim> ClaimAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default)
+        /// <summary>What happens when a claim has been stored and the answer has not come back yet.</summary>
+        public Action? OnClaimed { get; init; }
+
+        public async Task<ToolExecutionClaim> ClaimAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default)
         {
             if (FailClaims-- <= 0)
             {
-                return inner.ClaimAsync(request, lease, ct);
+                var claim = await inner.ClaimAsync(request, lease, ct);
+                OnClaimed?.Invoke();
+                return claim;
             }
 
             OnFailedClaim?.Invoke();
@@ -626,6 +703,7 @@ public sealed class DurableAgentRunSafetyTests
             throw new IOException("The connection to the database broke.");
         }
 
+        public Task<bool> ReleaseAsync(string tenant, string id, Guid fence, CancellationToken ct = default) => inner.ReleaseAsync(tenant, id, fence, ct);
         public Task<ToolExecutionClaim> ClaimUndoAsync(string tenant, string id, string? actor, TimeSpan lease, CancellationToken ct = default) => inner.ClaimUndoAsync(tenant, id, actor, lease, ct);
         public Task CompleteAsync(string tenant, string id, Guid fence, ToolStoredResult result, CancellationToken ct = default) => inner.CompleteAsync(tenant, id, fence, result, ct);
         public Task MarkUncertainAsync(string tenant, string id, Guid fence, ToolExecutionFailure failure, CancellationToken ct = default) => inner.MarkUncertainAsync(tenant, id, fence, failure, ct);

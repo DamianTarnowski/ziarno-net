@@ -180,13 +180,33 @@ public sealed class WriteCallLimitTests
         Assert.Equal(expected, writes);
     }
 
-    /// <summary>A tool behind two toolboxes that writes something more through a third one makes two writes.</summary>
-    [Theory, InlineData(1, 0), InlineData(2, 1)]
-    public async Task Another_write_inside_a_tool_behind_two_toolboxes_takes_its_own_place(int max, int expected)
+    /// <summary>The same write added to one toolbox after another is one write, however many of them it goes through.</summary>
+    [Theory, InlineData(3), InlineData(5)]
+    public async Task Write_wrapped_by_many_toolboxes_is_counted_once(int toolboxes)
+    {
+        var domain = new WriteLimitFunctions();
+        AIFunction tool = domain.WriteTool();
+        for (var i = 0; i < toolboxes; i++)
+        {
+            tool = ToolboxWrite(tool);
+        }
+
+        await TurnAsync(2, tool, tool, tool);
+
+        Assert.Equal(2, domain.Writes);
+    }
+
+    /// <summary>A tool behind several toolboxes that writes something more through another one makes two writes.</summary>
+    [Theory, InlineData(1, 2, 0), InlineData(2, 2, 1), InlineData(1, 3, 0), InlineData(2, 3, 1)]
+    public async Task Another_write_inside_a_tool_behind_several_toolboxes_takes_its_own_place(int max, int toolboxes, int expected)
     {
         var domain = new WriteLimitFunctions();
         var more = ToolboxWrite(domain.WriteTool());
-        var tool = ToolboxWrite(ToolboxWrite(AIFunctionFactory.Create((CancellationToken ct) => more.InvokeAsync(new AIFunctionArguments(), ct).AsTask(), "save")));
+        AIFunction tool = AIFunctionFactory.Create((CancellationToken ct) => more.InvokeAsync(new AIFunctionArguments(), ct).AsTask(), "save");
+        for (var i = 0; i < toolboxes; i++)
+        {
+            tool = ToolboxWrite(tool);
+        }
 
         await TurnAsync(max, tool);
 

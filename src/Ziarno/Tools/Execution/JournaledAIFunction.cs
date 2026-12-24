@@ -115,21 +115,13 @@ public sealed class JournaledAIFunction : DelegatingAIFunction
         }
         else if (accepted)
         {
-            try
-            {
-                claim = await _journal.ClaimAsync(request, _options.Lease, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not (ToolExecutionException or OutOfMemoryException))
-            {
-                ex.Data[UnclaimedKey] = this;
-                throw;
-            }
+            claim = (await BeforeStartAsync(async () => await _journal.ClaimAsync(request, _options.Lease, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false))!;
         }
         else
         {
             // No step is created, but exact history written by an earlier version can still be replayed or recovered.
             if (_journal is not IExistingToolExecutionJournal existing) throw InvalidArguments();
-            claim = await existing.ClaimExistingAsync(request, _options.Lease, cancellationToken).ConfigureAwait(false) ?? throw InvalidArguments();
+            claim = await BeforeStartAsync(() => existing.ClaimExistingAsync(request, _options.Lease, cancellationToken)).ConfigureAwait(false) ?? throw InvalidArguments();
             if (claim.Action == ToolExecutionAction.Execute) throw InvalidArguments(); // Also defends against a faulty capability.
         }
         // The journal may have answered only after the approval window, the turn or the call had ended.
@@ -143,7 +135,12 @@ public sealed class JournaledAIFunction : DelegatingAIFunction
         {
             var released = await TryReleaseAsync(claim).ConfigureAwait(false);
             if (!released) onClaim?.Invoke(false);
-            cancellationToken.ThrowIfCancellationRequested();
+            if (cancellationToken.IsCancellationRequested)
+            {
+                var cancelled = new OperationCanceledException(cancellationToken);
+                throw released ? ToolStart.Missed(cancelled, this) : cancelled;
+            }
+
             throw released ? new ToolDraftException(reason) : new ToolExecutionException(ToolExecutionErrorKind.Uncertain);
         }
         if (!claim.Snapshot.Request.HasSameIdentity(request)) throw new ToolExecutionException(ToolExecutionErrorKind.Conflict);
@@ -157,14 +154,19 @@ public sealed class JournaledAIFunction : DelegatingAIFunction
         };
     }
 
-    private const string UnclaimedKey = "ziarno.tool.unclaimed";
-
-    /// <summary>
-    /// Whether the journal of <paramref name="tool"/> threw before it accepted the call, so the tool did not start. If the journal did store the step,
-    /// it decides about it later. A journaled call made inside a running tool says nothing about that tool.
-    /// </summary>
-    internal static bool IsUnclaimed(Exception error, AIFunction tool) =>
-        error.Data[UnclaimedKey] is { } function && ReferenceEquals(function, tool.GetService(typeof(JournaledAIFunction)));
+    /// <summary>A question to the journal about a call that has not started. Its own answer (<see cref="ToolExecutionException"/>) is not a failure.</summary>
+    private async Task<ToolExecutionClaim?> BeforeStartAsync(Func<Task<ToolExecutionClaim?>> claim)
+    {
+        try
+        {
+            return await claim().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not (ToolExecutionException or OutOfMemoryException))
+        {
+            ToolStart.Missed(ex, this);
+            throw;
+        }
+    }
 
     /// <summary>Withdraws a claim whose write did not start. False when the journal still has the step, which is then uncertain.</summary>
     private async Task<bool> TryReleaseAsync(ToolExecutionClaim claim)
@@ -353,7 +355,7 @@ public sealed class JournaledAIFunction : DelegatingAIFunction
         }
         catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested && failure != ToolExecutionFailure.PersistenceFailure)
         {
-            ex.Data.Remove(UnclaimedKey);   // from a call of this tool inside itself; this one has started
+            ToolStart.Happened(ex, this);
             await MarkUncertainAsync(request, fence, ToolExecutionFailure.Canceled).ConfigureAwait(false);
             throw;
         }
