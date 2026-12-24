@@ -1375,8 +1375,7 @@ namespace Ziarno.Agents
             var now = _time.GetUtcNow().ToUniversalTime();
             var limits = run.Limits;
             var stepCost = response.GetCost();
-            var rawCurrency = response.AdditionalProperties?.TryGetValue(ZiarnoKeys.Currency, out var cur) == true ? cur as string : null;
-            var stepCurrency = NormalizeCurrency(rawCurrency);
+            var stepCurrency = NormalizeCurrency(response.GetCurrency());
             var limitCurrency = NormalizeCurrency(limits.Currency);
             var runCurrency = NormalizeCurrency(run.Currency);
             var modelAlias = response.GetModelAlias();
@@ -2174,7 +2173,7 @@ namespace Ziarno.Agents
             int newSteps,
             IReadOnlyList<AgentRunMessageSnapshot> snapshots,
             CancellationToken ct) =>
-            AppendCheckpointAsync(run, new AgentRunCheckpoint
+            SaveAnswerAsync(run, new AgentRunCheckpoint
             {
                 ExpectedVersion = run.Version,
                 LeaseFence = fence,
@@ -2232,8 +2231,9 @@ namespace Ziarno.Agents
             string? errorCode,
             string? errorMessage,
             CancellationToken ct,
-            TurnSpending spent = default) =>
-            AppendCheckpointAsync(run, new AgentRunCheckpoint
+            TurnSpending spent = default)
+        {
+            var checkpoint = new AgentRunCheckpoint
             {
                 ExpectedVersion = run.Version,
                 LeaseFence = fence,
@@ -2253,7 +2253,9 @@ namespace Ziarno.Agents
                 TotalInputTokens = run.TotalInputTokens,
                 TotalOutputTokens = run.TotalOutputTokens,
                 StepsCompleted = run.StepsCompleted,
-            }, ct);
+            };
+            return spent.Charged ? SaveAnswerAsync(run, checkpoint, ct) : AppendCheckpointAsync(run, checkpoint, ct);
+        }
 
         /// <summary>
         /// A checkpoint says what has already happened (a charge, a tool result), so it is saved also after the caller's cancellation. The
@@ -2267,29 +2269,36 @@ namespace Ziarno.Agents
         }
 
         /// <summary>
-        /// The checkpoint of an answer that has been paid for. After an error of the store it is saved once more, because the next resume would pay for the
-        /// model again without knowing about this cost. The version of the run protects against saving it twice.
+        /// The checkpoint of a model turn that has been paid for. After an error of the store it is saved once more, because the next resume would pay for
+        /// the model again without knowing about this cost. The version of the run protects against saving it twice, and a refusal of the store (a changed
+        /// version, a lost lease) is not an error and is not repeated. After the caller's cancellation both attempts share one <see cref="SaveTimeout"/>.
         /// </summary>
         private async Task<AgentRunRecord?> SaveAnswerAsync(AgentRunRecord run, AgentRunCheckpoint checkpoint, CancellationToken callerCt)
         {
+            using var saveCts = new CancellationTokenSource(Timeout.InfiniteTimeSpan, _time);
+            using var saveLimit = callerCt.UnsafeRegister(static cts => ((CancellationTokenSource)cts!).CancelAfter(SaveTimeout), saveCts);
             try
             {
-                return await AppendCheckpointAsync(run, checkpoint, callerCt).ConfigureAwait(false);
+                return await SaveCheckpointAsync(run, checkpoint, saveCts.Token).WaitAsync(saveCts.Token).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OutOfMemoryException && !callerCt.IsCancellationRequested)
+            catch (Exception ex) when (ex is not OutOfMemoryException && !saveCts.IsCancellationRequested)
             {
                 try
                 {
-                    if (await AppendCheckpointAsync(run, checkpoint, callerCt).ConfigureAwait(false) is { } saved)
+                    if (await SaveCheckpointAsync(run, checkpoint, saveCts.Token).WaitAsync(saveCts.Token).ConfigureAwait(false) is { } saved)
                     {
                         return saved;
                     }
 
                     // The first attempt may have been saved although its answer was lost.
-                    return await _store.GetAsync(run.Tenant, run.RunId, callerCt).ConfigureAwait(false) is { } latest
-                        && latest.Version == run.Version + 1 && latest.LeaseFence == checkpoint.LeaseFence && latest.StepsCompleted == checkpoint.StepsCompleted
-                            ? latest
-                            : null;
+                    var latest = await _store.GetAsync(run.Tenant, run.RunId, saveCts.Token).WaitAsync(saveCts.Token).ConfigureAwait(false);
+                    if (latest is null || !IsSaved(latest, run, checkpoint))
+                    {
+                        return null;
+                    }
+
+                    await AuditEndAsync(latest).ConfigureAwait(false);   // the failed attempt ended before its audit event
+                    return latest;
                 }
                 catch (Exception again) when (again is not OutOfMemoryException)
                 {
@@ -2303,9 +2312,20 @@ namespace Ziarno.Agents
         private async Task<AgentRunRecord?> SaveCheckpointAsync(AgentRunRecord run, AgentRunCheckpoint checkpoint, CancellationToken cancellationToken)
         {
             var updated = await _store.AppendCheckpointAsync(run.Tenant, run.RunId, checkpoint, cancellationToken).ConfigureAwait(false);
-            if (updated is { Status: not AgentRunStatus.Running } && AuditEvents is { Enabled: true } events)
-                await events.RunAsync(updated).ConfigureAwait(false);
+            if (updated is not null) await AuditEndAsync(updated).ConfigureAwait(false);
             return updated;
+        }
+
+        /// <summary>The record is what this checkpoint makes of the run. A store takes the lease away from a run that does not go on.</summary>
+        private static bool IsSaved(AgentRunRecord latest, AgentRunRecord run, AgentRunCheckpoint checkpoint) =>
+            latest.Version == run.Version + 1 && latest.Status == checkpoint.NewStatus && latest.StepsCompleted == checkpoint.StepsCompleted
+            && latest.Steps is [.., var last] && last.Kind == checkpoint.Step.Kind
+            && (latest.LeaseFence == checkpoint.LeaseFence || latest.Status != AgentRunStatus.Running && latest.LeaseFence == Guid.Empty);
+
+        private async ValueTask AuditEndAsync(AgentRunRecord saved)
+        {
+            if (saved.Status != AgentRunStatus.Running && AuditEvents is { Enabled: true } events)
+                await events.RunAsync(saved).ConfigureAwait(false);
         }
 
         private async Task<AgentRunExecutionResult> ContendedResultAsync(AgentRunRecord fallback, bool executedAny, CancellationToken ct)

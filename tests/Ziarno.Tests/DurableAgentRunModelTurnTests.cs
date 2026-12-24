@@ -6,6 +6,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Ziarno.Activities;
 using Ziarno.Agents;
+using Ziarno.Audit;
 using Ziarno.OpenAI;
 using Ziarno.Testing;
 using Ziarno.Tools;
@@ -607,6 +608,138 @@ public sealed class DurableAgentRunModelTurnTests
         Assert.Equal((0, 1), (writes, provider.Requests.Count));
     }
 
+    /// <summary>The caller has cancelled and the database fails once: the paid answer is still saved on the second attempt.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Answer_is_saved_again_after_an_error_of_the_store_also_after_the_cancellation(bool savedBeforeTheError)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(Recorded(WriteCall));
+        using var host = Host(provider);
+        var inner = new InMemoryAgentRunStore();
+        var store = new FirstSaveStore(inner, async save =>
+        {
+            if (savedBeforeTheError) await save();
+            throw new IOException("The connection to the database broke.");
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new DurableAgentRunner(new SlowClient(Client(host).Chat("default"), stop.Cancel), store,
+            new Toolbox().Write(WriteFunction(static () => { }), trusted: true)).StartOrResumeAsync(Request(), stop.Token));
+
+        await AssertPaidAndReadyAsync(inner);
+        Assert.Equal((2, 1), (store.Saves, Assert.Single(await inner.ListRunsAsync("firma", cancellationToken: Ct)).PendingToolCalls.Count));
+    }
+
+    /// <summary>Both attempts share the time for saving: a store that fails late and then hangs does not hold the caller for twice as long.</summary>
+    [Fact]
+    public async Task Second_attempt_to_save_does_not_get_new_time_after_the_cancellation()
+    {
+        var clock = Clock();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(Recorded(WriteCall));
+        using var host = Host(provider);
+        var store = new FirstSaveStore(new InMemoryAgentRunStore(clock), _ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(6));
+            throw new IOException("The connection to the database broke.");
+        }, hangs: true);
+
+        var running = Task.Run(() => new DurableAgentRunner(new SlowClient(Client(host).Chat("default"), stop.Cancel), store, time: clock)
+            .StartOrResumeAsync(Request(), stop.Token), Ct);
+        await store.Hanging.Task.WaitAsync(Wait, Ct);
+        Assert.False(running.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(5));
+
+        await Assert.ThrowsAsync<IOException>(() => running.WaitAsync(Wait, Ct));
+        Assert.Equal(2, store.Saves);
+    }
+
+    /// <summary>A refusal of the store (the version changed, the lease was lost) is an answer and not an error.</summary>
+    [Fact]
+    public async Task Refused_save_of_an_answer_is_not_repeated()
+    {
+        await using var provider = new FaultyProvider(Recorded(FinalText));
+        using var host = Host(provider);
+        var store = new FirstSaveStore(new InMemoryAgentRunStore(), static _ => Task.FromResult<AgentRunRecord?>(null));
+
+        await new DurableAgentRunner(Client(host), store).StartOrResumeAsync(Request(), Ct);
+
+        Assert.Equal(1, store.Saves);
+    }
+
+    /// <summary>A paid turn that ends the run is saved like any other one: an answer over the cost limit, and a turn that was charged for without an answer.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Turn_that_ends_the_run_is_saved_again_after_an_error_of_the_store(bool withoutAnswer, bool savedBeforeTheError)
+    {
+        await using var provider = new FaultyProvider(withoutAnswer ? FailedAnswer() : Recorded(OpenAIAnswer));
+        using var host = OpenAIHost(provider, "USD");
+        var store = new FirstSaveStore(new InMemoryAgentRunStore(), async save =>
+        {
+            if (savedBeforeTheError) await save();
+            throw new IOException("The connection to the database broke.");
+        });
+
+        var stopped = await new DurableAgentRunner(Client(host), store).StartOrResumeAsync(Budgeted("0.000001"), Ct);
+
+        Assert.Equal((AgentRunStatus.LimitExceeded, AgentRunLimitReason.MaxTotalCost), (stopped.Run.Status, stopped.Run.LimitReason));
+        Assert.True(stopped.Run.TotalCost > 0m);
+        Assert.Equal((2, 1), (store.Saves, provider.Connections));
+    }
+
+    /// <summary>The end of a run gives one audit event, whether or not the save that failed had reached the database.</summary>
+    [Theory]
+    [InlineData(false, AgentRunStatus.Completed)]
+    [InlineData(true, AgentRunStatus.Completed)]
+    [InlineData(true, AgentRunStatus.LimitExceeded)]
+    public async Task End_of_a_run_saved_with_an_error_has_one_audit_event(bool savedBeforeTheError, AgentRunStatus expected)
+    {
+        await using var provider = new FaultyProvider(Recorded(FinalText));
+        using var host = Host(provider);
+        var sink = new AuditSink();
+        var store = new FirstSaveStore(new InMemoryAgentRunStore(), async save =>
+        {
+            if (savedBeforeTheError) await save();
+            throw new IOException("The connection to the database broke.");
+        });
+        var runner = new DurableAgentRunner(Client(host), store)
+        {
+            AuditEvents = new AiAuditEmitter([sink], Microsoft.Extensions.Logging.Abstractions.NullLogger<AiAuditEmitter>.Instance),
+        };
+
+        var result = await runner.StartOrResumeAsync(expected == AgentRunStatus.Completed ? Request() : Budgeted("0.000001"), Ct);
+
+        Assert.Equal((expected, true), (result.Run.Status, result.ExecutedAnyStep));
+        Assert.Equal(["Running", expected.ToString()], sink.Statuses);   // the start and the end of the run
+    }
+
+    /// <summary>A cost and a currency that went through JSON (a cache, a gateway of the application) are read alike.</summary>
+    [Fact]
+    public async Task Currency_as_a_JSON_value_agrees_with_the_limit_of_the_run()
+    {
+        await using var provider = new FaultyProvider(Recorded(FinalText));
+        using var host = Host(provider);
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            var response = await ask(history);
+            foreach (var key in (string[])[ZiarnoKeys.Cost, ZiarnoKeys.Currency])
+            {
+                response.AdditionalProperties![key] = System.Text.Json.JsonSerializer.SerializeToElement(response.AdditionalProperties[key]);
+            }
+
+            return response;
+        });
+
+        var run = (await new DurableAgentRunner(client, new InMemoryAgentRunStore()).StartOrResumeAsync(Budgeted("10"), Ct)).Run;
+
+        Assert.Equal((AgentRunStatus.Completed, "USD"), (run.Status, run.Currency));
+        Assert.True(run.TotalCost > 0m);
+    }
+
     /// <summary>Recording the usage takes longer than the store has for saving; the time for saving starts only after it.</summary>
     [Fact]
     public async Task Slow_accounting_of_a_cancelled_call_does_not_use_up_the_time_for_saving()
@@ -1010,6 +1143,49 @@ public sealed class DurableAgentRunModelTurnTests
 
             Saving.TrySetResult();
             return new TaskCompletionSource<AgentRunRecord?>().Task;
+        }
+    }
+
+    /// <summary>The first save goes through <c>first</c>; the next ones reach the store, or hang and ignore the cancellation.</summary>
+    private sealed class FirstSaveStore(IAgentRunStore inner, Func<Func<Task<AgentRunRecord?>>, Task<AgentRunRecord?>> first, bool hangs = false)
+        : DelegatingAgentRunStore(inner)
+    {
+        private int _saves;
+
+        public int Saves => Volatile.Read(ref _saves);
+
+        public TaskCompletionSource Hanging { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override Task<AgentRunRecord?> AppendCheckpointAsync(string tenant, string runId, AgentRunCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        {
+            Task<AgentRunRecord?> Save() => base.AppendCheckpointAsync(tenant, runId, checkpoint, cancellationToken);
+            if (Interlocked.Increment(ref _saves) == 1)
+            {
+                return first(Save);
+            }
+
+            if (!hangs)
+            {
+                return Save();
+            }
+
+            Hanging.TrySetResult();
+            return new TaskCompletionSource<AgentRunRecord?>().Task;
+        }
+    }
+
+    private sealed class AuditSink : IAiAuditSink
+    {
+        public List<string?> Statuses { get; } = [];
+
+        public ValueTask RecordAsync(AiAuditEvent auditEvent, CancellationToken cancellationToken)
+        {
+            if (auditEvent.Type == "agent.run")
+            {
+                Statuses.Add(auditEvent.Document.GetProperty("result").GetProperty("status").GetString());
+            }
+
+            return ValueTask.CompletedTask;
         }
     }
 
