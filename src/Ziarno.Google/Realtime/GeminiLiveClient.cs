@@ -112,8 +112,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     private readonly Lock _translatorLock = new();
     private readonly Queue<RealtimeServerMessage> _ready = new();   // read but not handed over yet; outlives a reader that stops at a call
     private readonly List<(byte[] Data, int Rate)> _manualAudio = [];
-    private readonly List<string> _pendingText = [];
-    private readonly List<(string CallId, JsonObject Response)> _pendingResults = [];
+    private readonly List<(PendingItem? Item, string Text)> _pendingText = [];
+    private readonly List<(PendingItem Item, string CallId, JsonObject Response)> _pendingResults = [];
     private ClientWebSocket? _socket;
     private TaskCompletionSource _swapped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _manualBytes;
@@ -307,7 +307,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 await ItemAsync(create.Item, cancellationToken).ConfigureAwait(false);
                 return;
             case CreateResponseRealtimeClientMessage response:
-                await FlushAsync(TakeResults(force: true), TakeText(response.Instructions), cancellationToken).ConfigureAwait(false);
+                await FlushAsync(TakeResults(force: true), TakeText(response.Instructions), Volatile.Read(ref _stops), cancellationToken).ConfigureAwait(false);
                 return;
             case CancelResponseRealtimeClientMessage cancel:
                 bool cancelled;
@@ -440,11 +440,19 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
         IEnumerable<JsonObject> Chunks() => audio.Select(chunk => GeminiLiveProtocol.Audio(chunk.Data, chunk.Rate));
     }
 
+    /// <summary>What an item adds to the next message. When its images could not be sent, the rest of the item must not go out either.</summary>
+    private sealed class PendingItem
+    {
+        public bool Withdrawn { get; set; }   // under _state
+    }
+
     private async Task ItemAsync(RealtimeConversationItem item, CancellationToken cancellationToken)
     {
         var role = item.Role ?? ChatRole.User;
-        List<string> texts = [];
-        List<(string CallId, JsonObject Response)> results = [];
+        var pending = new PendingItem();
+        var stops = Volatile.Read(ref _stops);   // a stop from now on concerns the whole item, also the results that go out after its images
+        List<(PendingItem? Item, string Text)> texts = [];
+        List<(PendingItem Item, string CallId, JsonObject Response)> results = [];
         List<Func<JsonObject>> media = [];
         foreach (var content in item.Contents)
         {
@@ -462,10 +470,10 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                         break;
                     }
 
-                    results.Add((result.CallId, GeminiLiveProtocol.FunctionResponse(result, name)));
+                    results.Add((pending, result.CallId, GeminiLiveProtocol.FunctionResponse(result, name)));
                     break;
                 case TextContent text when role == ChatRole.User:
-                    texts.Add(text.Text);
+                    texts.Add((pending, text.Text));
                     break;
                 case DataContent data when data.HasTopLevelMediaType("audio") && role == ChatRole.User:
                     media.Add(() => Audio(data));
@@ -492,23 +500,26 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
         {
             try
             {
-                await SendEventsAsync(() => [.. media.Select(node => node())], cancellationToken).ConfigureAwait(false);
+                await SendEventsAsync(() => [.. media.Select(node => node())], cancellationToken, stops: stops).ConfigureAwait(false);
             }
             catch
             {
                 lock (_state)
                 {
-                    texts.ForEach(text => _pendingText.Remove(text));   // a question without its image must not get attached to the next one
+                    // A question without its image must not go out: neither with the next one nor with a request for a response that has already taken it.
+                    pending.Withdrawn = true;
+                    _pendingText.RemoveAll(text => text.Item == pending);
+                    _pendingResults.RemoveAll(result => result.Item == pending);
                 }
 
                 throw;
             }
         }
 
-        await FlushAsync(TakeResults(force: false), text: "", cancellationToken).ConfigureAwait(false);
+        await FlushAsync(TakeResults(force: false), [], stops, cancellationToken).ConfigureAwait(false);
     }
 
-    private List<(string CallId, JsonObject Response)> TakeResults(bool force)
+    private List<(PendingItem Item, string CallId, JsonObject Response)> TakeResults(bool force)
     {
         lock (_state)
         {
@@ -517,39 +528,45 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 return [];
             }
 
-            List<(string CallId, JsonObject Response)> results = [.. _pendingResults];
+            List<(PendingItem Item, string CallId, JsonObject Response)> results = [.. _pendingResults];
             _pendingResults.Clear();
             return results;
         }
     }
 
-    private string TakeText(string? instructions)
+    private List<(PendingItem? Item, string Text)> TakeText(string? instructions)
     {
         lock (_state)
         {
-            var parts = new List<string>();
+            List<(PendingItem? Item, string Text)> texts = [.. _pendingText];
+            _pendingText.Clear();
             if (!string.IsNullOrWhiteSpace(instructions))
             {
-                parts.Add(instructions);
+                texts.Insert(0, (null, instructions));
             }
 
-            parts.AddRange(_pendingText);
-            _pendingText.Clear();
-            return string.Join("\n\n", parts);
+            return texts;
         }
     }
 
     /// <summary>The tool results and the text that the model is to answer, as one message.</summary>
-    private async Task FlushAsync(List<(string CallId, JsonObject Response)> results, string text, CancellationToken cancellationToken)
+    private async Task FlushAsync(
+        List<(PendingItem Item, string CallId, JsonObject Response)> results, List<(PendingItem? Item, string Text)> texts, int stops, CancellationToken cancellationToken)
     {
         if (Wanted().Count > 0)
         {
-            await SendEventsAsync(Wanted, cancellationToken).ConfigureAwait(false);
+            await SendEventsAsync(Wanted, cancellationToken, stops: stops).ConfigureAwait(false);
         }
 
-        // Asked again right before sending: a call can be cancelled while its result waits for the others, for the connection or for earlier messages.
+        // Asked again right before sending: a call or an item can be cancelled while this message waits for the connection or for earlier messages.
         IReadOnlyList<JsonObject> Wanted()
         {
+            lock (_state)
+            {
+                results.RemoveAll(r => r.Item.Withdrawn);
+                texts.RemoveAll(t => t.Item is { Withdrawn: true });
+            }
+
             foreach (var cancelled in results.FindAll(r => _translator.IsCancelled(r.CallId)))
             {
                 LogResultDropped(_logger, _endpoint.ProviderName, _model, cancelled.CallId);
@@ -562,7 +579,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 nodes.Add(GeminiLiveProtocol.ToolResponse([.. results.Select(r => (JsonObject)r.Response.DeepClone())]));
             }
 
-            if (text.Length > 0)
+            if (string.Join("\n\n", texts.Select(t => t.Text)) is { Length: > 0 } text)
             {
                 nodes.Add(GeminiLiveProtocol.Text(text));
             }
@@ -614,16 +631,18 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     /// The push-to-talk buffer: handles the message without a connection, or returns false. Skipped while the settings are being changed, because only
     /// the new mode decides what happens to the message.
     /// </param>
-    private async Task SendEventsAsync(Func<IReadOnlyList<JsonObject>> current, CancellationToken cancellationToken, Func<bool>? local = null)
+    /// <param name="stops">The number of stops when the application gave the message; the current one by default.</param>
+    private async Task SendEventsAsync(
+        Func<IReadOnlyList<JsonObject>> current, CancellationToken cancellationToken, Func<bool>? local = null, int? stops = null)
     {
         var deadline = DateTimeOffset.UtcNow + ReconnectWait;   // together with the wait for the earlier messages
-        var stops = Volatile.Read(ref _stops);
+        var before = stops ?? Volatile.Read(ref _stops);
         await _sendOrder.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (local is null || Volatile.Read(ref _changingSettings) || !local())
             {
-                await SendInTurnAsync(current, deadline, stops, cancellationToken).ConfigureAwait(false);
+                await SendInTurnAsync(current, deadline, before, cancellationToken).ConfigureAwait(false);
             }
         }
         finally

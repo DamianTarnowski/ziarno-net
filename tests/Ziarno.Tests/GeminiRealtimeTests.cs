@@ -1694,9 +1694,11 @@ public sealed class GeminiRealtimeTests
         Assert.Equal(["video", "video", "Co to?"], Sent(server.Connections[1]));
     }
 
-    /// <summary>A cancelled question with an image leaves no text that would get attached to the next one.</summary>
-    [Fact]
-    public async Task Cancelled_question_with_images_leaves_no_text_behind()
+    /// <summary>A cancelled question with an image leaves no text: neither for the next question nor in a request for a response that has already taken it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cancelled_question_with_images_leaves_no_text_behind(bool asked)
     {
         var (changing, release) = (Signal(), Signal());
         await using var server = ServerWithHeldChange(changing, release);
@@ -1706,16 +1708,78 @@ public sealed class GeminiRealtimeTests
         await changing.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var cancelled = session.SendAsync(QuestionWithImages("Anulowane"), cancel.Token);
+        var early = asked ? session.SendAsync(new CreateResponseRealtimeClientMessage(), Ct) : Task.CompletedTask;
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled.WaitAsync(TimeSpan.FromSeconds(5), Ct));
 
         await session.SendAsync(RealtimeLiveText("Zostaje"), Ct);
         var kept = session.SendAsync(new CreateResponseRealtimeClientMessage(), Ct);
         release.SetResult();
-        await Task.WhenAll(update, kept).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        await Task.WhenAll(update, early, kept).WaitAsync(TimeSpan.FromSeconds(10), Ct);
 
         await WaitUntilAsync(() => Sent(server.Connections[1]).Count > 0);
         Assert.Equal(["Zostaje"], Sent(server.Connections[1]));
+    }
+
+    /// <summary>An item with an image and a tool result is one whole: cancelled and sent again, it gives the result once; a stop silences the answer to it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Item_with_an_image_and_a_tool_result_is_cancelled_or_stopped_as_a_whole(bool stopped)
+    {
+        var lines = FixtureLines("gemini-live-tool-call.jsonl").Skip(1).ToList();
+        var firstTurn = lines.FindIndex(l => l.Contains("\"sessionResumptionUpdate\"")) + 1;
+        var (changing, release) = (Signal(), Signal());
+        await using var server = ServerWithHeldChange(changing, release, script: async (connection, ct) =>
+        {
+            if (connection.Index == 0)
+            {
+                await connection.SendAsync(lines.Take(firstTurn), ct);
+            }
+            else
+            {
+                await connection.ReceiveUntilAsync(m => m["toolResponse"] is not null, ct);
+                await connection.SendAsync(lines.Skip(firstTurn), ct);
+            }
+        });
+        using var provider = Host(server.Port, vertex: true);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var seen = new ConcurrentQueue<RealtimeServerMessage>();
+        var reading = ReadInBackground(session, seen, stop.Token);
+        List<string?> Done() => [.. seen.OfType<ResponseCreatedRealtimeServerMessage>().Where(m => m.Type == RealtimeServerMessageType.ResponseDone).Select(m => m.Status)];
+        await WaitUntilAsync(() => Done().Count == 1);
+        await Task.Delay(100, Ct);   // the resumption handle comes right after the turn
+        var update = session.SendAsync(NewInstructions, Ct);
+        await changing.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        CreateConversationItemRealtimeClientMessage Item() => new(new RealtimeConversationItem(
+            [new DataContent(new byte[] { 1 }, "image/png"), new FunctionResultContent("call_122739", "17 stopni")], role: ChatRole.User));
+
+        var sending = session.SendAsync(Item(), cancel.Token);
+        if (stopped)
+        {
+            await session.SendAsync(new CancelResponseRealtimeClientMessage(), Ct);
+        }
+        else
+        {
+            await cancel.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+            sending = session.SendAsync(Item(), Ct);
+        }
+
+        release.SetResult();
+        await Task.WhenAll(update, sending).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        await WaitUntilAsync(() => Done().Count == 2);
+        Assert.Equal(["completed", stopped ? "cancelled" : "completed"], Done());
+        lock (server.Connections[1].Received)
+        {
+            Assert.Single(server.Connections[1].Received.Where(m => m["toolResponse"] is not null).SelectMany(m => m["toolResponse"]!["functionResponses"]!.AsArray()));
+        }
+
+        await stop.CancelAsync();
+        await reading;
     }
 
     /// <summary>Audio without a sample rate gets the one from the settings it reaches the provider with, not the one from before the change.</summary>
