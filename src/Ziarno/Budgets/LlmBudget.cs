@@ -445,7 +445,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
                     _spent[key] = counter = new Counter();
                 }
 
-                counter.Add(estimate, request.Currency);
+                counter.Add(estimate, request.Currency, request.CostUnknown ? 1 : 0);
             }
 
             var id = Guid.NewGuid();
@@ -461,8 +461,12 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
     private sealed class Counter
     {
         private readonly Dictionary<string, (decimal Spent, decimal Settled)> _amounts = new(StringComparer.OrdinalIgnoreCase);
+        private int _unknown;   // pending reservations without an estimate: their cost is still to come, so they already hold the currency
 
-        /// <summary>Currency of the first amount; a counter back at zero takes the currency of the next one.</summary>
+        /// <summary>
+        /// Currency of the first amount or of the first reservation with an unknown cost; a counter that is back at zero and has no such reservation
+        /// pending takes the currency of the next one.
+        /// </summary>
         public string? Currency { get; private set; }
 
         /// <summary>Spending in the currency of the counter, with pending reservations.</summary>
@@ -471,15 +475,21 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
         public decimal Spent(string currency) => _amounts.GetValueOrDefault(currency).Spent;
 
         /// <summary>Whether an amount in this currency can count against the limit.</summary>
-        public bool Accepts(string currency) => Total == 0m || string.Equals(Currency, currency, StringComparison.OrdinalIgnoreCase);
+        public bool Accepts(string currency) => IsFree || string.Equals(Currency, currency, StringComparison.OrdinalIgnoreCase);
 
-        public void Add(decimal delta, string currency)
+        private bool IsFree => Total == 0m && _unknown == 0;
+
+        /// <param name="delta">Change of the spending.</param>
+        /// <param name="currency">Currency of the change.</param>
+        /// <param name="unknown">1: a reservation with an unknown cost starts, -1: it ends, 0: an ordinary change.</param>
+        public void Add(decimal delta, string currency, int unknown = 0)
         {
-            if (Total == 0m && delta > 0m)
+            if (IsFree && (delta > 0m || unknown > 0))
             {
                 Currency = currency;
             }
 
+            _unknown = Math.Max(0, _unknown + unknown);   // the counter may have been created anew after a person was deleted
             var amount = _amounts.GetValueOrDefault(currency);
             _amounts[currency] = amount with { Spent = Math.Max(0m, amount.Spent + delta) };
         }
@@ -559,7 +569,8 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
                     reservation.Request.Currency,
                     trackAlerts,
                     restoredLimits,
-                    withUser: active.User is not null);
+                    withUser: active.User is not null,
+                    closesUnknown: reservation.Request.CostUnknown);
                 return (BudgetSettlement.Settled, crossings);
             }
 
@@ -598,7 +609,8 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
                 reservation.Request.Currency,
                 trackAlerts,
                 restoredLimits,
-                withUser: !userDeleted);
+                withUser: !userDeleted,
+                closesUnknown: pending && reserved.Reservation.Request.CostUnknown);
             return (pending ? BudgetSettlement.Settled : BudgetSettlement.SettledWithoutReservation, durableCrossings);
         }
     }
@@ -611,7 +623,8 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
         string currency,
         bool trackAlerts,
         BudgetLimits? restoredLimits,
-        bool withUser)
+        bool withUser,
+        bool closesUnknown)
     {
         List<BudgetCounterSnapshot>? snapshots = null;
         foreach (var (key, max, counter) in state.Entries)
@@ -621,7 +634,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             // during the call may have new counters by now: the old reservation is not in them.
             if (_spent.TryGetValue(key, out var spending) && (withUser || key.Scope != "user"))
             {
-                spending.Add(delta, currency);
+                spending.Add(delta, currency, closesUnknown ? -1 : 0);
                 if (trackAlerts)
                 {
                     var settled = spending.Settle(actualCost, currency);
@@ -929,7 +942,8 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
                     _expired[id] = (active.Tenant, active.User);
                 }
 
-                Apply(state, -Math.Max(0, request.EstimatedCost), 0m, request.Subject, request.Currency, trackAlerts: false, null, withUser: active.User is not null);
+                Apply(state, -Math.Max(0, request.EstimatedCost), 0m, request.Subject, request.Currency, trackAlerts: false, null,
+                    withUser: active.User is not null, closesUnknown: request.CostUnknown);
             }
         }
 

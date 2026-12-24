@@ -484,6 +484,58 @@ public sealed class BudgetTests
     [InlineData("scope:", "a", false)]
     public void Cost_scope_key_belongs_to_its_tenant(string key, string tenant, bool expected) => Assert.Equal(expected, BudgetTier.BelongsTo(key, tenant));
 
+    /// <summary>
+    /// A voice session has no estimate, but its cost will come: until it is settled, the counter with a limit keeps the currency of that session.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task First_reservation_binds_the_currency_also_without_an_estimate(bool knownEstimate)
+    {
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m));
+        var voice = new BudgetRequest(new BudgetSubject("a"), "voice", "m", knownEstimate ? 1m : 0m, "USD") { CostUnknown = !knownEstimate };
+        var other = new BudgetRequest(voice.Subject, "chat", "m", 1m, "PLN");
+        var first = await budget.ReserveAsync(voice, Ct);
+        var second = await budget.ReserveAsync(voice, Ct);
+
+        await Refused(other);
+        await budget.SettleAsync(first, 0m, Ct);
+        await Refused(other);   // the second session is still open
+        await budget.SettleAsync(second, 10m, Ct);
+
+        Assert.Equal(10m, budget.Spent("a").Today);
+        Assert.Equal(LlmErrorKind.BudgetExceeded, (await Assert.ThrowsAsync<LlmException>(() => budget.ReserveAsync(voice, Ct).AsTask())).Kind);
+
+        async Task Refused(BudgetRequest request) =>
+            Assert.Equal(LlmErrorKind.InvalidRequest, (await Assert.ThrowsAsync<LlmException>(() => budget.ReserveAsync(request, Ct).AsTask())).Kind);
+    }
+
+    /// <summary>Once no such reservation is open and nothing was spent, or the call was free from the start, any currency may come next.</summary>
+    [Theory]
+    [InlineData("free")]
+    [InlineData("settled at zero")]
+    [InlineData("expired")]
+    public async Task Counter_without_money_or_open_unknown_costs_takes_any_currency(string first)
+    {
+        var time = new Clock(new DateTimeOffset(2026, 9, 10, 12, 0, 0, TimeSpan.Zero));
+        ILlmBudget budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m), time);
+        var request = new BudgetRequest(new BudgetSubject("a"), "voice", "m", 0m, "USD") { CostUnknown = first != "free", TimeToLive = TimeSpan.FromMinutes(5) };
+        var reservation = await budget.ReserveAsync(request, Ct);
+        if (first == "settled at zero")
+        {
+            await budget.SettleAsync(reservation, 0m, Ct);
+        }
+        else if (first == "expired")
+        {
+            Assert.NotNull(budget.ExportDurableState(reservation));
+            time.Now += TimeSpan.FromMinutes(6);
+        }
+
+        await budget.SettleAsync(await budget.ReserveAsync(new BudgetRequest(request.Subject, "chat", "m", 1m, "PLN"), Ct), 1m, Ct);
+
+        Assert.Equal(1m, ((InMemoryLlmBudget)budget).Spent("a").Today);
+    }
+
     /// <summary>A blank user means a call without a user everywhere, also in a copy of the payer.</summary>
     [Fact]
     public void Blank_user_is_no_user()

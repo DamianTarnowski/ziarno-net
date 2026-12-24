@@ -11,6 +11,7 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 - Two streamed calls of one function without arguments, from a compatible server that sends ids but no index, are both kept. The second one used to be lost.
 - An amount with a sign before a date or another amount, such as `+1500.00 24.12.2026`, is no longer masked as a phone number.
 - A batch sent without a payer no longer charges whoever collects its results, also when that process has a `BudgetOptions.DefaultSubject` or an open `LlmBudget.For`. The cost is then in records without a tenant and outside the budget, and the log has a warning. Send batches inside `LlmBudget.For`, or set `DefaultSubject` in the process that sends them.
+- The in-memory budget keeps the currency of a limit also for a call whose cost is not known yet, such as an open voice conversation. A call in another currency used to get in, and a part of the spending then did not count against the limit.
 
 ## 0.2.0 (2026-12-24)
 

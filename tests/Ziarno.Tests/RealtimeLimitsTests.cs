@@ -197,16 +197,23 @@ public sealed class RealtimeLimitsTests
         Assert.Equal(opens ? 1 : 0, provider.Opened);
     }
 
-    /// <summary>Another call took the counter in its own currency during the conversation, so the next answer could not be recorded.</summary>
+    /// <summary>
+    /// An open conversation keeps the counter in its currency. The counter of the next day starts empty, and another call can take it in its own
+    /// currency, so the next answer could not be recorded.
+    /// </summary>
     [Fact]
     public async Task Counter_taken_by_another_currency_ends_the_conversation_after_the_answer()
     {
         var provider = new ChannelProvider();
-        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m));
+        var clock = new BudgetClock();
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m), clock);
         await using var host = Host(provider, o => o.Models["rt"].Pricing!.Currency = "PLN", s => s.AddSingleton<ILlmBudget>(budget));
         using var payer = LlmBudget.For(Payer);
         await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
-        await budget.SettleAsync(await budget.ReserveAsync(new BudgetRequest(Payer, "chat", "m", 1m, "USD"), Ct), 1m, Ct);
+        var chat = new BudgetRequest(Payer, "chat", "m", 1m, "USD");
+        Assert.Equal(LlmErrorKind.InvalidRequest, (await Assert.ThrowsAsync<LlmException>(() => budget.ReserveAsync(chat, Ct).AsTask())).Kind);
+        clock.Now = clock.Now.AddDays(1);
+        await budget.SettleAsync(await budget.ReserveAsync(chat, Ct), 1m, Ct);
 
         provider.Emit(ResponseDone(outputTokens: 1000));
         var messages = await ReadAsync(session).WaitAsync(TimeSpan.FromSeconds(20), Ct);
@@ -486,6 +493,13 @@ public sealed class RealtimeLimitsTests
         await reader.WaitAsync(TimeSpan.FromSeconds(20), Ct);
 
         Assert.Equal([0m], budget.Settled);
+    }
+
+    private sealed class BudgetClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 9, 10, 12, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private sealed class HookedTime : TimeProvider
