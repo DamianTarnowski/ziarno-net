@@ -1,6 +1,6 @@
 using Ziarno.Batch;
 
-#pragma warning disable ZIARNO028 // Sprawdzamy dopasowanie manifestu bez połączenia z dostawcą.
+#pragma warning disable ZIARNO028   // matching a manifest, without a connection to the provider
 
 namespace Ziarno.Tests;
 

@@ -99,6 +99,9 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
     private readonly ILogger _logger;
     private static readonly TimeSpan StartedFrameGrace = TimeSpan.FromSeconds(5);
 
+    /// <summary>How long a frame may wait for a server that takes nothing; a dead network path is found sooner by the connection itself.</summary>
+    internal TimeSpan FrameTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly Lock _stateLock = new();
     private readonly Queue<RealtimeServerMessage> _ready = new();   // read but not handed over yet; outlives a reader that stops at a call
@@ -295,18 +298,20 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
         }
 
         var kept = (update.MessageId, options);
-        lock (_options)
-        {
-            _options.Add(kept);
-            if (_options.Count > MaxKeptUpdates)
-            {
-                _options.RemoveAt(0);
-            }
-        }
-
         try
         {
-            await SendEventsAsync(message, cancellationToken).ConfigureAwait(false);
+            // Settings that wait for another message to go out are not in force yet; the answer to these may come before the send returns.
+            await SendEventsAsync(message, cancellationToken, () =>
+            {
+                lock (_options)
+                {
+                    _options.Add(kept);
+                    if (_options.Count > MaxKeptUpdates)
+                    {
+                        _options.RemoveAt(0);
+                    }
+                }
+            }).ConfigureAwait(false);
         }
         catch
         {
@@ -322,7 +327,8 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
         }
     }
 
-    private async Task SendEventsAsync(RealtimeClientMessage message, CancellationToken cancellationToken)
+    /// <summary>Sends the events of a message; <paramref name="sending"/> runs when its turn comes, right before it goes out.</summary>
+    private async Task SendEventsAsync(RealtimeClientMessage message, CancellationToken cancellationToken, Action? sending = null)
     {
         foreach (var raw in OpenAIRealtimeProtocol.ClientEvents(message))
         {
@@ -351,7 +357,8 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
 
             try
             {
-                await SendEventAsync(node, cancellationToken).ConfigureAwait(false);
+                await SendEventAsync(node, cancellationToken, sending).ConfigureAwait(false);
+                sending = null;
             }
             catch when (create)
             {
@@ -392,15 +399,17 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
         return copy;
     }
 
-    private async Task SendEventAsync(JsonObject node, CancellationToken cancellationToken)
+    private async Task SendEventAsync(JsonObject node, CancellationToken cancellationToken, Action? sending = null)
     {
         var bytes = Encoding.UTF8.GetBytes(node.ToJsonString());
         await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            sending?.Invoke();
+
             // Cancelling a send in progress aborts the whole connection, which cannot be resumed. A caller that gives up (a muted microphone)
             // must not end the conversation, so a started frame gets a moment to finish.
-            using var limit = new CancellationTokenSource();
+            using var limit = new CancellationTokenSource(FrameTimeout);
             await using var grace = cancellationToken.Register(() => limit.CancelAfter(StartedFrameGrace));
             await _socket.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, limit.Token).ConfigureAwait(false);
         }
@@ -408,7 +417,7 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
         {
             throw new OperationCanceledException(ex.Message, ex, cancellationToken);
         }
-        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException)
+        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException or OperationCanceledException)
         {
             throw new LlmException(
                 LlmErrorKind.Unavailable,

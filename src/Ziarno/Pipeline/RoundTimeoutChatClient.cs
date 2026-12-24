@@ -19,8 +19,9 @@ internal sealed class RoundTimeoutChatClient(IChatClient innerClient, TimeSpan t
     public override async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
-        using var round = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        round.CancelAfter(timeout);
+        using var deadline = new CancellationTokenSource(timeout);
+        using var round = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        AttemptDeadline.Set(deadline.Token);
         try
         {
             return await base.GetResponseAsync(messages, options, round.Token).ConfigureAwait(false);
@@ -34,7 +35,10 @@ internal sealed class RoundTimeoutChatClient(IChatClient innerClient, TimeSpan t
     public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        using var round = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var deadline = new CancellationTokenSource();
+        using var round = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        AttemptDeadline.Set(deadline.Token);
+        var finished = false;
         var left = timeout;   // only the time spent waiting for the model: a slow reader of the stream is not a slow model
         var updates = base.GetStreamingResponseAsync(messages, options, round.Token).GetAsyncEnumerator(round.Token);
         try
@@ -49,15 +53,15 @@ internal sealed class RoundTimeoutChatClient(IChatClient innerClient, TimeSpan t
                     if (usedUp)
                     {
                         // The provider is still asked once: it ends with the usage it has received, or with the end of a finished answer.
-                        await round.CancelAsync().ConfigureAwait(false);
+                        await deadline.CancelAsync().ConfigureAwait(false);
                     }
                     else
                     {
-                        round.CancelAfter(left);
+                        deadline.CancelAfter(left);
                     }
 
                     hasNext = await updates.MoveNextAsync().ConfigureAwait(false);
-                    round.CancelAfter(System.Threading.Timeout.InfiniteTimeSpan);
+                    deadline.CancelAfter(System.Threading.Timeout.InfiniteTimeSpan);
                     left -= Stopwatch.GetElapsedTime(waiting);
                 }
                 catch (Exception ex) when (Expired(ex, round, cancellationToken))
@@ -70,9 +74,10 @@ internal sealed class RoundTimeoutChatClient(IChatClient innerClient, TimeSpan t
                     yield break;
                 }
 
-                if (usedUp && !cancellationToken.IsCancellationRequested)
+                finished |= updates.Current.FinishReason is not null;
+                if (usedUp && !finished && !cancellationToken.IsCancellationRequested)
                 {
-                    throw Timeout(new OperationCanceledException(round.Token));   // a client that does not look at its token
+                    throw Timeout(AttemptDeadline.Ended(round.Token, updates.Current));   // a client that does not look at its token
                 }
 
                 yield return updates.Current;

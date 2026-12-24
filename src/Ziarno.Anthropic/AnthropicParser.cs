@@ -377,15 +377,20 @@ internal sealed class AnthropicSegment
         }
 
         var reason = root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null;
+        throw Charged(
+            new LlmException(LlmErrorKind.ServerError, $"{provider} ({model}): {reason ?? "the response has no content."}", provider, model) { ProviderMessage = reason }, root);
+    }
+
+    /// <summary>Adds the usage given next to an error: an answer that cannot be used can still be charged for.</summary>
+    public static LlmException Charged(LlmException error, JsonElement root)
+    {
         var billed = new AnthropicSegment();
         if (root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
         {
-            billed.ReadUsage(JsonNode.Parse(usage.GetRawText()));   // an answer that cannot be used can still be charged for
+            billed.ReadUsage(JsonNode.Parse(usage.GetRawText()));
         }
 
-        throw BilledUsage.Attach(
-            new LlmException(LlmErrorKind.ServerError, $"{provider} ({model}): {reason ?? "the response has no content."}", provider, model) { ProviderMessage = reason },
-            AnthropicChatClient.SegmentUsage(billed));
+        return BilledUsage.Attach(error, AnthropicChatClient.SegmentUsage(billed));
     }
 
     public static AnthropicSegment FromJson(JsonElement root)

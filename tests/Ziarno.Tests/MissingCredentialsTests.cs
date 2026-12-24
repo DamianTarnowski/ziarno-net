@@ -95,7 +95,7 @@ public sealed class MissingCredentialsTests : IDisposable
         Assert.Equal([MissingKey], error.Failures);
     }
 
-#pragma warning disable ZIARNO026 // Publiczny potok czatu pod eksperymentalnym rejestrem.
+#pragma warning disable ZIARNO026   // the activity registry is experimental
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

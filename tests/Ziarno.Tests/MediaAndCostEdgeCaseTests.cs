@@ -39,9 +39,10 @@ public sealed class MediaAndCostEdgeCaseTests
         },
     }.ToJsonString();
 
-    private static ServiceProvider VideoHost(string url)
+    private static ServiceProvider VideoHost(string url, Action<IServiceCollection>? configure = null)
     {
         var services = new ServiceCollection();
+        configure?.Invoke(services);
         services.AddZiarno(o =>
         {
             o.Retry.MaxRetries = 0;
@@ -136,6 +137,66 @@ public sealed class MediaAndCostEdgeCaseTests
         await Assert.ThrowsAnyAsync<Exception>(() => GenerateAsync(host));
 
         Assert.Single(upstream.Requests);
+    }
+
+    /// <summary>Google hands the clip over to its storage: the key, and what a gateway adds to each request, stay with the provider.</summary>
+    [Fact]
+    public async Task Clip_from_the_storage_is_downloaded_without_any_key()
+    {
+        byte[] clip = [0, 0, 0, 24, .. "ftypmp42"u8, 0, 0, 0, 0, .. "mp42isom"u8];
+        using var network = new Network(request => request.RequestUri!.Host == "storage.example.com"
+            ? new(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(clip) }
+            : request.RequestUri.AbsolutePath.Contains("files", StringComparison.Ordinal) ? Redirect()
+            : new(System.Net.HttpStatusCode.OK) { Content = new StringContent(request.Method == HttpMethod.Post ? $$"""{"name":"{{Operation}}"}""" : VeoDone("v1beta/files/clip-1:download?alt=media")) });
+        await using var host = VideoHost("https://gateway.example.com/", s => s.AddHttpClient("ziarno-g", c => c.DefaultRequestHeaders.Add("X-Gateway-Key", "secret-1"))
+            .ConfigurePrimaryHttpMessageHandler(() => network).AddHttpMessageHandler(() => new GatewayKey()));
+
+        Assert.Equal(clip, (await GenerateAsync(host)).PrimaryVideo.Data.ToArray());
+
+        var stored = Assert.Single(network.Requests, r => r.StartsWith("https://storage.example.com", StringComparison.Ordinal));
+        Assert.DoesNotContain("secret", stored, StringComparison.Ordinal);
+        Assert.DoesNotContain("test-key", stored, StringComparison.Ordinal);
+        Assert.All(network.Requests.Where(r => r != stored), r => Assert.Contains("secret-2", r, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Address_of_a_redirect_with_a_signature_does_not_reach_the_error_message()
+    {
+        using var network = new Network(_ => Redirect());
+        await using var host = VideoHost("https://gateway.example.com/", s => s.AddHttpClient("ziarno-g").ConfigurePrimaryHttpMessageHandler(() => network));
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => GenerateAsync(host));
+
+        Assert.DoesNotContain("Signature", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("https://storage.example.com", error.ToString(), StringComparison.Ordinal);
+        Assert.Single(network.Requests);
+    }
+
+    private static HttpResponseMessage Redirect() => new(System.Net.HttpStatusCode.Found)
+    {
+        Headers = { Location = new Uri("https://storage.example.com/clip.mp4?X-Goog-Signature=abc") },
+        Content = new StringContent("<a href=\"https://storage.example.com/clip.mp4?X-Goog-Signature=abc\">Moved</a>"),
+    };
+
+    /// <summary>The servers on the way of a clip; an https address cannot be served by a local socket without a certificate.</summary>
+    private sealed class Network(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        public List<string> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request.RequestUri + "\n" + request.Headers);
+            return Task.FromResult(answer(request));
+        }
+    }
+
+    private sealed class GatewayKey : DelegatingHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            request.Headers.Add("X-Gateway-Key-2", "secret-2");
+            return base.SendAsync(request, cancellationToken);
+        }
     }
 
     // ------------------------------------------------------------ speech

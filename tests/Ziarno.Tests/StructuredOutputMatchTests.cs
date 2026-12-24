@@ -131,6 +131,22 @@ public sealed class StructuredOutputMatchTests
         Assert.Equal("total is missing", StructuredOutputs.Mismatch<Invoice>(incomplete, AIJsonUtilities.DefaultOptions, null));
     }
 
+    /// <summary>What the options of the application let the reader pass over must not switch the check off.</summary>
+    [Fact]
+    public void Answer_with_a_trailing_comma_is_checked_when_the_options_allow_the_comma()
+    {
+        var options = new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { AllowTrailingCommas = true, ReadCommentHandling = JsonCommentHandling.Skip };
+        var response = new ChatResponse(new ChatMessage(ChatRole.Assistant, """
+            ```json
+            {"data":[{"name":"a",}],} // done
+            ```
+            """));
+
+        Assert.True(StructuredOutputs.TryRead(new ChatResponse<List<InvoiceLine>>(response, options), options, null, out var lines));
+        Assert.Equal(0m, Assert.Single(lines!).Net);
+        Assert.Equal("[0].net is missing", StructuredOutputs.Mismatch<List<InvoiceLine>>(response, options, null));
+    }
+
     /// <summary>MEAI asks for an array wrapped in {"data": …}; the model may leave the wrapper out or add a code block.</summary>
     [Theory]
     [InlineData("""{"data":[{"name":"a","net":1.5}]}""", null)]

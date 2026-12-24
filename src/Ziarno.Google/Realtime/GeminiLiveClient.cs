@@ -96,6 +96,9 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     private static readonly TimeSpan ReconnectWait = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan StartedMessageGrace = TimeSpan.FromSeconds(5);
 
+    /// <summary>How long one frame may wait for a server that takes nothing; a dead network path is found sooner by the connection itself.</summary>
+    internal TimeSpan FrameTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
     private readonly GeminiLiveEndpoint _endpoint;
     private readonly string _model;
     private readonly ILogger _logger;
@@ -625,6 +628,12 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
             await using var grace = cancellationToken.Register(() => limit.CancelAfter(StartedMessageGrace)).ConfigureAwait(false);
             foreach (var frame in frames)
             {
+                limit.CancelAfter(FrameTimeout);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    limit.CancelAfter(StartedMessageGrace);
+                }
+
                 await socket.SendAsync(frame, WebSocketMessageType.Text, true, limit.Token).ConfigureAwait(false);
             }
 

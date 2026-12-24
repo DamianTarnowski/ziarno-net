@@ -729,7 +729,7 @@ namespace Ziarno.Agents
                 }
                 catch (OperationCanceledException) when (stepCt.IsCancellationRequested && !callerCt.IsCancellationRequested)
                 {
-                    return await StopInterruptedAsync(run, fence, activity, "write policy verification").ConfigureAwait(false);
+                    return await StopInterruptedAsync(run, fence, activity, "write policy verification", callerCt).ConfigureAwait(false);
                 }
 
                 var callSnapshot = new AgentRunToolCallSnapshot(approval.CallId, approval.ToolName, approval.ArgumentsJson);
@@ -1026,15 +1026,16 @@ namespace Ziarno.Agents
         private bool DeadlineReached(AgentRunRecord run) => _time.GetUtcNow() >= run.DeadlineUtc;
 
         /// <summary>Closes a run whose step was interrupted by an activity cutoff or, when the activity goes on, by the run deadline.</summary>
-        private async Task<StepResult> StopInterruptedAsync(AgentRunRecord run, Guid fence, AiActivity? activity, string during, TurnSpending spent = default)
+        private async Task<StepResult> StopInterruptedAsync(
+            AgentRunRecord run, Guid fence, AiActivity? activity, string during, CancellationToken callerCt, TurnSpending spent = default)
         {
             var stopped = activity?.CancellationToken.IsCancellationRequested == true
                 ? await CheckpointStopRecordAsync(
                     run, fence, AgentRunStatus.Cancelled, AgentRunStepKind.Cancelled, AgentRunLimitReason.ActivityRefused,
-                    $"The activity was cut off during {during}.", StopCode(run, "activity_cancelled"), null, CancellationToken.None, spent).ConfigureAwait(false)
+                    $"The activity was cut off during {during}.", StopCode(run, "activity_cancelled"), null, callerCt, spent).ConfigureAwait(false)
                 : await CheckpointStopRecordAsync(
                     run, fence, AgentRunStatus.LimitExceeded, AgentRunStepKind.LimitExceeded, AgentRunLimitReason.MaxDuration,
-                    $"The maximum run duration was exceeded during {during}.", StopCode(run, "max_duration"), null, CancellationToken.None, spent).ConfigureAwait(false);
+                    $"The maximum run duration was exceeded during {during}.", StopCode(run, "max_duration"), null, callerCt, spent).ConfigureAwait(false);
             return stopped is null ? StepResult.Lost() : StepResult.Ok(stopped);
         }
 
@@ -1069,7 +1070,7 @@ namespace Ziarno.Agents
             }
             if (DeadlineReached(run))
             {
-                return GuardedToolExecution.Stop(run, await StopInterruptedAsync(run, fence, null, "the preparation of a tool").ConfigureAwait(false));
+                return GuardedToolExecution.Stop(run, await StopInterruptedAsync(run, fence, null, "the preparation of a tool", callerCt).ConfigureAwait(false));
             }
 
             var wasAlreadyActive = false;
@@ -1146,7 +1147,7 @@ namespace Ziarno.Agents
                 {
                     // A call started by this worker has not run yet, so only a call of an earlier worker has an unknown result.
                     var interrupted = wasAlreadyActive ? run : run with { ActiveToolCall = null };
-                    return GuardedToolExecution.Stop(run, await StopInterruptedAsync(interrupted, fence, activity, "the start of a tool").ConfigureAwait(false));
+                    return GuardedToolExecution.Stop(run, await StopInterruptedAsync(interrupted, fence, activity, "the start of a tool", callerCt).ConfigureAwait(false));
                 }
                 catch (Exception ex) when (!wasAlreadyActive && ex is not OutOfMemoryException)
                 {
@@ -1286,7 +1287,7 @@ namespace Ziarno.Agents
                 stepCt.ThrowIfCancellationRequested();
                 if (DeadlineReached(run))
                 {
-                    return await StopInterruptedAsync(run, fence, null, "the preparation of the model call").ConfigureAwait(false);
+                    return await StopInterruptedAsync(run, fence, null, "the preparation of the model call", callerCt).ConfigureAwait(false);
                 }
 
                 response = await client.GetResponseAsync(messages, options, stepCt).ConfigureAwait(false);
@@ -1298,7 +1299,7 @@ namespace Ziarno.Agents
             catch (OperationCanceledException ex) when (stepCt.IsCancellationRequested && !callerCt.IsCancellationRequested)
             {
                 var spent = TurnSpending.Of(usage, ex);
-                return await StopInterruptedAsync(WithSpending(run, spent), fence, activity, "the model call", spent).ConfigureAwait(false);
+                return await StopInterruptedAsync(WithSpending(run, spent), fence, activity, "the model call", callerCt, spent).ConfigureAwait(false);
             }
             catch (LlmException llmEx) when (!llmEx.IsAiSwitchPaused && (llmEx.IsTransient || WaitsForQuota(llmEx))
                 && ConsecutiveFailures(run) + 1 < MaxConsecutiveProviderFailures)
@@ -1803,7 +1804,7 @@ namespace Ziarno.Agents
                 if (DeadlineReached(run))
                 {
                     return new ToolInvokeOutcome("", true, false, await StopInterruptedAsync(
-                        invoked ? run : run with { ActiveToolCall = null }, fence, null, "the start of a tool").ConfigureAwait(false)) { NotStarted = !invoked };
+                        invoked ? run : run with { ActiveToolCall = null }, fence, null, "the start of a tool", callerCt).ConfigureAwait(false)) { NotStarted = !invoked };
                 }
 
                 var args = new AIFunctionArguments(AgentRunMessageSnapshot.ParseArguments(call.ArgumentsJson));
@@ -1821,7 +1822,7 @@ namespace Ziarno.Agents
             {
                 invoked = startedEarlier || (invoked && !ToolStart.WasMissed(ex, tool));
                 return new ToolInvokeOutcome("", true, false, await StopInterruptedAsync(
-                    invoked ? run : run with { ActiveToolCall = null }, fence, activity, "tool execution").ConfigureAwait(false)) { NotStarted = !invoked };
+                    invoked ? run : run with { ActiveToolCall = null }, fence, activity, "tool execution", callerCt).ConfigureAwait(false)) { NotStarted = !invoked };
             }
             catch (Exception ex) when (!startedEarlier && ex is not OutOfMemoryException && ToolStart.WasMissed(ex, tool))
             {
@@ -2265,7 +2266,22 @@ namespace Ziarno.Agents
         {
             using var saveCts = new CancellationTokenSource(Timeout.InfiniteTimeSpan, _time);
             using var saveLimit = callerCt.UnsafeRegister(static cts => ((CancellationTokenSource)cts!).CancelAfter(SaveTimeout), saveCts);
-            return await SaveCheckpointAsync(run, checkpoint, saveCts.Token).WaitAsync(saveCts.Token).ConfigureAwait(false);
+            return await WithinAsync(SaveCheckpointAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false);
+        }
+
+        /// <summary>Waits for a store that may ignore its token. Nobody waits for what it does after the limit, so its error is only observed.</summary>
+        private static async Task<T> WithinAsync<T>(Task<T> work, CancellationToken limit)
+        {
+            try
+            {
+                return await work.WaitAsync(limit).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                _ = work.ContinueWith(static late => late.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                throw;
+            }
         }
 
         /// <summary>
@@ -2279,26 +2295,14 @@ namespace Ziarno.Agents
             using var saveLimit = callerCt.UnsafeRegister(static cts => ((CancellationTokenSource)cts!).CancelAfter(SaveTimeout), saveCts);
             try
             {
-                return await SaveCheckpointAsync(run, checkpoint, saveCts.Token).WaitAsync(saveCts.Token).ConfigureAwait(false);
+                return await WithinAsync(SaveCheckpointAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException && !saveCts.IsCancellationRequested)
             {
                 try
                 {
-                    if (await SaveCheckpointAsync(run, checkpoint, saveCts.Token).WaitAsync(saveCts.Token).ConfigureAwait(false) is { } saved)
-                    {
-                        return saved;
-                    }
-
-                    // The first attempt may have been saved although its answer was lost.
-                    var latest = await _store.GetAsync(run.Tenant, run.RunId, saveCts.Token).WaitAsync(saveCts.Token).ConfigureAwait(false);
-                    if (latest is null || !IsSaved(latest, run, checkpoint))
-                    {
-                        return null;
-                    }
-
-                    await AuditEndAsync(latest).ConfigureAwait(false);   // the failed attempt ended before its audit event
-                    return latest;
+                    return await WithinAsync(SaveCheckpointAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false)
+                        ?? await WithinAsync(FindSavedAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false);
                 }
                 catch (Exception again) when (again is not OutOfMemoryException)
                 {
@@ -2314,6 +2318,15 @@ namespace Ziarno.Agents
             var updated = await _store.AppendCheckpointAsync(run.Tenant, run.RunId, checkpoint, cancellationToken).ConfigureAwait(false);
             if (updated is not null) await AuditEndAsync(updated).ConfigureAwait(false);
             return updated;
+        }
+
+        /// <summary>The record of a checkpoint whose first attempt was saved although its answer was lost.</summary>
+        private async Task<AgentRunRecord?> FindSavedAsync(AgentRunRecord run, AgentRunCheckpoint checkpoint, CancellationToken cancellationToken)
+        {
+            var latest = await _store.GetAsync(run.Tenant, run.RunId, cancellationToken).ConfigureAwait(false);
+            if (latest is null || !IsSaved(latest, run, checkpoint)) return null;
+            await AuditEndAsync(latest).ConfigureAwait(false);   // the failed attempt ended before its audit event
+            return latest;
         }
 
         /// <summary>The record is what this checkpoint makes of the run. A store takes the lease away from a run that does not go on.</summary>

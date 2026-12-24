@@ -318,6 +318,11 @@ public sealed class UnionToolTests
         Assert.Equal("zrodlo.maksimum is missing", Mismatch("""
             "opis":"x","minimum":1
             """));
+
+        // Of two such fields the classifier takes the first one.
+        Assert.Equal("zrodlo.maksimum is missing", Mismatch("""
+            "opis":"x","minimum":1,"CASE":"Cennik"
+            """));
     }
 
     [Fact]

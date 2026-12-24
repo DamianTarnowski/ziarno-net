@@ -125,6 +125,7 @@ public sealed class DetailContractTests
     [Theory]
     [InlineData("Your project has exceeded its monthly spending cap.", LlmErrorKind.QuotaExhausted)]
     [InlineData("Your prepayment credits are depleted.", LlmErrorKind.QuotaExhausted)]
+    [InlineData("Your prepaid credits are exhausted.", LlmErrorKind.QuotaExhausted)]
     [InlineData("Resource has been exhausted (e.g. check quota).", LlmErrorKind.RateLimited)]
     public void Gemini_spending_cap_is_exhausted_quota(string message, LlmErrorKind expected)
     {

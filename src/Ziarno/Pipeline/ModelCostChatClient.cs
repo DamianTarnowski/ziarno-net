@@ -73,7 +73,7 @@ internal sealed partial class ModelCostChatClient(
                 ? progress.FailedUsage(model, EstimatedInput(), reservedOutput, 0, 0, previousOnly: true, transport.HasLiteLlm) : null;
             // A provider of the application that does not count tokens: without an estimate every call would cost 0 and a budget would never end.
             var unreported = !accounting && ChatUsageAccounting.LacksCounters(model.Pricing, response.Usage);
-            if (accounting || unreported || prior is not null)
+            if (accounting || unreported || prior is not null || progress.ReturnedSeveral)
             {
                 var inputEstimate = accounting || unreported ? EstimatedInput() : 0;
                 var outputEstimate = accounting ? reservedOutput : unreported ? estimator.EstimateForBudget([.. response.Messages], null) : 0;
@@ -244,7 +244,7 @@ internal sealed partial class ModelCostChatClient(
                 var prior = progress.HasAccepted
                     ? progress.FailedUsage(model, EstimatedInput(), reservedOutput, 0, 0, previousOnly: true, transport.HasLiteLlm) : null;
                 var unreported = !accounting && ChatUsageAccounting.LacksCounters(model.Pricing, sawUsage ? usage : null);
-                if (accounting || unreported || prior is not null)
+                if (accounting || unreported || prior is not null || progress.ReturnedSeveral)
                 {
                     var inputEstimate = accounting || unreported ? EstimatedInput() : 0;
                     var outputEstimate = accounting ? reservedOutput : unreported ? output.Estimate(estimator) : 0;
@@ -339,10 +339,11 @@ internal sealed partial class ModelCostChatClient(
                 // is not charged; the same rule as without streaming (an estimate only on cancellation and timeout).
                 actual = 0;
             }
-            else if (accounting && sawFinish && sawUsage)
+            else if (sawFinish && sawUsage && (accounting || ChatUsageAccounting.LacksCounters(model.Pricing, usage)))
             {
                 // The caller stopped just before the end of the stream: the provider's usage is final, so it is settled as after a normal end.
-                var charge = ChatUsageAccounting.Resolve(model, usage, EstimatedInput(), reservedOutput, transport.HasLiteLlm);
+                var charge = ChatUsageAccounting.Resolve(
+                    model, usage, EstimatedInput(), accounting ? reservedOutput : output.Estimate(estimator), transport.HasLiteLlm);
                 if (transport.ResolveLiteLlmCost(usage, model.Pricing, streaming: true) is { } gatewayCost)
                     charge = charge with { Cost = gatewayCost, Currency = "USD" };
                 actual = charge.Cost;
@@ -352,12 +353,12 @@ internal sealed partial class ModelCostChatClient(
             {
                 // Interrupted: "Stop", a hedging loser, broken after the first chunk, timeout. The usage is whatever the provider managed to report, with
                 // the missing parts estimated: input from the request length, output from the generated text. After a chunk with a finish reason the
-                // provider's usage is already final, unless it lacks a counter that the price needs.
-                var final = sawFinish && sawUsage && !ChatUsageAccounting.LacksCounters(model.Pricing, usage);
+                // provider's usage is already final.
+                var final = sawFinish && sawUsage;
                 var interrupted = final
                     ? usage
                     : Interrupted(usage, sawUsage, EstimatedInput(), output.Estimate(estimator));
-                var gatewayCost = transport.ResolveLiteLlmCost(sawFinish && sawUsage ? usage : null, model.Pricing, streaming: true);
+                var gatewayCost = transport.ResolveLiteLlmCost(final ? usage : null, model.Pricing, streaming: true);
                 var charge = ChatUsageAccounting.UsingTariff(interrupted, transport.HasLiteLlm);
                 actual = gatewayCost ?? model.Pricing?.Calculate(charge);
                 // Token source, decided by the numbers that went into the record: input from the provider when it was reported; output from the provider

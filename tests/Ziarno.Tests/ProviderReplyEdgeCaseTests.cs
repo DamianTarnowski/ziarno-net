@@ -147,6 +147,77 @@ public sealed class ProviderReplyEdgeCaseTests
         Assert.NotEqual(LlmErrorKind.InvalidRequest, overloaded.Kind);
     }
 
+    /// <summary>A gateway that does not stream sends the whole response, or without <c>alt=sse</c> an array of its parts.</summary>
+    [Theory]
+    [InlineData("gemini-function-call.json", false)]
+    [InlineData("gemini-function-call.json", true)]
+    [InlineData("gemini-text-after-limit.json", false)]
+    public async Task A_whole_Gemini_answer_instead_of_a_stream_is_a_regular_response(string recording, bool array)
+    {
+        await using var upstream = new FaultyProvider(FaultyReply.Body(array ? "[" + Fixture(recording) + "]" : Fixture(recording)));
+        using var host = Host(GoogleProvider.GeminiApiType, upstream, "gemini-3.8-flash");
+        using var schema = JsonDocument.Parse("""{"type":"object","properties":{"litera":{"type":"string"}}}""");
+        var options = new ChatOptions { Tools = [AIFunctionFactory.CreateDeclaration("otworz_skrzynke", "Opens a box.", schema.RootElement.Clone())] };
+        var streamed = await host.GetRequiredService<IZiarno>().Chat().GetStreamingResponseAsync("x", options, Ct).ToChatResponseAsync(Ct);
+
+        using var document = JsonDocument.Parse(Fixture(recording));
+        var whole = GeminiParser.Parse(document.RootElement, "p", "gemini-3.8-flash", preserveUsagePresence: true);
+        Assert.Equal(whole.Text, streamed.Text);
+        Assert.Equal(whole.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().Select(c => c.Name),
+            streamed.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().Select(c => c.Name));
+        Assert.Equal((whole.Usage!.InputTokenCount, whole.Usage.OutputTokenCount), (streamed.Usage!.InputTokenCount, streamed.Usage.OutputTokenCount));
+        Assert.Equal(whole.FinishReason, streamed.FinishReason);
+    }
+
+    /// <summary>The recorded message without its content: the reported tokens are charged once, not next to an estimate of the same request.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task An_unusable_Claude_answer_is_charged_for_the_usage_it_reports(bool streaming, bool errorObject)
+    {
+        var message = JsonNode.Parse(Fixture("anthropic-thinking-tool.json"))!.AsObject();
+        message.Remove("content");
+        if (errorObject)
+        {
+            message["error"] = new JsonObject { ["type"] = "api_error", ["message"] = "Failed" };
+        }
+
+        await using var upstream = new FaultyProvider(FaultyReply.Body(message.ToJsonString()));
+        var sink = new Records();
+        var services = new ServiceCollection();
+        services.AddSingleton<ILlmUsageSink>(sink);
+        services.AddZiarno(o =>
+        {
+            o.Retry.MaxRetries = 0;
+            o.Providers["p"] = new() { Type = AnthropicProvider.Type, Endpoint = upstream.Url, ApiKey = "offline-fixture" };
+            o.Models["m"] = new() { Provider = "p", Model = "claude-haiku-5-5", Pricing = new() { InputPerMillion = 1m, OutputPerMillion = 5m } };
+            o.Tasks["default"] = new() { Model = "m" };
+        }).AddAnthropic();
+        await using var host = services.BuildServiceProvider();
+        var chat = host.GetRequiredService<IZiarno>().Chat();
+
+        await Assert.ThrowsAsync<LlmException>(() => streaming
+            ? chat.GetStreamingResponseAsync("x", cancellationToken: Ct).ToChatResponseAsync(Ct) : chat.GetResponseAsync("x", cancellationToken: Ct));
+
+        var usage = message["usage"]!;
+        var record = Assert.Single(sink.All, r => r.Cost > 0);
+        Assert.Equal((usage["input_tokens"]!.GetValue<long>() + usage["cache_read_input_tokens"]!.GetValue<long>(), usage["output_tokens"]!.GetValue<long>()),
+            (record.InputTokens, record.OutputTokens));
+    }
+
+    private sealed class Records : ILlmUsageSink
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<LlmUsageRecord> All { get; } = new();
+
+        public ValueTask RecordAsync(LlmUsageRecord record, CancellationToken cancellationToken)
+        {
+            All.Enqueue(record);
+            return ValueTask.CompletedTask;
+        }
+    }
+
     [Fact]
     public async Task A_whole_Claude_message_instead_of_a_stream_is_a_regular_response()
     {

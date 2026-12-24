@@ -467,32 +467,50 @@ internal sealed class GoogleVideoProvider(
             http.Timeout = Timeout.InfiniteTimeSpan;
             using var request = new HttpRequestMessage(HttpMethod.Get, OwnAddress(address, modelId, clip: true));
             request.Headers.Add("x-goog-api-key", settings.ApiKey);
-            var first = await ProviderHttp.SendAsync(http, request, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
-            if ((int)first.StatusCode is 301 or 302 or 303 or 307 or 308 && first.Headers.Location is { } location
-                && new Uri(request.RequestUri!, location) is { Scheme: "https" } storage)
+            using var response = await ProviderHttp.SendAsync(http, request, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
+            if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location
+                && new Uri(request.RequestUri!, location) is { Scheme: "https" } storage
+                && httpClientFactory is IHttpMessageHandlerFactory handlers)
             {
                 // Google may hand the file over to its storage. The address there already contains the permission, so the key stays here, and so do
-                // the headers that the application gave to the client of the provider (a gateway may take its own key in one of them).
-                first.Dispose();
-                http = httpClientFactory.CreateClient(ProviderContext.HttpClientNameFor(providerName));
-                http.Timeout = Timeout.InfiniteTimeSpan;
-                http.DefaultRequestHeaders.Clear();
+                // the headers and the handlers that the application gave to the client of the provider (a gateway may take its own key from them).
+                // What remains is the connection itself, with its proxy, certificates and private network rules.
+                var chain = handlers.CreateHandler(ProviderContext.HttpClientNameFor(providerName));
+                using var plain = new HttpClient(ConnectionOf(chain), disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
                 using var redirected = new HttpRequestMessage(HttpMethod.Get, storage);
-                first = await ProviderHttp.SendAsync(http, redirected, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
+                using var stored = await ProviderHttp.SendAsync(plain, redirected, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
+                clips.Add(await ReadClipAsync(stored, modelId, cancellationToken).ConfigureAwait(false));
+                GC.KeepAlive(chain);   // the factory closes the connection when nobody holds the chain any more
+                continue;
             }
 
-            using var response = first;
-            if (!response.IsSuccessStatusCode)
-            {
-                var error = await ProviderHttp.ReadStringAsync(response, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
-                throw GoogleErrors.FromHttp((int)response.StatusCode, response.Headers, error, providerName, modelId);
-            }
-
-            clips.Add(new ProviderVideoClip(
-                await ReadLimitedAsync(response, modelId, cancellationToken).ConfigureAwait(false), response.Content.Headers.ContentType?.MediaType ?? "video/mp4"));
+            clips.Add(await ReadClipAsync(response, modelId, cancellationToken).ConfigureAwait(false));
         }
 
         return clips;
+    }
+
+    /// <summary>The handler that opens connections, at the end of the chain that the application may have extended.</summary>
+    internal static HttpMessageHandler ConnectionOf(HttpMessageHandler chain)
+    {
+        while (chain is DelegatingHandler { InnerHandler: { } inner })
+        {
+            chain = inner;
+        }
+
+        return chain;
+    }
+
+    private async Task<ProviderVideoClip> ReadClipAsync(HttpResponseMessage response, string modelId, CancellationToken cancellationToken)
+    {
+        if (!response.IsSuccessStatusCode)
+        {
+            var error = await ProviderHttp.ReadStringAsync(response, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
+            throw GoogleErrors.FromHttp((int)response.StatusCode, response.Headers, error, providerName, modelId);
+        }
+
+        return new ProviderVideoClip(
+            await ReadLimitedAsync(response, modelId, cancellationToken).ConfigureAwait(false), response.Content.Headers.ContentType?.MediaType ?? "video/mp4");
     }
 
     /// <summary>The key goes only to the provider: neither an operation identifier from a forged handle nor a clip address may send it to another server.</summary>
@@ -575,25 +593,22 @@ internal sealed class GoogleVideoProvider(
             // A 502/504 gateway may have forwarded the start and not received a response, so it is unknown whether it was accepted.
             // Nor is it known what a server that redirects has done with the request.
             var uncertainStatus = start && status is 502 or 504 or (>= 300 and < 400);
+            if (!response.IsSuccessStatusCode)
+            {
+                // The shared reader also keeps the address of a redirect, which may hold a signature, out of the message.
+                var details = await ProviderHttp.ReadStringAsync(response, settings.RequestTimeout, providerName, modelId, cancellationToken).ConfigureAwait(false);
+                var error = GoogleErrors.FromHttp(status, response.Headers, details, providerName, modelId);
+                throw uncertainStatus ? new VideoStartUncertainException(error) : error;
+            }
+
             byte[] payload;
             try
             {
                 payload = await ReadLimitedAsync(response, modelId, cancellationToken).ConfigureAwait(false);
             }
-            catch (LlmException) when (!response.IsSuccessStatusCode)
-            {
-                // The error status has already arrived; the body is only details.
-                payload = [];
-            }
             catch (LlmException ex) when (start)
             {
                 throw new VideoStartUncertainException(ex);
-            }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                var error = GoogleErrors.FromHttp(status, response.Headers, ZiarnoJson.ReplaceUnpairedSurrogates(Encoding.UTF8.GetString(payload)), providerName, modelId);
-                throw uncertainStatus ? new VideoStartUncertainException(error) : error;
             }
 
             try

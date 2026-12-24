@@ -1416,6 +1416,35 @@ public sealed class GeminiRealtimeTests
         never.SetResult();
     }
 
+    /// <summary>The caller gives no token, so only the time limit of a frame can free the messages that wait behind it.</summary>
+    [Fact]
+    public async Task Connection_that_takes_nothing_is_given_up_without_a_cancellation()
+    {
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            connection.Hold = never.Task;
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port, resumption: false);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        ((GeminiLiveSession)session.GetService(typeof(GeminiLiveSession))!).FrameTimeout = TimeSpan.FromSeconds(1);
+        await WaitUntilAsync(() => server.Connections.Count == 1 && server.Connections[0].Hold == never.Task);
+
+        var audio = new DataContent(new byte[8 << 20], "audio/pcm;rate=16000");
+        var error = await Assert.ThrowsAsync<LlmException>(async () =>
+        {
+            for (var i = 0; i < 50; i++)
+            {
+                await session.SendAsync(new InputAudioBufferAppendRealtimeClientMessage(audio), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15), Ct);
+            }
+        });
+
+        Assert.Equal(LlmErrorKind.Unavailable, error.Kind);
+        never.SetResult();
+    }
+
     /// <summary>Reads session events in the background into <paramref name="seen"/> until the test stops reading.</summary>
     private static Task ReadInBackground(IRealtimeClientSession session, ConcurrentQueue<RealtimeServerMessage> seen, CancellationToken stop) => Task.Run(async () =>
     {

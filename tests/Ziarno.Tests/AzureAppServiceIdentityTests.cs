@@ -5,7 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Ziarno.OpenAI;
 using Ziarno.Testing;
 
-#pragma warning disable ZIARNO030 // Sprawdzamy lokalny kontrakt App Service.
+#pragma warning disable ZIARNO030   // the local contract of App Service
 
 namespace Ziarno.Tests;
 

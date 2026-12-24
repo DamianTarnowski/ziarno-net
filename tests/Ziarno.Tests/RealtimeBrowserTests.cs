@@ -628,6 +628,60 @@ public sealed class RealtimeBrowserTests
         Assert.DoesNotContain("Śpiewaj.", session.Options.Instructions, StringComparison.Ordinal);
     }
 
+    /// <summary>A server that stopped reading holds an earlier message, and new settings wait behind it.</summary>
+    [Fact]
+    public async Task Waiting_settings_are_not_in_force_and_a_server_that_takes_nothing_is_given_up()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var accepting = AcceptAndTakeNothingAsync(listener);
+        using var socket = new ClientWebSocket();
+        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/"), Ct);
+        using var server = await accepting;
+        var settings = new OpenAISettings(
+            "openai", false, new Uri("https://api.openai.com/v1/"), "k", false, true, true, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(5));
+        await using var session = new OpenAIRealtimeSession(socket, settings, "gpt-realtime-2.1-mini", new() { Instructions = "Mów krótko." }, NullLogger.Instance)
+        {
+            FrameTimeout = TimeSpan.FromSeconds(3),
+        };
+
+        var audio = new InputAudioBufferAppendRealtimeClientMessage(new DataContent(new byte[8 << 20], "audio/pcm"));
+        Task send;
+        do
+        {
+            send = session.SendAsync(audio, Ct);
+        }
+        while (await System.Threading.Tasks.Task.WhenAny(send, System.Threading.Tasks.Task.Delay(500, Ct)) == send);
+
+        var update = session.SendAsync(new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { Instructions = "Śpiewaj." }), Ct);
+        await System.Threading.Tasks.Task.Delay(50, Ct);
+        Assert.False(update.IsCompleted);
+        Assert.Equal("Mów krótko.", session.Options!.Instructions);
+
+        // Without a token of the caller nothing but the time limit ends the message in progress.
+        await Assert.ThrowsAsync<LlmException>(() => send).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        await Assert.ThrowsAsync<LlmException>(() => update).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        Assert.Equal("Mów krótko.", session.Options.Instructions);
+    }
+
+    private static async Task<TcpClient> AcceptAndTakeNothingAsync(TcpListener listener)
+    {
+        var client = await listener.AcceptTcpClientAsync(Ct);
+        var head = new StringBuilder();
+        var one = new byte[1];
+        while (!head.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
+        {
+            await client.GetStream().ReadExactlyAsync(one, Ct);
+            head.Append((char)one[0]);
+        }
+
+        var key = head.ToString().Split("\r\n").First(l => l.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase)).Split(':', 2)[1].Trim();
+        var accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+        await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"), Ct);
+        return client;
+    }
+
     [Fact]
     public async Task Call_whose_side_channel_did_not_open_is_hung_up()
     {

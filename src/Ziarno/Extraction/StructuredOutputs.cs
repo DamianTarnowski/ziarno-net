@@ -113,8 +113,12 @@ internal static class StructuredOutputs
                 return null;
             }
 
-            // Only the first value, as the reader does: text after it must not switch the check off.
-            var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(text));
+            // Only the first value, as the reader does: text after it must not switch the check off. Nor may a comma that the reader allows.
+            var reading = unions?.SerializerOptions ?? options;
+            var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(text), new JsonReaderOptions
+            {
+                AllowTrailingCommas = reading.AllowTrailingCommas, CommentHandling = reading.ReadCommentHandling, MaxDepth = reading.MaxDepth,
+            });
             using var document = JsonDocument.ParseValue(ref reader);
             var root = document.RootElement;
 
@@ -234,7 +238,10 @@ internal static class StructuredOutputs
         }
     }
 
-    /// <summary>The field as the reader sees it: of repeated names the last one wins, also when they differ only in letter case.</summary>
+    /// <summary>
+    /// The field as the reader sees it: of repeated names the last one wins, also when they differ only in letter case. The „case” of a union is
+    /// the first one, because the type is chosen before the rest is read.
+    /// </summary>
     private static bool TryGet(JsonElement value, string name, Check check, out JsonElement field)
     {
         if (!check.IgnoreCase && !check.IsUnionCase(name))
@@ -248,6 +255,10 @@ internal static class StructuredOutputs
             if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
             {
                 field = property.Value;
+                if (check.IsUnionCase(name))
+                {
+                    break;
+                }
             }
         }
 

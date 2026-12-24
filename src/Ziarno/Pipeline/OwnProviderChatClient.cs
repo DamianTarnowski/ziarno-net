@@ -29,10 +29,11 @@ internal sealed class OwnProviderChatClient(IChatClient innerClient, string prov
     {
         using var limit = new CancellationTokenSource(_timeout);
         using var call = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, AttemptDeadline.Current);
         try
         {
             var answer = base.GetResponseAsync(messages, options, call.Token);
-            if (!await EndsInTimeAsync(answer, limit.Token).ConfigureAwait(false))
+            if (!await EndsInTimeAsync(answer, wait.Token).ConfigureAwait(false))
             {
                 _ = ReleaseLateAsync(answer, null);
                 throw new OperationCanceledException(cancellationToken.IsCancellationRequested ? cancellationToken : call.Token);
@@ -51,6 +52,7 @@ internal sealed class OwnProviderChatClient(IChatClient innerClient, string prov
     {
         using var limit = new CancellationTokenSource();
         using var call = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, AttemptDeadline.Current);
         IAsyncEnumerator<ChatResponseUpdate> updates;
         try
         {
@@ -62,6 +64,7 @@ internal sealed class OwnProviderChatClient(IChatClient innerClient, string prov
         }
 
         var leftBehind = false;
+        var finished = false;
         try
         {
             while (true)
@@ -73,7 +76,7 @@ internal sealed class OwnProviderChatClient(IChatClient innerClient, string prov
                     if (!next.IsCompleted)
                     {
                         var waiting = next.AsTask();
-                        if (!await EndsInTimeAsync(waiting, limit.Token).ConfigureAwait(false))
+                        if (!await EndsInTimeAsync(waiting, wait.Token).ConfigureAwait(false))
                         {
                             leftBehind = true;   // an enumerator must not be disposed while it is still moving
                             _ = ReleaseLateAsync(waiting, updates);
@@ -89,6 +92,12 @@ internal sealed class OwnProviderChatClient(IChatClient innerClient, string prov
                     }
 
                     limit.CancelAfter(Timeout.InfiniteTimeSpan);   // the time in which the caller works with the update does not count
+                    finished |= updates.Current.FinishReason is not null;
+                    if (limit.IsCancellationRequested && !finished)
+                    {
+                        // The client has already been told to stop, so only the end of a finished answer is worth passing on.
+                        throw AttemptDeadline.Ended(cancellationToken.IsCancellationRequested ? cancellationToken : call.Token, updates.Current);
+                    }
                 }
                 catch (Exception ex) when (Translate(ex, options, call, cancellationToken) is { } error)
                 {
@@ -108,7 +117,7 @@ internal sealed class OwnProviderChatClient(IChatClient innerClient, string prov
     }
 
     /// <summary>
-    /// Waits for the client, but not longer than <see cref="CancellationGrace"/> after the time limit; false when it is still working then. A
+    /// Waits for the client, but not longer than <see cref="CancellationGrace"/> after a time limit; false when it is still working then. A
     /// cancellation by the caller does not shorten the wait: the answer may still come with its exact cost, as it does in a hedge.
     /// </summary>
     private static async Task<bool> EndsInTimeAsync(Task work, CancellationToken limit)

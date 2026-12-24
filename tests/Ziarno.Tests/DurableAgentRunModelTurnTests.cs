@@ -655,6 +655,57 @@ public sealed class DurableAgentRunModelTurnTests
         Assert.Equal(2, store.Saves);
     }
 
+    /// <summary>The caller gives up only after the deadline of the run has interrupted the paid call, while its end is being saved.</summary>
+    [Fact]
+    public async Task Store_that_hangs_after_the_deadline_holds_a_later_cancellation_only_for_a_short_time()
+    {
+        var clock = Clock();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(FaultyReply.Silent());
+        using var host = Host(provider);
+        var store = new FirstSaveStore(new InMemoryAgentRunStore(clock), static _ => throw new IOException("The connection to the database broke."), hangs: true);
+
+        var running = new DurableAgentRunner(Client(host), store, time: clock).StartOrResumeAsync(Limited(), stop.Token);
+        await provider.WaitForRequestsAsync(1, Wait, Ct);
+        clock.Advance(TimeSpan.FromSeconds(20));
+        await store.Hanging.Task.WaitAsync(Wait, Ct);
+        await stop.CancelAsync();
+        Assert.False(running.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(15));
+
+        await Assert.ThrowsAsync<IOException>(() => running.WaitAsync(Wait, Ct));
+    }
+
+    /// <summary>The first save reached the database although it failed, and the sink of its audit event does not answer.</summary>
+    [Fact]
+    public async Task Audit_that_hangs_after_a_recovered_save_holds_a_cancellation_only_for_a_short_time()
+    {
+        var clock = Clock();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(Recorded(FinalText));
+        using var host = Host(provider);
+        var inner = new InMemoryAgentRunStore(clock);
+        var store = new FirstSaveStore(inner, async save =>
+        {
+            await save();
+            throw new IOException("The connection to the database broke.");
+        });
+        var sink = new AuditSink { HangsOn = nameof(AgentRunStatus.Completed) };
+        var runner = new DurableAgentRunner(Client(host), store, time: clock)
+        {
+            AuditEvents = new AiAuditEmitter([sink], Microsoft.Extensions.Logging.Abstractions.NullLogger<AiAuditEmitter>.Instance),
+        };
+
+        var running = runner.StartOrResumeAsync(Request(), stop.Token);
+        await sink.Hanging.Task.WaitAsync(Wait, Ct);
+        await stop.CancelAsync();
+        Assert.False(running.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(15));
+
+        await Assert.ThrowsAsync<IOException>(() => running.WaitAsync(Wait, Ct));
+        Assert.Equal(AgentRunStatus.Completed, Assert.Single(await inner.ListRunsAsync("firma", cancellationToken: Ct)).Status);
+    }
+
     /// <summary>A refusal of the store (the version changed, the lease was lost) is an answer and not an error.</summary>
     [Fact]
     public async Task Refused_save_of_an_answer_is_not_repeated()
@@ -1178,11 +1229,20 @@ public sealed class DurableAgentRunModelTurnTests
     {
         public List<string?> Statuses { get; } = [];
 
+        public string? HangsOn { get; init; }
+
+        public TaskCompletionSource Hanging { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public ValueTask RecordAsync(AiAuditEvent auditEvent, CancellationToken cancellationToken)
         {
             if (auditEvent.Type == "agent.run")
             {
                 Statuses.Add(auditEvent.Document.GetProperty("result").GetProperty("status").GetString());
+                if (HangsOn is not null && Statuses[^1] == HangsOn)
+                {
+                    Hanging.TrySetResult();
+                    return new(new TaskCompletionSource().Task);
+                }
             }
 
             return ValueTask.CompletedTask;

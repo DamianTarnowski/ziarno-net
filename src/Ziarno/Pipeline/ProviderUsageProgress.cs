@@ -32,6 +32,12 @@ public sealed class ProviderUsageProgress
     /// <summary>At least one request was accepted, so there may be usage to settle besides that of the returned response.</summary>
     internal bool HasAccepted { get { lock (_gate) return _invocations.Any(value => value.Requests.Any(request => request.Accepted)); } }
 
+    /// <summary>The returned response took more than one request, and each of them has its own price.</summary>
+    internal bool ReturnedSeveral
+    {
+        get { lock (_gate) return _invocations.LastOrDefault(value => value.Returned)?.Requests.Count(value => value is { Rejected: false, Usage: not null }) > 1; }
+    }
+
     /// <summary>The provider reported the current attempt here itself, so an interruption is not added separately.</summary>
     internal bool CurrentAttemptCounted
     {
@@ -164,8 +170,21 @@ public sealed class ProviderUsageProgress
         if (parts.TrueForAll(static part => part.Source == UsageTokenSource.Provider))
             return whole with { Cost = parts.Aggregate((decimal?)0m, static (sum, part) => sum + part.Cost) };
 
-        // The output of an application's own provider is estimated from the text of the whole answer, which cannot be divided between its requests.
-        return ChatUsageAccounting.Applies(route) ? parts.Aggregate(Combine) : null;
+        if (ChatUsageAccounting.Applies(route)) return parts.Aggregate(Combine);
+
+        // An application's own provider: the missing output is estimated from the text of the whole answer, which cannot be divided between the
+        // requests. What they do not tell goes to the last one without the counter, and the input of each keeps its own price.
+        if (requests.Exists(static usage => usage.InputTokenCount is not > 0)) return null;
+        parts = requests.ConvertAll(usage => ChatUsageAccounting.Resolve(route, usage, 0, 0, useConfiguredPricing));
+        var missing = whole.Output - parts.Aggregate(0L, static (sum, part) => Sum(sum, part.Output));
+        if (missing > 0)
+        {
+            var open = requests.FindLastIndex(static usage => usage is { OutputTokenCount: null, TotalTokenCount: null });
+            if (open < 0) return null;
+            parts[open] = ChatUsageAccounting.Resolve(route, requests[open], 0, Sum(parts[open].Output, missing), useConfiguredPricing);
+        }
+
+        return whole with { Cost = parts.Aggregate((decimal?)0m, static (sum, part) => sum + part.Cost) };
     }
 
     internal static ChatAccounting Combine(ChatAccounting left, ChatAccounting right)

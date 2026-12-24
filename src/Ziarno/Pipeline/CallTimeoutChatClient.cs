@@ -33,8 +33,10 @@ internal sealed class CallTimeoutChatClient(IChatClient innerClient, Func<IChatC
         }
 
         var timeout = TimeSpan.FromSeconds(limit);
-        using var call = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        call.CancelAfter(timeout);
+        using var expired = new CancellationTokenSource(timeout);
+        using var call = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expired.Token);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(expired.Token, AttemptDeadline.Current);
+        AttemptDeadline.Set(deadline.Token);
         try
         {
             return await longClient().GetResponseAsync(messages, options, call.Token).ConfigureAwait(false);

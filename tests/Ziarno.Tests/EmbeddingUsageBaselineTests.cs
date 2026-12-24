@@ -33,7 +33,7 @@ public sealed class EmbeddingUsageBaselineTests
         Assert.Equal(1, budget.Settlements);
     }
 
-#pragma warning disable ZIARNO026 // Próba życia operacji w eksperymentalnym rejestrze.
+#pragma warning disable ZIARNO026   // the activity registry is experimental
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

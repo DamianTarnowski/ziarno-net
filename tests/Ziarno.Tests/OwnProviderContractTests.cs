@@ -233,6 +233,148 @@ public sealed class OwnProviderContractTests
         await released.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
     }
 
+    /// <summary>The limits of a round and of a single call end the wait for such a client too, long before the limit of the provider (10 minutes).</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task Shorter_limits_hold_for_a_client_that_ignores_its_token(bool streaming, bool round)
+    {
+        var never = new TaskCompletionSource<ChatResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        async IAsyncEnumerable<ChatResponseUpdate> Stream()
+        {
+            await never.Task;
+            yield break;
+        }
+
+        var (host, ai) = Host(new OwnProvider { Main = _ => never.Task, MainStream = streaming ? _ => Stream() : null },
+            configure: o => o.Tasks["default"].RoundTimeoutSeconds = round ? 1 : null);
+        using var owned = host;
+        var options = round ? null : new ChatOptions { AdditionalProperties = new() { [ZiarnoKeys.TimeoutSeconds] = 1 } };
+        var chat = ai.Chat("default");
+
+        var call = streaming
+            ? chat.GetStreamingResponseAsync("Hi", options, Ct).ToChatResponseAsync(Ct)
+            : chat.GetResponseAsync("Hi", options, Ct);
+        await Task.WhenAny(call, Task.Delay(TimeSpan.FromSeconds(30), Ct));
+
+        Assert.True(call.IsCompleted);
+        Assert.Equal(LlmErrorKind.Timeout, ai.ModelStatuses().Single(s => s.Model == "a").LastErrorKind);
+        Assert.Equal("from the spare", (await call).Text);
+    }
+
+    /// <summary>A client told to stop still sends what it has: the end of a finished answer is passed on, anything else only counts in the cost.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task What_comes_after_the_time_limit_counts_in_the_cost(bool round, bool finished)
+    {
+        async IAsyncEnumerable<ChatResponseUpdate> Stream([EnumeratorCancellation] CancellationToken ct = default)
+        {
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "a");
+            await Task.Delay(Timeout.Infinite, ct).ContinueWith(static _ => { }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            if (round)
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "b");   // the round gives the caller the update that has used up its time
+            }
+
+            yield return new ChatResponseUpdate(ChatRole.Assistant, [new UsageContent(new() { InputTokenCount = 1_000, OutputTokenCount = 50 })])
+            {
+                FinishReason = finished ? ChatFinishReason.Stop : null,
+            };
+        }
+
+        var (host, ai) = Host(new OwnProvider { MainStream = ct => Stream(ct) }, timeout: round ? null : 1,
+            configure: o => o.Tasks["default"].RoundTimeoutSeconds = round ? 1 : null);
+        using var owned = host;
+        using var usage = UsageScope.Begin();
+
+        var call = AskAsync(ai, streaming: true);
+        if (finished)
+        {
+            Assert.Equal(round ? "ab" : "a", (await call).Text);
+        }
+        else
+        {
+            Assert.Equal(LlmErrorKind.Timeout, (await Assert.ThrowsAsync<LlmException>(() => call)).Kind);
+        }
+
+        var record = Assert.Single(usage.Records, r => r.Cost is not null);
+        Assert.Equal((1_000L, 50L, 0.001_25m), (record.InputTokens, record.OutputTokens, record.Cost));
+    }
+
+    /// <summary>The total tells the missing counter exactly, also when the caller stops at the last update.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Total_of_a_finished_answer_is_exact_also_when_the_caller_stops_at_its_end(bool stops)
+    {
+        static async IAsyncEnumerable<ChatResponseUpdate> Stream()
+        {
+            await Task.Yield();
+            yield return new ChatResponseUpdate(ChatRole.Assistant, new string('x', 400));
+            yield return new ChatResponseUpdate(ChatRole.Assistant, [new UsageContent(new() { InputTokenCount = 100, TotalTokenCount = 110 })])
+            {
+                FinishReason = ChatFinishReason.Stop,
+            };
+        }
+
+        var (host, ai) = Host(new OwnProvider { MainStream = static _ => Stream() });
+        using var owned = host;
+        using var usage = UsageScope.Begin();
+
+        await foreach (var update in ai.Chat("default").GetStreamingResponseAsync("Hi", cancellationToken: Ct))
+        {
+            if (stops && update.FinishReason is not null)
+            {
+                break;
+            }
+        }
+
+        Assert.Equal(0.000_15m, Assert.Single(usage.Records).Cost);
+    }
+
+    /// <summary>Two requests below the long-context threshold stay below it together, also when the provider does not count their output.</summary>
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(1_000L, null)]
+    [InlineData(1_000L, 2_000L)]
+    public async Task Requests_of_one_answer_are_priced_separately(long? output, long? second)
+    {
+        var provider = new OwnProvider
+        {
+            Main = _ =>
+            {
+                var invocation = Pipeline.ProviderUsageProgress.BeginInvocation("main", "model-a")!;
+                invocation.BeginHttp().Update(new UsageDetails { InputTokenCount = 60_000, OutputTokenCount = output }, null, completed: true);
+                invocation.BeginHttp().Update(new UsageDetails { InputTokenCount = 60_000, OutputTokenCount = second }, null, completed: true);
+                invocation.Return();
+                return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "x"))
+                {
+                    FinishReason = ChatFinishReason.Stop, Usage = new() { InputTokenCount = 120_000, OutputTokenCount = output is null ? null : 3_000 },
+                });
+            },
+        };
+        var (host, ai) = Host(provider, configure: static o => o.Models["a"].Pricing = new()
+        {
+            InputPerMillion = 1m, OutputPerMillion = 5m, LongContextThresholdTokens = 100_000, LongContextInputPerMillion = 2m, LongContextOutputPerMillion = 10m,
+        });
+        using var owned = host;
+
+        var cost = (await ai.Chat("default").GetResponseAsync("Hi", cancellationToken: Ct)).GetCost()!.Value;
+
+        if (output is null)
+        {
+            Assert.InRange(cost, 0.12m, 0.121m);   // the estimate of a one-letter answer
+        }
+        else
+        {
+            Assert.Equal(0.135m, cost);
+        }
+    }
+
     /// <summary>The limit is for the silence of the model: neither a long answer nor a slow reader uses it up.</summary>
     [Fact]
     public async Task Stream_may_last_longer_than_the_time_limit_of_the_provider()

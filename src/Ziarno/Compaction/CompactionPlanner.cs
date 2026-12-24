@@ -100,10 +100,15 @@ internal static class CompactionPlanner
                 {
                     requests[request.RequestId] = i;
                 }
-                else if (content is ToolApprovalResponseContent answer && requests.TryGetValue(answer.RequestId, out var askedAt) && askedAt < i)
+                else if (content is ToolApprovalResponseContent answer)
                 {
-                    blocked[askedAt + 1]++;
-                    blocked[i + 1]--;
+                    // An answer whose request is no longer in the history stands in for it: a repeated answer without the first one and its result
+                    // would start the tool again.
+                    if (!requests.TryAdd(answer.RequestId, i) && requests[answer.RequestId] is var askedAt && askedAt < i)
+                    {
+                        blocked[askedAt + 1]++;
+                        blocked[i + 1]--;
+                    }
                 }
             }
         }

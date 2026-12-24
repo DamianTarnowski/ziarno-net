@@ -990,8 +990,8 @@ internal sealed partial class ChatCompactor : IDisposable
                 case HostedFileContent file:
                     contents.Add(new HostedFileContent(file.FileId) { Name = file.Name, MediaType = file.MediaType });
                     break;
-                case DataContent data when ZiarnoJson.TextOf(data) is not null:   // the summary reads the text later, when the buffer may hold something else
-                    contents.Add(new DataContent(data.Data.ToArray(), data.MediaType));
+                case DataContent { MediaType: { } type } data when ZiarnoJson.IsTextMediaType(type):   // read later, when the buffer may hold another text
+                    contents.Add(new DataContent(data.Data.ToArray(), type));
                     break;
                 case DataContent:   // the bytes are read only for the key, before control returns to the application
                     contents.Add(content);

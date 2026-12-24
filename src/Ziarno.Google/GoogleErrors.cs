@@ -293,5 +293,6 @@ internal static class GoogleErrors
     /// <summary>A spending cap or used-up prepaid credit of the Gemini API: Google names it only in the message, and a retry does not help.</summary>
     private static bool IsOutOfMoney(string? message) => message is not null
         && (message.Contains("spending cap", StringComparison.OrdinalIgnoreCase)
-            || (message.Contains("prepay", StringComparison.OrdinalIgnoreCase) && message.Contains("credit", StringComparison.OrdinalIgnoreCase)));
+            || ((message.Contains("prepay", StringComparison.OrdinalIgnoreCase) || message.Contains("prepaid", StringComparison.OrdinalIgnoreCase))
+                && message.Contains("credit", StringComparison.OrdinalIgnoreCase)));
 }

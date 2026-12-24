@@ -491,7 +491,7 @@ public static class ZiarnoJson
         return sb.ToString();
     }
 
-    private static bool IsTextMediaType(string mediaType) =>
+    internal static bool IsTextMediaType(string mediaType) =>
         mediaType.StartsWith("text/", StringComparison.OrdinalIgnoreCase)
         || mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
         || mediaType.Equals("application/xml", StringComparison.OrdinalIgnoreCase);

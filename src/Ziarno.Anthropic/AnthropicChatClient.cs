@@ -59,7 +59,7 @@ internal sealed partial class AnthropicChatClient(
             binding.Diagnosis = AnthropicThinkingBinding.Diagnosis(response.Headers) ?? binding.Diagnosis;
             var liteLlm = AnthropicLiteLlm.Enabled(settings.LiteLlmErrors, response);
             acceptedViaLiteLlm |= liteLlm;
-            var segment = await ReadMessageAsync(response, liteLlm, model, cancellationToken).ConfigureAwait(false);
+            var segment = await ReadMessageAsync(response, received.Progress, liteLlm, model, cancellationToken).ConfigureAwait(false);
             received.Progress?.Update(SegmentUsage(segment), segment.Model, completed: true);
             segments.Add(segment);
             if (!Continue(segments, body, ref paused))
@@ -96,7 +96,7 @@ internal sealed partial class AnthropicChatClient(
             if (string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
             {
                 // A gateway answered a streaming request with plain JSON (an error or a whole message), which the SSE reader would skip.
-                var whole = await ReadMessageAsync(response, liteLlm, model, cancellationToken).ConfigureAwait(false);
+                var whole = await ReadMessageAsync(response, received.Progress, liteLlm, model, cancellationToken).ConfigureAwait(false);
                 received.Progress?.Update(SegmentUsage(whole), whole.Model, completed: true);
                 segments.Add(whole);
                 messageId ??= whole.Id;
@@ -190,7 +190,8 @@ internal sealed partial class AnthropicChatClient(
     }
 
     /// <summary>A whole message from a 200 response; a gateway may put an error object there, and read as a message it would be an empty success.</summary>
-    private async Task<AnthropicSegment> ReadMessageAsync(HttpResponseMessage response, bool liteLlm, string model, CancellationToken cancellationToken)
+    private async Task<AnthropicSegment> ReadMessageAsync(
+        HttpResponseMessage response, ProviderUsageProgress.Request? progress, bool liteLlm, string model, CancellationToken cancellationToken)
     {
         try
         {
@@ -199,14 +200,30 @@ internal sealed partial class AnthropicChatClient(
             return ProviderHttp.ParseJson(payload, settings.ProviderName, model, root =>
             {
                 if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
-                    throw (liteLlm ? AnthropicLiteLlm.Map(null, response.Headers, payload, settings.ProviderName, model) : null)
-                        ?? AnthropicErrors.FromResponseError(liteLlm ? default : error, settings.ProviderName, model);
+                    throw AnthropicSegment.Charged((liteLlm ? AnthropicLiteLlm.Map(null, response.Headers, payload, settings.ProviderName, model) : null)
+                        ?? AnthropicErrors.FromResponseError(liteLlm ? default : error, settings.ProviderName, model), root);
                 return AnthropicSegment.FromMessage(root, settings.ProviderName, model);
             });
         }
-        catch (LlmException e) when (liteLlm && e.ChatRecovery != ChatRecoveryMode.Stop)
+        catch (LlmException e)
         {
-            throw e.WithoutRecovery();
+            // This request is settled from the progress; usage left on the error as well would be charged next to the estimate of the same request.
+            if (progress is not null && BilledUsage.TakeAll(e) is { Answered: true } answer)
+            {
+                if (answer.Billed is { } billed)
+                {
+                    progress.Update(billed, null, completed: true);
+                }
+
+                BilledUsage.Attach(e, null);
+            }
+
+            if (liteLlm && e.ChatRecovery != ChatRecoveryMode.Stop)
+            {
+                throw e.WithoutRecovery();
+            }
+
+            throw;
         }
     }
 

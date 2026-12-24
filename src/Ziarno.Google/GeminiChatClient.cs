@@ -46,10 +46,15 @@ internal sealed partial class GeminiChatClient(VertexSettings settings, GoogleAc
         var model = options!.ModelId!;
         using var response = await SendWithCacheAsync(body, model, "streamGenerateContent?alt=sse", settings.HeadersTimeout, cancellationToken)
             .ConfigureAwait(false);
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+
+        // A gateway may answer with plain JSON (a whole response, or an array of its parts), which the reader of events would skip.
+        var whole = string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase);
+        await using var stream = whole ? Stream.Null : await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         var state = new GeminiStreamState(settings.ProviderName, model, preserveUsagePresence);
-        await using var events = StreamReaders.ReadServerSentEventsAsync(
-            stream, settings.StreamIdleTimeout, settings.ProviderName, model, cancellationToken).GetAsyncEnumerator(cancellationToken);
+        await using var events = (whole
+            ? ReadPartsAsync(response, model, cancellationToken)
+            : StreamReaders.ReadServerSentEventsAsync(stream, settings.StreamIdleTimeout, settings.ProviderName, model, cancellationToken))
+            .GetAsyncEnumerator(cancellationToken);
         var ended = false;
         try
         {
@@ -80,6 +85,17 @@ internal sealed partial class GeminiChatClient(VertexSettings settings, GoogleAc
         finally
         {
             if (!ended) ProviderUsageProgress.StoppedAfter(state.Received);
+        }
+    }
+
+    private async IAsyncEnumerable<string> ReadPartsAsync(HttpResponseMessage response, string model, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var payload = await ProviderHttp.ReadStringAsync(response, settings.RequestTimeout, settings.ProviderName, model, cancellationToken).ConfigureAwait(false);
+        var array = payload.AsSpan().TrimStart().StartsWith("[");   // the shared reader takes an object only
+        foreach (var part in ProviderHttp.ParseJson(array ? $"{{\"parts\":{payload}}}" : payload, settings.ProviderName, model, root =>
+            array ? root.GetProperty("parts").EnumerateArray().Select(p => p.GetRawText()).ToList() : [root.GetRawText()]))
+        {
+            yield return part;
         }
     }
 

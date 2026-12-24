@@ -11,7 +11,7 @@ using Ziarno.Testing;
 
 namespace Ziarno.Tests;
 
-#pragma warning disable ZIARNO026 // Próba odcięcia kompresji pod eksperymentalnym rejestrem.
+#pragma warning disable ZIARNO026   // the activity registry is experimental
 
 /// <summary>
 /// Compaction of long conversations. The history is a real recorded tutoring conversation (<c>Fixtures/compaction/tutoring-math.json</c>,
@@ -226,6 +226,46 @@ public sealed class CompactionTests
 
         Assert.NotEmpty(cuts);
         Assert.All(cuts, cut => Assert.Empty(history[cut].Contents.OfType<ToolApprovalResponseContent>()));
+    }
+
+    /// <summary>An answer sent twice (a retried request of the browser), while the request itself is no longer in the history.</summary>
+    [Fact]
+    public void Repeated_answer_to_an_approval_stays_with_the_first_one_and_its_result()
+    {
+        var filler = new string('x', 6_000);
+        List<ChatMessage> history = [];
+        for (var i = 0; i < 12; i++)
+        {
+            var call = new FunctionCallContent($"c{i}", "pay");
+            var answer = new ToolApprovalRequestContent($"r{i}", call).CreateResponse(true);
+            history.Add(new(ChatRole.User, [new TextContent("Yes. " + filler), answer]));
+            history.Add(new(ChatRole.Assistant, [call]));
+            history.Add(new(ChatRole.Tool, [new FunctionResultContent($"c{i}", "paid " + filler)]));
+            history.Add(new(ChatRole.Assistant, "Paid. " + filler));
+            history.Add(new(ChatRole.User, [new TextContent("Yes. " + filler), answer]));
+            history.Add(new(ChatRole.Assistant, "Already paid. " + filler));
+        }
+
+        var cuts = new HashSet<int>();
+        for (var length = 4; length <= history.Count; length++)
+        {
+            cuts.UnionWith(CompactionPlanner.Plan(history[..length], 0, new CompactionSettings(8_000, 1_000, 1_000)).Chain);
+        }
+
+        Assert.NotEmpty(cuts);
+        Assert.All(cuts, cut => Assert.NotEqual(4, cut % 6));
+    }
+
+    /// <summary>A file in an older encoding is not shown in the summary, but the buffer that held it may get the text of another user.</summary>
+    [Fact]
+    public void Copy_of_a_text_file_in_another_encoding_does_not_change_with_the_buffer()
+    {
+        byte[] buffer = [(byte)'z', 0xB3, (byte)'o', (byte)'t', (byte)'y'];   // "złoty" in Windows-1250
+        var copy = ChatCompactor.Freeze(new ChatMessage(ChatRole.User, [new DataContent(buffer, "text/plain")]));
+
+        "other"u8.CopyTo(buffer);
+
+        Assert.Equal(0xB3, Assert.IsType<DataContent>(Assert.Single(copy.Contents)).Data.Span[1]);
     }
 
     [Fact]
