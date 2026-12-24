@@ -262,6 +262,16 @@ public sealed class PiiRedactionAndAuditTests
     public void Phone_glued_to_its_country_code_and_email_next_to_punctuation_are_masked(string text, string expected) =>
         Assert.Equal(expected, PiiMasker.Mask(text, PiiMaskOptions.PersonalData).RedactedText);
 
+    /// <summary>The default System.Text.Json encoder writes "+" as an escape; the secret ends at the quotation mark, not at the escape.</summary>
+    [Theory]
+    [InlineData("""{"apiKey":"alpha\u002Bbravo","name":"x"}""", """{"apiKey":"[secret]","name":"x"}""")]
+    [InlineData("""{"password":"alpha\/bravo\tcharlie","name":"x"}""", """{"password":"[secret]","name":"x"}""")]
+    [InlineData("""{"Authorization":"Bearer abcdef\u002Bghijkl\/mnopqr=","name":"x"}""", """{"Authorization":"Bearer [secret]","name":"x"}""")]
+    [InlineData("""{"Ocp-Apim-Subscription-Key":"abcdef\u002Bghijkl\/mnopqr=","name":"x"}""", """{"Ocp-Apim-Subscription-Key":"[secret]","name":"x"}""")]
+    [InlineData("""{"apiKey":"alpha+bravo","name":"x"}""", """{"apiKey":"[secret]","name":"x"}""")]
+    public void Secret_with_JSON_escapes_is_masked_whole(string text, string expected) =>
+        Assert.Equal(expected, PiiMasker.Mask(text, PiiMaskOptions.Secrets).RedactedText);
+
     [Fact]
     public void Masking_of_escaped_text_takes_linear_time()
     {

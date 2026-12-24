@@ -1334,8 +1334,9 @@ public static partial class PiiMasker
     private static partial Regex UriCredentialPattern();
 
     // HTTP headers Authorization (Bearer/Basic/Token/ApiKey) / Proxy-Authorization / x-api-key / api-key / Ocp-Apim-Subscription-Key / x-goog-api-key.
+    // The default System.Text.Json encoder writes the "+" of a base64 value as "\u002B", so such an escape belongs to the value.
     [GeneratedRegex(
-        @"(?<prefix>(?<![A-Za-z0-9_\-])(?:(?:\\?""?(?:proxy-)?authorization\\?""?[ \t]*:[ \t]*\\?""?(?:bearer|basic|token|apikey)[ \t]+)|(?:\\?""?(?:x-api-key|api-key|ocp-apim-subscription-key|x-goog-api-key)\\?""?[ \t]*:[ \t]*\\?""?)))(?<secret>\[[^\s\]\r\n]{1,32}\]|[^\s""';,\\\r\n]{6,8192})",
+        @"(?<prefix>(?<![A-Za-z0-9_\-])(?:(?:\\?""?(?:proxy-)?authorization\\?""?[ \t]*:[ \t]*\\?""?(?:bearer|basic|token|apikey)[ \t]+)|(?:\\?""?(?:x-api-key|api-key|ocp-apim-subscription-key|x-goog-api-key)\\?""?[ \t]*:[ \t]*\\?""?)))(?<secret>\[[^\s\]\r\n]{1,32}\]|(?:[^\s""';,\\\r\n]|\\u[0-9A-Fa-f]{4}|\\/){6,8192})",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex AuthHeaderCredentialPattern();
@@ -1348,11 +1349,11 @@ public static partial class PiiMasker
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex ConnectionStringCredentialPattern();
 
-    // Structured key=secret / key: secret pairs in JSON (including escaped \"), YAML, .env and INI.
+    // Structured key=secret / key: secret pairs in JSON (with every JSON escape in the value), YAML, .env and INI.
     // The pattern is anchored directly on the core of the key name (SearchValues/SIMD); the 0..3 prefix segments
     // (for example AZURE_OPENAI_API_KEY, POSTGRES_PASSWORD; not reset-password) are checked linearly by HasValidCredentialKeyLeftBoundary.
     [GeneratedRegex(
-        @"(?<prefix>(?<core>api[_\-]?key|apikey|client[_\-]?secret|access[_\-]?token|refresh[_\-]?token|private[_\-]?key|secret[_\-]?key|signing[_\-]?key|webhook[_\-]?secret|auth[_\-]?token|passwd|password)(?:\\?[""'])?[ \t]*[:=][ \t]*)(?:(?<quote>\\?[""'])(?<secret>(?:[^""'\\\r\n]|\\n|\\r|\\""|\\\\){6,8192})\k<quote>|(?<quote>)(?<secret>\[[^\s\]\r\n]{1,32}\]|[^\s""';,}\]\r\n&]{6,8192}))",
+        @"(?<prefix>(?<core>api[_\-]?key|apikey|client[_\-]?secret|access[_\-]?token|refresh[_\-]?token|private[_\-]?key|secret[_\-]?key|signing[_\-]?key|webhook[_\-]?secret|auth[_\-]?token|passwd|password)(?:\\?[""'])?[ \t]*[:=][ \t]*)(?:(?<quote>\\?[""'])(?<secret>(?:[^""'\\\r\n]|\\u[0-9A-Fa-f]{4}|\\[""\\/bfnrt]){6,8192})\k<quote>|(?<quote>)(?<secret>\[[^\s\]\r\n]{1,32}\]|[^\s""';,}\]\r\n&]{6,8192}))",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex KeyValueCredentialPattern();

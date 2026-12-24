@@ -27,4 +27,12 @@ public sealed class PhoneMaskingTests
         Assert.Equal(phones, masked.CountOf(PiiKind.Phone));
         Assert.Equal(phones, PiiMasker.Audit(text, PiiMaskOptions.PersonalData).CountOf(PiiKind.Phone));
     }
+
+    /// <summary>An unpaired quotation mark (an inch, a cut text) must not hide the escapes of the strings after it.</summary>
+    [Theory]
+    [InlineData("""ulica 5","tel":"dom\n601 234 567"}""", """ulica 5","tel":"dom\n[phone]"}""")]
+    [InlineData("""Rura 5" | {"tel":"dom\n601 234 567"}""", """Rura 5" | {"tel":"dom\n[phone]"}""")]
+    [InlineData("Path \"C:\\\n{\"tel\":\"dom\\n601 234 567\"}", "Path \"C:\\\n{\"tel\":\"dom\\n[phone]\"}")]
+    public void Phone_after_an_escape_is_masked_also_after_an_unpaired_quotation_mark(string text, string expected) =>
+        Assert.Equal(expected, PiiMasker.Mask(text, PiiMaskOptions.PersonalData).RedactedText);
 }

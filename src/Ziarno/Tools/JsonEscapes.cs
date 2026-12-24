@@ -34,12 +34,15 @@ internal static class JsonEscapes
         {
             var start = position + offset + 1;
             var closed = TryFindEnd(text, start, out var end, out var escaped);
-            position = end + 1;   // without a pair in this line it is not a string; every quotation mark on the way had a backslash before it, so none of them starts one
             if (!closed || !escaped || Decode(text.AsSpan(start, end - start)) is not { } decoded)
             {
+                // The mark at the end may also open the next string: after an unpaired mark („5"”) the pairs are off by one. Every
+                // quotation mark on the way had a backslash before it, so none of them starts a string.
+                position = end;
                 continue;
             }
 
+            position = end + 1;
             var changed = change(decoded);
             if (string.Equals(changed, decoded, StringComparison.Ordinal))
             {
@@ -76,6 +79,10 @@ internal static class JsonEscapes
 
             escaped = true;
             end++;
+            if (end < text.Length && text[end] < ' ')
+            {
+                return false;   // a backslash does not take a raw line break into the string („C:\” at the end of a line)
+            }
         }
 
         end = text.Length;
