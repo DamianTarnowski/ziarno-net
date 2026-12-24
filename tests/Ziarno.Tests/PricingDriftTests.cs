@@ -40,6 +40,24 @@ public sealed class PricingDriftTests
         Assert.Empty(PricingDrift.Warnings(Options(global.Pricing, "gemini-4-hydrogen"), Day(2026, 12, 24)));
     }
 
+    /// <summary>The name of an Azure deployment usually has the region in it („-eu”), and the residency is read from it.</summary>
+    [Fact]
+    public void Global_price_at_an_Azure_deployment_with_the_region_in_its_name_gives_a_warning()
+    {
+        Assert.True(KnownModelPricing.TryGet("AzureOpenAI", "gpt-6.1-sol", out var global));
+        Assert.True(KnownModelPricing.TryGet("AzureOpenAI", "gpt-6.1-sol-eu", out var eu));
+        static ZiarnoOptions Azure(ModelPricing pricing) => new()
+        {
+            Providers = { ["p"] = new() { Type = "AzureOpenAI" } },
+            Models = { ["sol"] = new() { Provider = "p", Model = "gpt-6.1-sol-eu", Pricing = pricing } },
+        };
+
+        var warning = Assert.Single(PricingDrift.Warnings(Azure(global.Pricing), Day(2026, 12, 24)));
+
+        Assert.Contains("runs in the region eu, and Pricing in the configuration has the global rate", warning, StringComparison.Ordinal);
+        Assert.Empty(PricingDrift.Warnings(Azure(eu.Pricing), Day(2026, 12, 24)));
+    }
+
     [Fact]
     public void Old_price_without_a_change_entry_gives_the_date_and_the_new_rates()
     {

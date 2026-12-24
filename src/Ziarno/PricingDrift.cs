@@ -44,7 +44,9 @@ internal static class PricingDrift
                 continue;
             }
 
-            if (known.Residency is { } region && KnownModelPricing.TryGet(settings.Type, model, out var global) && global.Residency is null
+            // The base ID, because the name of an Azure deployment may end with "-eu", and that suffix gives the regional price again.
+            if (known.Residency is { } region
+                && KnownModelPricing.TryGet(settings.Type, KnownModelPricing.NormalizeModelId(model).BaseModelId, out var global) && global.Residency is null
                 && IsCopy(pricing.At(now), global.Pricing.At(now)) && Different(pricing.At(now), known.Pricing.At(now)) is { Length: > 0 } rates)
             {
                 yield return $"Model '{alias}' ({model}) runs in the region {region}, and Pricing in the configuration has the global rate: {rates}. "
