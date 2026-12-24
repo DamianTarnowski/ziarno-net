@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -239,6 +240,49 @@ public sealed class ProviderLiveTests
 
         LiveHost.Log($"{first.Text} | {second.Text}");
         Assert.Matches("[0-9]{2}", second.Text);
+    }
+
+    /// <summary>
+    /// Claude calls the web search and a tool of the application in one step. The provider runs the search only after it has got the result of the
+    /// tool, so the waiting search has to go back, and its result stands at the beginning of the next answer. Sonnet runs its searches in code.
+    /// </summary>
+    [Theory, InlineData("claude-haiku-5-5", false), InlineData("claude-sonnet-5-6", true)]
+    public async Task Claude_runs_a_search_that_waited_for_a_tool_of_the_application(string model, bool streaming)
+    {
+        LiveHost.Require("claude");
+        await using var host = LiveHost.Build(o =>
+        {
+            o.Models["search"] = new() { Provider = "anthropic", Model = model, Reasoning = "low" };
+            o.Tasks["search"] = new() { Model = "search" };
+        });
+        var chat = host.GetRequiredService<IZiarno>().Chat("search");
+        var stock = AIFunctionFactory.Create(() => "17 pieces", "read_stock", "Number of coffee grinders in our warehouse.");
+        var options = new ChatOptions { Tools = [new HostedWebSearchTool(), stock], MaxOutputTokens = 5000 };
+        List<ChatMessage> history = [new(ChatRole.User,
+            "In your first step call two tools in parallel, in the same response and without any text: web_search (query: latest stable PostgreSQL version) and read_stock. "
+            + "Then answer in one sentence with the version and the stock.")];
+
+        var first = streaming
+            ? await chat.GetStreamingResponseAsync(history, options, Ct).ToChatResponseAsync(Ct)
+            : await chat.GetResponseAsync(history, options, Ct);
+
+        var answers = first.Messages.Where(m => m.Role == ChatRole.Assistant).ToList();
+        LiveHost.Log(string.Join(" || ", answers.Select(m => string.Join(", ", Blocks(m).Select(b => (string?)b!["type"])))) + " => " + first.Text);
+        var waiting = Blocks(answers[0]).Where(b => (string?)b!["type"] == "server_tool_use").Select(b => (string?)b!["id"])
+            .Except(Blocks(answers[0]).Select(b => (string?)b!["tool_use_id"])).ToList();
+        Assert.True(waiting.Count > 0, "The model did not call both tools in one step, so this run proves nothing.");
+        Assert.All(waiting, id => Assert.Contains(Blocks(answers[1]), b => (string?)b!["tool_use_id"] == id));
+
+        history.AddRange(JsonSerializer.Deserialize<List<ChatMessage>>(JsonSerializer.Serialize(first.Messages, AIJsonUtilities.DefaultOptions), AIJsonUtilities.DefaultOptions)!);
+        history.Add(new(ChatRole.User, "Repeat only the stock number."));
+        Assert.Contains("17", (await chat.GetResponseAsync(history, options, Ct)).Text, StringComparison.Ordinal);
+
+        // An application that changed the message with the search keeps a conversation that Claude accepts. Its reasoning no longer fits, hence Recover.
+        history[1].AdditionalProperties = null;
+        options.AdditionalProperties = new() { [ZiarnoKeys.ThinkingPrefixMismatch] = "Recover" };
+        Assert.Contains("17", (await chat.GetResponseAsync(history, options, Ct)).Text, StringComparison.Ordinal);
+
+        static JsonArray Blocks(ChatMessage message) => JsonNode.Parse(message.AdditionalProperties!["ziarno.anthropic.content"]!.ToString()!)!.AsArray();
     }
 
     [Fact]

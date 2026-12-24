@@ -426,6 +426,85 @@ public sealed class ProviderReplyEdgeCaseTests
         }
     }
 
+    /// <summary>
+    /// Recorded in December 2026 from claude-sonnet-5-6, which called the web search and a tool of the application in one step. The search runs after
+    /// the result of the tool arrives, so its result stands in the next answer.
+    /// </summary>
+    [Fact]
+    public void A_search_that_waits_for_a_tool_of_the_application_goes_back_with_the_result_of_the_tool()
+    {
+        var (history, options) = SearchThatWaited();
+        var waiting = history[..3];
+        Assert.Equal(["server_tool_use", "tool_use", "tool_result"], Types(waiting, options));
+
+        // Any other text closes the turn, and a request without the search tool cannot run the search.
+        Assert.Equal(["tool_use", "tool_result", "text"], Types([.. waiting, new(ChatRole.User, "Hurry up.")], options));
+        Assert.Equal(["tool_use", "tool_result"], Types(waiting, new ChatOptions { ModelId = options.ModelId }));
+    }
+
+    [Fact]
+    public void A_search_and_its_result_in_the_next_answer_stay_in_the_conversation()
+    {
+        var (history, options) = SearchThatWaited();
+        string[] recorded = [.. Recorded("anthropic-search-waits-for-tool.json"), "tool_result", .. Recorded("anthropic-search-waits-for-tool-02.json"), "text"];
+        Assert.Contains("code_execution_tool_result", recorded);
+
+        Assert.Equal(recorded, Types([.. history, new(ChatRole.User, "Thanks.")], options));
+        Assert.Equal(recorded, Types([.. history, new(ChatRole.User, "Thanks.")], new ChatOptions { ModelId = options.ModelId }));
+    }
+
+    /// <summary>Claude answered with a 400 ("source tool … not found") when a search stayed without the code that had run it.</summary>
+    [Fact]
+    public void Nothing_is_left_of_a_search_whose_message_was_changed_by_the_application()
+    {
+        var (history, options) = SearchThatWaited();
+        history[1].AdditionalProperties = null;
+
+        var blocks = Blocks([.. history, new(ChatRole.User, "Thanks.")], options);
+
+        var ids = blocks.Select(b => (string?)b["id"]).OfType<string>().ToHashSet();
+        Assert.All(blocks.Select(b => (string?)b["tool_use_id"] ?? (string?)b["caller"]?["tool_id"]).OfType<string>(), id => Assert.Contains(id, ids));
+        Assert.Equal(["tool_use", "tool_result", "thinking", "server_tool_use"], blocks.Take(4).Select(b => (string)b["type"]!));   // the later searches stay
+        Assert.Equal(2, blocks.Count(b => (string?)b["type"] == "web_search_tool_result"));
+    }
+
+    [Fact]
+    public void Nothing_is_left_of_a_search_run_by_code_that_was_paused_before_its_end()
+    {
+        using var document = JsonDocument.Parse(Fixture("anthropic-search-waits-for-tool-02.json"));
+        var segment = AnthropicSegment.FromJson(document.RootElement);
+        segment.Blocks.RemoveRange(0, 4);   // starts with the second code of the recording, which is complete
+        segment.Blocks.RemoveRange(segment.Blocks.FindLastIndex(b => (string?)b["type"] == "code_execution_tool_result"), 4);
+        var paused = AnthropicChatClient.BuildResponse([segment], "anthropic", "claude-sonnet-5-6").Messages[0];
+        var options = new ChatOptions { ModelId = "claude-sonnet-5-6", Tools = [new HostedWebSearchTool()] };
+        string[] complete = ["server_tool_use", "server_tool_use", "web_search_tool_result", "code_execution_tool_result"];
+
+        Assert.Equal([.. complete, "thinking", .. complete[..3]], Types([new(ChatRole.User, "x"), paused], options));   // Claude goes on with it
+        Assert.Equal([.. complete, "text"], Types([new(ChatRole.User, "x"), paused, new(ChatRole.User, "And now?")], options));
+    }
+
+    private static (List<ChatMessage> History, ChatOptions Options) SearchThatWaited()
+    {
+        var first = Answer("anthropic-search-waits-for-tool.json");
+        var call = Assert.Single(first.Contents.OfType<FunctionCallContent>());
+        return ([new(ChatRole.User, "PostgreSQL version and our stock?"), first, new(ChatRole.Tool, [new FunctionResultContent(call.CallId, "17 pieces")]),
+            Answer("anthropic-search-waits-for-tool-02.json")], new ChatOptions { ModelId = "claude-sonnet-5-6", Tools = [new HostedWebSearchTool()] });
+
+        static ChatMessage Answer(string fixture)
+        {
+            using var document = JsonDocument.Parse(Fixture(fixture));
+            return AnthropicChatClient.BuildResponse([AnthropicSegment.FromJson(document.RootElement)], "anthropic", "claude-sonnet-5-6").Messages[0];
+        }
+    }
+
+    private static List<JsonObject> Blocks(List<ChatMessage> history, ChatOptions options) =>
+        [.. ((JsonArray)AnthropicRequest.Build(history, options, Claude, stream: false, useFallback: false)["messages"]!)
+            .Skip(1).SelectMany(m => (JsonArray)m!["content"]!).OfType<JsonObject>()];
+
+    private static IEnumerable<string> Types(List<ChatMessage> history, ChatOptions options) => Blocks(history, options).Select(b => (string)b["type"]!);
+
+    private static IEnumerable<string> Recorded(string fixture) => JsonNode.Parse(Fixture(fixture))!["content"]!.AsArray().Select(b => (string)b!["type"]!);
+
     /// <summary>The newer web search runs in code: the search names the code as its caller, so the result of the code has to come back as well.</summary>
     [Fact]
     public void Result_of_code_that_ran_a_search_goes_back_to_Claude()
