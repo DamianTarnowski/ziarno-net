@@ -10,6 +10,7 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 - A turn that Claude paused inside code that had already searched the web no longer breaks the conversation. A part of that search stayed in the history, and every later request ended with a 400.
 - Two streamed calls of one function without arguments, from a compatible server that sends ids but no index, are both kept. The second one used to be lost.
 - An amount with a sign before a date or another amount, such as `+1500.00 24.12.2026`, is no longer masked as a phone number.
+- A batch sent without a payer no longer charges whoever collects its results, also when that process has a `BudgetOptions.DefaultSubject` or an open `LlmBudget.For`. The cost is then in records without a tenant and outside the budget, and the log has a warning. Send batches inside `LlmBudget.For`, or set `DefaultSubject` in the process that sends them.
 
 ## 0.2.0 (2026-12-24)
 

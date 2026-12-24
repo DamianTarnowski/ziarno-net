@@ -329,6 +329,47 @@ public sealed class BatchTests : IDisposable
         Assert.Equal(results.Cost, sink.Records.Sum(r => r.Cost ?? 0));
     }
 
+    /// <summary>
+    /// A batch sent without a payer does not charge the company that collects the results: neither its budget nor its records. The payer in the handle always pays.
+    /// </summary>
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    [InlineData("nadawca", false)]
+    [InlineData("nadawca", true)]
+    public async Task Results_of_a_batch_do_not_charge_the_default_payer_of_whoever_collects_them(string? sender, bool inScope)
+    {
+        var server = Server((method, path, _) => (method, path) switch
+        {
+            ("GET", "/v1/batches/" + OpenAIBatchId) => Reply.Fixture("batch-openai-completed.json"),
+            ("GET", "/v1/files/file-BdTeKt9TrzmjCGcwq6HNWL/content") => Reply.Fixture("batch-openai-output.jsonl"),
+            ("GET", "/v1/files/file-8GjXoKKTQCDW3mA6pEg2rk/content") => Reply.Fixture("batch-openai-errors.jsonl"),
+            _ => Reply.NotFound,
+        });
+        var sink = new Collector();
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m));
+        await using var host = OpenAIHost(server, services =>
+        {
+            services.AddSingleton<ILlmBudget>(budget);
+            services.AddSingleton<ILlmUsageSink>(sink);
+            services.AddSingleton(new BudgetOptions { DefaultSubject = new BudgetSubject("odbiorca") });
+        });
+        var id = new BatchHandle("t", "luna", OpenAIBatchId, sender is null ? null : new BudgetSubject(sender)).ToString();
+
+        BatchResults result;
+        using (inScope ? LlmBudget.For(new BudgetSubject("odbiorca")) : null)
+        {
+            result = await host.GetRequiredService<IZiarno>().Batch("t").GetResultsAsync(id, cancellationToken: Ct);
+        }
+
+        var cost = result.Items.Sum(i => i.Cost ?? 0m);
+        Assert.True(cost > 0m);
+        Assert.NotEmpty(sink.Records);
+        Assert.All(sink.Records, r => Assert.Equal(sender, r.Tenant));
+        Assert.Equal(0m, budget.Spent("odbiorca").Today);
+        Assert.Equal(sender is null ? 0m : cost, budget.Spent("nadawca").Today);
+    }
+
     /// <summary>The batch is paid for, so a limit used up in the meantime (of the day, of one user, of a missing cost scope) does not keep it out of the counters.</summary>
     [Theory]
     [InlineData(false)]

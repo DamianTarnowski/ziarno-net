@@ -414,19 +414,20 @@ internal sealed partial class ZiarnoBatch(
     /// <summary>A record for every request (like a regular call, <c>Operation = "batch"</c>) and budget settlement of the total.</summary>
     private async Task RecordAsync(BatchHandle handle, ModelRoute model, List<BatchItemAccounting> items, decimal knownTotal, bool incomplete)
     {
-        var payer = handle.Payer ?? defaultPayer;
-        using var sender = LlmBudget.ForOrClear(payer);   // from the time of sending, not whoever collects the results
+        // The payer from the time of sending, also the default one (the handle has it). A batch without a payer does not charge whoever collects the results.
+        var payer = handle.Payer;
+        using var sender = LlmBudget.ForOrClear(payer);
         foreach (var value in items)
         {
             var record = CreateUsageRecord(handle.Task, model, value);
-            await reporter.ReportAsync(record, CancellationToken.None, payer).ConfigureAwait(false);
+            await reporter.ReportAsync(record, CancellationToken.None, payer, exactPayer: true).ConfigureAwait(false);
         }
         if (incomplete)
         {
             // A missing or surplus item is not turned into an invented response. This record only denotes an unknown component of the read.
             var unknown = new BatchAccounting(new UsageDetails(), UsageTokenSource.Unknown, null, model.Pricing?.Currency);
             await reporter.ReportAsync(reporter.BatchItem(handle.Task, model, model.ModelId, unknown, false, LlmErrorKind.ServerError),
-                CancellationToken.None, payer).ConfigureAwait(false);
+                CancellationToken.None, payer, exactPayer: true).ConfigureAwait(false);
         }
 
         if (budget is null || model.Pricing is null || knownTotal <= 0)
