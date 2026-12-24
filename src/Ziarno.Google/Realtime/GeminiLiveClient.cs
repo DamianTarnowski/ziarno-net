@@ -94,6 +94,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     private const int MaxMessageBytes = 16 * 1024 * 1024;
     private const int MaxManualAudioBytes = 64 * 1024 * 1024;
     private static readonly TimeSpan ReconnectWait = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan SetupWait = TimeSpan.FromSeconds(15);   // shorter than ReconnectWait: after settings that were refused, the waiting messages still make it to the old connection
     private static readonly TimeSpan StartedMessageGrace = TimeSpan.FromSeconds(5);
 
     /// <summary>How long one frame may wait for a server that takes nothing; a dead network path is found sooner by the connection itself.</summary>
@@ -103,6 +104,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     private readonly string _model;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly SemaphoreSlim _sendOrder = new(1, 1);   // the queue of messages: those that wait for a new connection go out in the order of the calls
     private readonly SemaphoreSlim _reconnectLock = new(1, 1);
     private readonly Lock _state = new();
     private readonly GeminiLiveTranslator _translator;
@@ -123,7 +125,9 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     private string? _handle;
     private bool _goAway;
     private Timer? _goAwayTimer;
-    private bool _holdSends;
+    private bool _holdSends;          // a planned switch after goAway
+    private bool _changingSettings;   // the settings are being changed; only the holder of _reconnectLock writes this field and the next one
+    private bool _holdForSettings;    // a change started between turns: messages wait for its connection
     private int _disposed;
     private readonly CancellationTokenSource _closing = new();   // a closed session opens no new connections
 
@@ -166,15 +170,18 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     internal async Task ConnectAsync(CancellationToken cancellationToken)
     {
         WarnAboutRequiredTool(Options!);
-        var (socket, messages) = await OpenAsync(Options!, resumeHandle: null, cancellationToken).ConfigureAwait(false);
+        var (socket, setup) = await OpenAsync(Options!, resumeHandle: null, cancellationToken).ConfigureAwait(false);
         _socket = socket;
-        foreach (var message in messages)
+        foreach (var message in setup.SelectMany(root => Translate(root)))
         {
             _injected.Enqueue(message);
         }
     }
 
-    private async Task<(ClientWebSocket Socket, List<RealtimeServerMessage> Messages)> OpenAsync(
+    /// <summary>
+    /// A new socket and its messages up to <c>setupComplete</c>, not translated yet: until the sockets are swapped, the translator describes the conversation on the old one.
+    /// </summary>
+    private async Task<(ClientWebSocket Socket, List<JsonElement> Setup)> OpenAsync(
         RealtimeSessionOptions options, string? resumeHandle, CancellationToken cancellationToken)
     {
         var socket = new ClientWebSocket();
@@ -220,13 +227,12 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
 
             var setup = GeminiLiveProtocol.Setup(options, _endpoint.ModelPath(_model), _endpoint.Settings, resumeHandle);
             await socket.SendAsync(Encoding.UTF8.GetBytes(setup.ToJsonString()), WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
-            var early = new List<RealtimeServerMessage>();
+            var early = new List<JsonElement>();
             while (true)
             {
                 using var document = await ReceiveAsync(socket, cancellationToken).ConfigureAwait(false) ?? throw ClosedDuringSetup(socket);
                 Observer?.Invoke(document.RootElement);
-                var messages = Translate(document.RootElement);
-                early.AddRange(messages);
+                early.Add(document.RootElement.Clone());
                 if (document.RootElement.TryGetProperty("setupComplete", out _))
                 {
                     return (socket, early);
@@ -289,34 +295,17 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 await ReconfigureAsync(options, cancellationToken).ConfigureAwait(false);
                 return;
             case InputAudioBufferAppendRealtimeClientMessage append:
-                lock (_state)
-                {
-                    if (Manual)
-                    {
-                        if (_manualBytes + append.Content.Data.Length > MaxManualAudioBytes)
-                        {
-                            throw new InvalidOperationException("Ziarno.Google realtime: the push-to-talk utterance exceeds 64 MB — commit it earlier.");
-                        }
-
-                        _manualAudio.Add((append.Content.Data.ToArray(), Rate(append.Content.MediaType)));
-                        _manualBytes += append.Content.Data.Length;
-                        return;
-                    }
-                }
-
-                await SendEventAsync(GeminiLiveProtocol.Audio(append.Content.Data.Span, Rate(append.Content.MediaType)), cancellationToken).ConfigureAwait(false);
+                // The mode at the time of sending: the chunk may have waited for a settings change that turned push-to-talk on or off.
+                var audio = GeminiLiveProtocol.Audio(append.Content.Data.Span, Rate(append.Content.MediaType));
+                await SendEventsAsync(
+                    () => TryKeepManualAudio(append.Content) ? [] : [audio], cancellationToken, local: () => TryKeepManualAudio(append.Content)).ConfigureAwait(false);
                 return;
             case InputAudioBufferCommitRealtimeClientMessage:
                 await CommitAsync(cancellationToken).ConfigureAwait(false);
                 return;
             case ClearInputAudioBufferRealtimeClientMessage:
-                lock (_state)
-                {
-                    // In automatic mode Gemini has no buffer to clear (the audio is already at the model), so there is nothing to do.
-                    _manualAudio.Clear();
-                    _manualBytes = 0;
-                }
-
+                // In automatic mode Gemini has no buffer to clear (the audio is already at the model), so there is nothing to do.
+                await SendEventsAsync(DiscardLater, cancellationToken, local: Discard).ConfigureAwait(false);
                 return;
             case CreateConversationItemRealtimeClientMessage create:
                 await ItemAsync(create.Item, cancellationToken).ConfigureAwait(false);
@@ -374,38 +363,79 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
         return rate;
     }
 
-    private async Task CommitAsync(CancellationToken cancellationToken)
+    /// <summary>Push-to-talk: the chunk waits until the utterance is committed. False when the session detects speech itself and the audio goes at once.</summary>
+    private bool TryKeepManualAudio(DataContent content)
     {
-        if (!Manual)
-        {
-            // End of speech from the microphone. Gemini's detection ends an utterance after about 1 s of silence in the audio, and audioStreamEnd alone
-            // right after the last word does not replace it (measured in November 2026: with no silence and with 1 s of silence the activity did not end
-            // within 60 s for some recordings; with 2 s of silence the turn ended every time). Ziarno therefore adds 2 s of silence and audioStreamEnd.
-            var silenceRate = Rate(null);
-            await SendEventsAsync(() => [GeminiLiveProtocol.Audio(new byte[silenceRate * 4], silenceRate), GeminiLiveProtocol.AudioStreamEnd()], cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        List<(byte[] Data, int Rate)> audio;
         lock (_state)
         {
-            audio = [.. _manualAudio];
+            if (!Manual)
+            {
+                return false;
+            }
+
+            if (_manualBytes + content.Data.Length > MaxManualAudioBytes)
+            {
+                throw new InvalidOperationException("Ziarno.Google realtime: the push-to-talk utterance exceeds 64 MB — commit it earlier.");
+            }
+
+            _manualAudio.Add((content.Data.ToArray(), Rate(content.MediaType)));
+            _manualBytes += content.Data.Length;
+            return true;
+        }
+    }
+
+    private List<(byte[] Data, int Rate)> TakeManualAudio()
+    {
+        lock (_state)
+        {
+            List<(byte[] Data, int Rate)> audio = [.. _manualAudio];
             _manualAudio.Clear();
             _manualBytes = 0;
+            return audio;
         }
+    }
 
-        if (audio.Count == 0)
-        {
-            return;
-        }
+    private bool Discard()
+    {
+        TakeManualAudio();
+        return true;
+    }
+
+    private IReadOnlyList<JsonObject> DiscardLater()
+    {
+        Discard();
+        return [];
+    }
+
+    private async Task CommitAsync(CancellationToken cancellationToken)
+    {
+        List<(byte[] Data, int Rate)> audio = [];
+        await SendEventsAsync(Utterance, cancellationToken, local: () => Manual && (audio = TakeManualAudio()).Count == 0).ConfigureAwait(false);
 
         // The whole utterance goes as one batch under the send semaphore: nothing can get between activityStart and activityEnd, and when the
-        // connection is switched, the batch goes entirely over the new one.
-        var batch = new List<JsonObject> { GeminiLiveProtocol.ActivityStart() };
-        batch.AddRange(audio.Select(chunk => GeminiLiveProtocol.Audio(chunk.Data, chunk.Rate)));
-        batch.Add(GeminiLiveProtocol.ActivityEnd());
-        await SendEventsAsync(() => batch, cancellationToken).ConfigureAwait(false);
+        // connection is switched, the batch goes entirely over the new one. The mode is the one at the time of sending: the utterance may have waited
+        // for a settings change, and Gemini does not take activityStart while it detects speech itself.
+        IReadOnlyList<JsonObject> Utterance()
+        {
+            if (!Manual)
+            {
+                // End of speech from the microphone. Gemini's detection ends an utterance after about 1 s of silence in the audio, and audioStreamEnd
+                // alone right after the last word does not replace it (measured in November 2026: with no silence and with 1 s of silence the activity
+                // did not end within 60 s for some recordings; with 2 s of silence the turn ended every time). Ziarno therefore adds 2 s of silence and
+                // audioStreamEnd.
+                var silenceRate = Rate(null);
+                return [.. Chunks(), GeminiLiveProtocol.Audio(new byte[silenceRate * 4], silenceRate), GeminiLiveProtocol.AudioStreamEnd()];
+            }
+
+            if (audio.Count == 0)
+            {
+                audio = TakeManualAudio();   // the commit waited for a settings change, and the chunks sent before it are already in the buffer
+            }
+
+            return audio.Count == 0 ? [] : [GeminiLiveProtocol.ActivityStart(), .. Chunks(), GeminiLiveProtocol.ActivityEnd()];
+        }
+
+        IEnumerable<JsonObject> Chunks() => audio.Select(chunk => GeminiLiveProtocol.Audio(chunk.Data, chunk.Rate));
     }
 
     private async Task ItemAsync(RealtimeConversationItem item, CancellationToken cancellationToken)
@@ -513,44 +543,70 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     /// <summary>
     /// Reconfiguration: Gemini Live accepts <c>setup</c> only at the start of a connection, so Ziarno opens a new connection
     /// with the new configuration and a resumption handle (the conversation is kept). Before the first question no handle is needed (nothing to lose).
-    /// The Gemini API would ignore the new configuration without a word, so from the first question on Ziarno refuses before it opens a connection.
+    /// The Gemini API would ignore the new configuration without a word, so from the first question on Ziarno refuses before it opens a connection, or
+    /// before it swaps the sockets when the provider reports speech sent before the change only while the new connection is being set up.
     /// A configuration that the provider refuses does not stay in the session: the conversation goes on over the old connection with the old settings.
     /// </summary>
     private async Task ReconfigureAsync(RealtimeSessionOptions options, CancellationToken cancellationToken)
     {
-        bool started;
-        lock (_translatorLock)
-        {
-            started = _translator.HadTurn || _translator.UserTurnOpen;   // a question that waits for its answer would be lost as well
-        }
-
-        if (_endpoint.KeepsFirstSetup && started)
-        {
-            throw new NotSupportedException(
-                "Ziarno.Google realtime: the Gemini API does not take new settings during a conversation. Change them before the first question, "
-                + "start a new session with the conversation so far in its instructions, or use Vertex. The conversation goes on with the current settings.");
-        }
-
-        if (!Resumable && started)
-        {
-            throw new NotSupportedException(
-                "Ziarno.Google realtime: reconfiguring during a conversation requires a resumption handle, which Gemini has not sent yet — try again after the turn ends.");
-        }
-
         WarnAboutRequiredTool(options);
         await ReconnectAsync("reconfiguration", expected: null, cancellationToken, options).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A connection without a handle is a new conversation, so from the first question on a settings change ends with a refusal. Checked under
+    /// <see cref="_sendLock"/>: a question that has made it to the old socket already has its turn open.
+    /// </summary>
+    private void RefuseToLoseConversation(string? handle)
+    {
+        lock (_translatorLock)
+        {
+            if (handle is not null || !(_translator.HadTurn || _translator.UserTurnOpen))   // a question that waits for its answer would be lost as well
+            {
+                return;
+            }
+        }
+
+        throw new NotSupportedException(_endpoint.KeepsFirstSetup
+            ? "Ziarno.Google realtime: the Gemini API does not take new settings during a conversation. Change them before the first question, "
+                + "start a new session with the conversation so far in its instructions, or use Vertex. The conversation goes on with the current settings."
+            : "Ziarno.Google realtime: reconfiguring during a conversation requires a resumption handle, which Gemini has not sent yet — try again after the turn ends.");
     }
 
     /// <summary>Sends under the semaphore; while the connection is being switched, waits for the new one (up to 20 s) instead of losing the message.</summary>
     private Task SendEventAsync(JsonObject node, CancellationToken cancellationToken) => SendEventsAsync(() => [node], cancellationToken);
 
     /// <summary><paramref name="current"/> gives what to send when the turn of this message comes; nothing, when it is no longer wanted.</summary>
-    private async Task SendEventsAsync(Func<IReadOnlyList<JsonObject>> current, CancellationToken cancellationToken)
+    /// <param name="current">The events to send.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <param name="local">
+    /// The push-to-talk buffer: handles the message without a connection, or returns false. Skipped while the settings are being changed, because only
+    /// the new mode decides what happens to the message.
+    /// </param>
+    private async Task SendEventsAsync(Func<IReadOnlyList<JsonObject>> current, CancellationToken cancellationToken, Func<bool>? local = null)
     {
-        var deadline = DateTimeOffset.UtcNow + ReconnectWait;
+        var deadline = DateTimeOffset.UtcNow + ReconnectWait;   // together with the wait for the earlier messages
+        await _sendOrder.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (local is null || Volatile.Read(ref _changingSettings) || !local())
+            {
+                await SendInTurnAsync(current, deadline, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _sendOrder.Release();
+        }
+    }
+
+    private async Task SendInTurnAsync(Func<IReadOnlyList<JsonObject>> current, DateTimeOffset deadline, CancellationToken cancellationToken)
+    {
+        var settings = false;
         while (true)
         {
             Exception? failure = null;
+            bool held;
             Task swapped;
             Task<Exception?>? sending = null;
             ClientWebSocket? socket;
@@ -558,7 +614,11 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
             try
             {
                 swapped = _swapped.Task;
-                socket = Volatile.Read(ref _holdSends) ? null : Volatile.Read(ref _socket);
+
+                // The settings change started in the middle of a turn: this message waits for the new connection if the turn has ended in the meantime.
+                settings = Volatile.Read(ref _changingSettings) && (settings || Volatile.Read(ref _holdForSettings) || BetweenTurns());
+                held = settings || Volatile.Read(ref _holdSends);
+                socket = held ? null : Volatile.Read(ref _socket);
                 if (socket is { State: WebSocketState.Open })
                 {
                     var nodes = current();
@@ -592,7 +652,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
             }
 
             // Wait for a new connection when there is something to resume from or a switch is already in progress (reconfiguration before the 1st turn).
-            if (Volatile.Read(ref _disposed) == 1 || (!Resumable && Volatile.Read(ref _reconnecting) == 0) || DateTimeOffset.UtcNow > deadline)
+            // A message that was held back always gets another attempt: the switch may have just failed, and then it goes over the old connection.
+            if (Volatile.Read(ref _disposed) == 1 || (!held && !Resumable && Volatile.Read(ref _reconnecting) == 0) || DateTimeOffset.UtcNow > deadline)
             {
                 throw new LlmException(
                     LlmErrorKind.Unavailable,
@@ -777,30 +838,36 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
             using (document)
             {
                 var root = document.RootElement;
-                if (_endpoint.Settings.Resumption && root.TryGetProperty("sessionResumptionUpdate", out var resumption)
-                    && GeminiLiveProtocol.True(resumption, "resumable")
-                    && GeminiLiveProtocol.Str(resumption, "newHandle") is { Length: > 0 } handle)
-                {
-                    lock (_state)
-                    {
-                        _handle = handle;
-                    }
-                }
-
-                if (root.TryGetProperty("goAway", out var ending))
-                {
-                    lock (_state)
-                    {
-                        _goAway = true;
-                    }
-
-                    ArmGoAwayDeadline(socket, ending);
-                    LogGoAway(_logger, _endpoint.ProviderName, _model);
-                }
-
                 Observer?.Invoke(root);
                 lock (_translatorLock)
                 {
+                    // The sockets are swapped under the same lock: a message from the old one does not get into the new conversation or overwrite its handle.
+                    if (!ReferenceEquals(socket, Volatile.Read(ref _socket)))
+                    {
+                        continue;
+                    }
+
+                    if (_endpoint.Settings.Resumption && root.TryGetProperty("sessionResumptionUpdate", out var resumption)
+                        && GeminiLiveProtocol.True(resumption, "resumable")
+                        && GeminiLiveProtocol.Str(resumption, "newHandle") is { Length: > 0 } handle)
+                    {
+                        lock (_state)
+                        {
+                            _handle = handle;
+                        }
+                    }
+
+                    if (root.TryGetProperty("goAway", out var ending))
+                    {
+                        lock (_state)
+                        {
+                            _goAway = true;
+                        }
+
+                        ArmGoAwayDeadline(socket, ending);
+                        LogGoAway(_logger, _endpoint.ProviderName, _model);
+                    }
+
                     Queue(_translator.Translate(root));   // under the lock, so that a cancelled response has no calls on the way to the queue
                 }
             }
@@ -889,6 +956,36 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     }
 
     /// <summary>
+    /// The start of a settings change: a handle for the new connection, or a refusal (<see cref="RefuseToLoseConversation"/>). Between turns it holds
+    /// the messages back, because the old socket is about to be closed and the handle does not cover what would still go there. In the middle of a turn
+    /// the messages wait only once that turn has ended. Only under <see cref="_reconnectLock"/>, whose holder lets the messages go again.
+    /// </summary>
+    private async Task<string?> HoldForNewSettingsAsync(CancellationToken cancellationToken)
+    {
+        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var handle = _endpoint.KeepsFirstSetup ? null : CurrentHandle();
+            RefuseToLoseConversation(handle);
+            Volatile.Write(ref _holdForSettings, BetweenTurns());
+            Volatile.Write(ref _changingSettings, true);
+            return handle;
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    private string? CurrentHandle()
+    {
+        lock (_state)
+        {
+            return _handle;
+        }
+    }
+
+    /// <summary>
     /// Final deadline for the switch after <c>goAway</c>: just before the end of the connection the session drops it itself (also during an open
     /// turn and without another message from the server), and the receive loop resumes the conversation as after a drop. From that moment sends
     /// wait for the new connection.
@@ -939,12 +1036,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 return;
             }
 
-            string? handle;
-            lock (_state)
-            {
-                handle = options is not null && _endpoint.KeepsFirstSetup ? null : _handle;
-            }
-
+            var handle = options is null ? CurrentHandle() : await HoldForNewSettingsAsync(cancellationToken).ConfigureAwait(false);
+            var giveUp = DateTimeOffset.UtcNow + SetupWait;
             LlmException? last = null;
             var released = false;
             for (var attempt = 0; attempt < 3; attempt++)
@@ -961,10 +1054,18 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                     return;
                 }
 
-                timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                // Messages wait for a settings change, so it has one limit for all attempts.
+                var left = options is not null ? giveUp - DateTimeOffset.UtcNow : SetupWait;
+                if (left <= TimeSpan.Zero && last is not null)
+                {
+                    break;
+                }
+
+                timeout.CancelAfter(left > TimeSpan.Zero ? left : TimeSpan.Zero);
                 try
                 {
-                    var (next, messages) = await OpenAsync(options ?? Options!, handle, timeout.Token).ConfigureAwait(false);
+                    var (next, setup) = await OpenAsync(options ?? Options!, handle, timeout.Token).ConfigureAwait(false);
+                    List<RealtimeServerMessage> messages;
                     var transferred = false;
                     ClientWebSocket? old = null;
                     try
@@ -978,7 +1079,17 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                                 return;
                             }
 
-                            old = Interlocked.Exchange(ref _socket, next);
+                            lock (_translatorLock)
+                            {
+                                if (options is not null)
+                                {
+                                    RefuseToLoseConversation(handle);   // speech sent before the change, which the provider has reported only now
+                                }
+
+                                messages = [.. setup.SelectMany(root => Translate(root))];
+                                old = Interlocked.Exchange(ref _socket, next);   // the receive loop checks the socket under the same lock
+                            }
+
                             if (Volatile.Read(ref _disposed) == 1)
                             {
                                 // DisposeAsync coincided with publishing next (e.g. without _sendLock after the timeout), so
@@ -1015,6 +1126,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                             }
 
                             Volatile.Write(ref _holdSends, false);
+                            Volatile.Write(ref _holdForSettings, false);
+                            Volatile.Write(ref _changingSettings, false);
                             var swapped = _swapped;
                             _swapped = new(TaskCreationOptions.RunContinuationsAsynchronously);
                             swapped.TrySetResult();
@@ -1078,6 +1191,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
         }
         finally
         {
+            Volatile.Write(ref _holdForSettings, false);    // a failed change: the waiting messages go over the old connection
+            Volatile.Write(ref _changingSettings, false);
             Interlocked.Decrement(ref _reconnecting);
             _reconnectLock.Release();
         }

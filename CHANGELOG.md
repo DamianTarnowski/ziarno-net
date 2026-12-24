@@ -15,6 +15,7 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 - For OpenAI and compatible servers, a tool with a field that can only be left out (not required, without a default and without `null`) goes without strict mode also when the field is inside a nested object, a list or a `$ref`. Until now only the parameters themselves counted, so the model had to invent a value for the nested field. A property of a C# class counts as such a field unless it is nullable or `required`; the parameters of a record without a default are required. Mark the properties that the model must always give as `required`, and the tool stays strict.
 - `AnswerVerifier` reports a plus that the answer has added to a negative amount, also when the same sentence has a word like "rabat" (discount) about another amount.
 - A durable run waits for its store for at most 2 minutes when it saves a step, and for 10 seconds after a cancellation. If it is then unknown whether the step was saved, you get a `TimeoutException` with the run identifier in `Data[DurableAgentRunner.RunIdContextKey]`. Resume the run after a few minutes. Until the lease expires, a resume returns `LeaseContended`, so that nobody pays for the same turn twice.
+- Messages sent to a Gemini Live conversation while its settings are being changed wait for the new connection and keep their order. They used to go to the connection that was being closed, and the question was lost. If the change fails, they go over the old connection.
 
 ## 0.2.0 (2026-12-24)
 
