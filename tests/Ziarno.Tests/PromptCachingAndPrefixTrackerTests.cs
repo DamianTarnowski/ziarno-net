@@ -118,9 +118,10 @@ public sealed class PromptCachingAndPrefixTrackerTests
     }
 
     [Fact]
-    public void Anthropic_CacheConversationPrefix_places_the_breakpoint_before_the_current_turn_skips_thinking_and_keeps_the_limit_of_4()
+    public void Anthropic_CacheConversationPrefix_places_the_breakpoint_before_the_current_turn_leaves_out_unfinished_thinking_and_keeps_the_limit_of_4()
     {
-        // 1. A recorded assistant response with a thinking block at the end (it must not get cache_control) and earlier text.
+        // 1. A recorded assistant response cut off while thinking: the API refuses a turn that ends with a thinking block, so the block is left out
+        // and the breakpoint is on the text before it.
         var recordedBlocks = """
             [
               {"type":"text","text":"Ustaliliśmy termin 14 dni."},
@@ -150,12 +151,13 @@ public sealed class PromptCachingAndPrefixTrackerTests
             useFallback: false);
 
         var assistantTurnContent = body["messages"]![1]!["content"]!.AsArray();
-        Assert.True(assistantTurnContent[0]!.AsObject().ContainsKey("cache_control")); // text block
-        Assert.False(assistantTurnContent[1]!.AsObject().ContainsKey("cache_control")); // the thinking block has NO cache_control
+        var assistantText = Assert.Single(assistantTurnContent)!.AsObject();
+        Assert.Equal("text", (string?)assistantText["type"]);
+        Assert.True(assistantText.ContainsKey("cache_control"));
         Assert.False(body["messages"]![2]!["content"]![0]!.AsObject().ContainsKey("cache_control")); // the current turn has no explicit breakpoint
         Assert.Equal(3, CountBreakpoints(body));
 
-        // 2. If the second-to-last turn has ONLY thinking, the breakpoint moves back safely to an earlier cacheable block.
+        // 2. A turn with ONLY thinking is left out, so both questions make one user turn, which is the current one and gets no explicit breakpoint.
         var thinkingOnly = new ChatMessage(ChatRole.Assistant, "")
         {
             AdditionalProperties = new()
@@ -170,8 +172,9 @@ public sealed class PromptCachingAndPrefixTrackerTests
             BaseSettings,
             stream: false,
             useFallback: false);
-        Assert.True(fallbackBody["messages"]![0]!["content"]![0]!.AsObject().ContainsKey("cache_control"));
-        Assert.False(fallbackBody["messages"]![1]!["content"]![0]!.AsObject().ContainsKey("cache_control"));
+        var questions = Assert.Single(fallbackBody["messages"]!.AsArray())!["content"]!.AsArray();
+        Assert.Equal(["Pierwsze pytanie.", "Drugie pytanie."], questions.Select(q => (string?)q!["text"]));
+        Assert.DoesNotContain(questions, q => q!.AsObject().ContainsKey("cache_control"));
 
         // 3. The first turn (1 message) does not get an unnecessary breakpoint on its only message.
         var singleTurn = AnthropicRequest.Build(

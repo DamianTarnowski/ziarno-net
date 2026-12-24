@@ -30,7 +30,7 @@ public sealed class MediaAccountingTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Audio_that_cannot_be_read_after_it_was_billed_is_charged_and_the_error_stays_the_same(bool streaming)
+    public async Task Audio_that_cannot_be_read_after_it_was_billed_is_charged_and_the_error_names_the_model(bool streaming)
     {
         // A dialog fails on its second line; sentence streaming (a single text) on its first clip.
         FaultyReply[] replies = streaming
@@ -43,9 +43,10 @@ public sealed class MediaAccountingTests
         using var usage = UsageScope.Begin();
         var tts = host.GetRequiredService<IZiarno>().TextToSpeech("voice");
 
+        LlmException error;
         if (streaming)
         {
-            await Assert.ThrowsAsync<FormatException>(async () =>
+            error = await Assert.ThrowsAsync<LlmException>(async () =>
             {
                 await foreach (var _ in tts.GetStreamingAudioAsync("Dzień dobry.", new ZiarnoTextToSpeechOptions { VoiceId = "Anna", StreamBySentence = true }, Ct))
                 {
@@ -54,8 +55,11 @@ public sealed class MediaAccountingTests
         }
         else
         {
-            await Assert.ThrowsAsync<FormatException>(() => tts.GetDialogAudioAsync(Dialog, cancellationToken: Ct));
+            error = await Assert.ThrowsAsync<LlmException>(() => tts.GetDialogAudioAsync(Dialog, cancellationToken: Ct));
         }
+
+        Assert.Contains("gemini-3.8-flash-tts", error.Message, StringComparison.Ordinal);
+        Assert.Contains("audio/mpeg", error.Message, StringComparison.Ordinal);
 
         var record = Assert.Single(usage.Records);
         Assert.True(record.Cost > 0m);

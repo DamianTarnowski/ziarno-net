@@ -36,7 +36,9 @@ public sealed class VoiceUnpairedSurrogateTests
         services.AddLogging();
         var builder = services.AddZiarno(o =>
         {
-            o.Providers["p"] = new() { Type = gemini ? "GeminiApi" : "OpenAI", ApiKey = "klucz", Endpoint = gemini ? server.WebSocketUrl : server.Url };
+            o.Providers["p"] = gemini
+                ? new() { Type = "GeminiApi", ApiKey = "klucz", Settings = { ["LiveEndpoint"] = server.WebSocketUrl } }
+                : new() { Type = "OpenAI", ApiKey = "klucz", Endpoint = server.Url };
             o.Models["rt"] = new() { Provider = "p", Model = gemini ? "gemini-3.8-live" : "gpt-realtime-2.1" };
             o.Realtime.Tasks["glos"] = new() { Model = "rt" };
         });
