@@ -139,6 +139,42 @@ public sealed class StructuredGenerationTests
         Assert.Equal(7, result.Value!.AnswerKey);
     }
 
+    /// <summary>
+    /// An attempt that timed out before the fallback answered was paid for as well. It counts once when its price is known, and an attempt
+    /// without a price does not make the priced answer free.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Abandoned_attempt_before_a_successful_fallback_counts_once(bool priced)
+    {
+        await using var upstream = new FaultyProvider(FaultyReply.Silent(), FaultyReply.FromFile(Fixture("vertex-repair-round1.json")));
+        await using var sp = BuildGeminiHost(upstream, o =>
+        {
+            o.Retry.MaxRetries = 0;
+            o.Providers["gemini"].TimeoutSeconds = 2;
+            o.Models["slow"] = new()
+            {
+                Provider = "gemini", Model = "gemini-3.6-flash", Pricing = priced ? new() { InputPerMillion = 0.50m, OutputPerMillion = 3.00m } : null,
+            };
+            o.Tasks["generator"] = new() { Model = "slow", Fallback = ["flash"] };
+        });
+        using var usage = UsageScope.Begin();
+
+        var result = await sp.GetRequiredService<IZiarno>().GenerateAsync<OfflineEquationStepSpec>(
+            [new ChatMessage(ChatRole.User, "Napraw klucz równania 3x + 4 = 25.")],
+            StructuredGenTestJsonContext.Default.Options,
+            new GenerationOptions<OfflineEquationStepSpec> { Task = "generator", Validate = ValidateStep, MaxCost = 0.25m },
+            Ct);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(2, upstream.Connections);
+        var answer = Assert.Single(usage.Records, r => r.Success);
+        Assert.Equal(priced, result.Cost > answer.Cost);
+        Assert.True(result.Cost > 0m);
+        Assert.Equal(usage.TotalCost, result.Cost);
+    }
+
     [Fact]
     public async Task ValidateAsync_integrates_with_UiCatalog_for_step_blocks_outside_chat()
     {
@@ -182,7 +218,7 @@ public sealed class StructuredGenerationTests
         Assert.Contains(result.Issues, i => i.Field == "blocks[1].type");
     }
 
-    private static ServiceProvider BuildGeminiHost(FaultyProvider upstream)
+    private static ServiceProvider BuildGeminiHost(FaultyProvider upstream, Action<ZiarnoOptions>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddZiarno(o =>
@@ -203,6 +239,7 @@ public sealed class StructuredGenerationTests
             };
             o.Tasks["generator"] = new() { Model = "flash" };
             o.Tasks["krytyk"] = new() { Model = "flash" };
+            configure?.Invoke(o);
         }).AddGoogle();
         return services.BuildServiceProvider();
     }

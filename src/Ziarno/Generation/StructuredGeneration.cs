@@ -357,7 +357,7 @@ public static class StructuredGeneration
                             cancellationToken).ConfigureAwait(false);
 
                     generatorModel = response.GetModelAlias();
-                    generatorCost = costs.Record(currentTask, GeneratorRole, response);
+                    generatorCost = costs.Record(currentTask, GeneratorRole, response, usage);
 
                     responseText = response.Text;
                     var parsed = StructuredOutputs.TryRead(response, serializerOptions, unions, out candidate) && candidate is not null;
@@ -684,7 +684,7 @@ public static class StructuredGeneration
                     : $"The critic could not be called ({error})."));
             }
 
-            cost += costs.Record(criticTask, CriticRole, response);
+            cost += costs.Record(criticTask, CriticRole, response, usage);
             model = response.GetModelAlias() ?? model;
 
             // JSON without the decision or with an empty issue is not a verdict: approving or rejecting on it would be a guess.
@@ -884,10 +884,14 @@ internal sealed class GenerationCostGate(IZiarno ai, decimal? maxCost)
         return cost;
     }
 
-    /// <summary>Adds the cost of a response and remembers its output cost for the estimate of the next call in this role.</summary>
-    public decimal Record(string task, string role, ChatResponse response)
+    /// <summary>
+    /// Adds the cost of a response and remembers its output cost for the estimate of the next call in this role. The cost of the response
+    /// already has the abandoned attempts of the call (a timeout before the fallback, the loser of a hedged call). When it is not known (one of
+    /// them has no price or is still closing), the known part from the usage records counts.
+    /// </summary>
+    public decimal Record(string task, string role, ChatResponse response, UsageScope usageScope)
     {
-        var cost = response.GetCost() ?? 0m;
+        var cost = response.GetCost() ?? usageScope.TotalCost;
         Spent += cost;
         if (maxCost is null)
         {

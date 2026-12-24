@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
@@ -31,6 +32,16 @@ public sealed class StructuredOutputMatchTests
 
         public JsonElement Props { get; init; }
     }
+
+    [JsonDerivedType(typeof(TextBlock), "text")]
+    [JsonDerivedType(typeof(TableBlock), "table")]
+    public abstract record Block;
+
+    public sealed record TextBlock(string Data) : Block;
+
+    public sealed record TableBlock(TableData Data, string Title) : Block;
+
+    public sealed record TableData(int Rows);
 
     private const string Valid = """{"number":"F/1","total":0,"note":null,"status":"Paid","lines":[{"name":"a","net":1.5}]}""";
 
@@ -85,6 +96,92 @@ public sealed class StructuredOutputMatchTests
         Assert.Equal(ExtractionFailure.InvalidJson, attempt.Failure);
         Assert.Contains(problem, attempt.Error, StringComparison.Ordinal);
         Assert.Null(attempt.Value);
+    }
+
+    /// <summary>The reader takes the last of repeated names, also when they differ only in letter case.</summary>
+    [Theory]
+    [InlineData("""{"number":"F/1","total":1,"status":"Paid","lines":[],"NUMBER":null}""", "number is null")]
+    [InlineData("""{"number":"F/1","total":1,"status":"Paid","lines":[{"name":"a","net":1,"Name":null}]}""", "lines[0].name is null")]
+    [InlineData("""{"number":null,"total":1,"status":"Paid","lines":[],"Number":"F/1"}""", null)]
+    public async Task Repeated_field_is_checked_in_the_occurrence_that_is_read(string text, string? problem)
+    {
+        var attempt = await ExtractAsync<Invoice>(text);
+
+        Assert.Equal(problem is null ? "F/1" : null, attempt.Value?.Number);
+        Assert.Contains(problem ?? "", attempt.Error ?? "", StringComparison.Ordinal);
+    }
+
+    /// <summary>The model says something, calls a tool, and gives the result in the last message.</summary>
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("```json\n", "\n```")]
+    public void Result_after_a_tool_call_is_read_and_checked_in_the_last_message(string before, string after)
+    {
+        static ChatResponse<Invoice> Turn(string text) => new(new ChatResponse([
+            new(ChatRole.Assistant, [new TextContent("I will check the invoice first."), new FunctionCallContent("c1", "find")]),
+            new(ChatRole.Tool, [new FunctionResultContent("c1", "F/1")]),
+            new(ChatRole.Assistant, text)]), AIJsonUtilities.DefaultOptions);
+
+        var valid = Turn(before + Valid + after);
+        Assert.True(StructuredOutputs.TryRead(valid, AIJsonUtilities.DefaultOptions, null, out var invoice));
+        Assert.Equal("F/1", invoice!.Number);
+        Assert.Null(StructuredOutputs.Mismatch<Invoice>(valid, AIJsonUtilities.DefaultOptions, null));
+
+        var incomplete = Turn(before + """{"number":"F/1","status":"Paid","lines":[]}""" + after);
+        Assert.Equal("total is missing", StructuredOutputs.Mismatch<Invoice>(incomplete, AIJsonUtilities.DefaultOptions, null));
+    }
+
+    /// <summary>MEAI asks for an array wrapped in {"data": …}; the model may leave the wrapper out or add a code block.</summary>
+    [Theory]
+    [InlineData("""{"data":[{"name":"a","net":1.5}]}""", null)]
+    [InlineData("""
+        ```json
+        {"data":[{"name":"a","net":1.5}]}
+        ```
+        """, null)]
+    [InlineData("""
+        ```json
+        [{"name":"a","net":1.5}]
+        ```
+        """, null)]
+    [InlineData("""
+        ```json
+        {"data":[{"name":"a"}]}
+        ```
+        """, "[0].net is missing")]
+    public async Task List_is_read_with_its_wrapper_also_from_a_code_block(string text, string? problem)
+    {
+        var attempt = await ExtractAsync<List<InvoiceLine>>(text);
+
+        Assert.Contains(problem ?? "", attempt.Error ?? "", StringComparison.Ordinal);
+        Assert.Equal(problem is null ? [new InvoiceLine("a", 1.5m)] : null, attempt.Value);
+    }
+
+    /// <summary>A type with a „data” field of its own is not a wrapped result.</summary>
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("```json\n", "\n```")]
+    public async Task Polymorphic_type_with_its_own_data_field_is_read_and_checked_as_itself(string before, string after)
+    {
+        var table = await ExtractAsync<Block>(before + """{"$type":"table","data":{"rows":2},"title":"x"}""" + after);
+        Assert.Equal(new TableBlock(new TableData(2), "x"), table.Value);
+        Assert.Equal(new TextBlock("x"), (await ExtractAsync<Block>(before + """{"$type":"text","data":"x"}""" + after)).Value);
+
+        var incomplete = await ExtractAsync<Block>(before + """{"$type":"table","data":{"rows":2}}""" + after);
+        Assert.Contains("title is missing", incomplete.Error, StringComparison.Ordinal);
+    }
+
+    /// <summary>JSON has one notation of numbers, whatever the culture of the server is.</summary>
+    [Fact]
+    public async Task Number_in_place_of_an_enum_name_is_found_in_any_culture()
+    {
+        var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        culture.NumberFormat.NegativeSign = "~";
+        CultureInfo.CurrentCulture = culture;
+
+        var attempt = await ExtractAsync<Invoice>("""{"number":"F/1","total":1,"status":"-1","lines":[]}""");
+
+        Assert.Contains("status is not one of the allowed values", attempt.Error, StringComparison.Ordinal);
     }
 
     [Fact]

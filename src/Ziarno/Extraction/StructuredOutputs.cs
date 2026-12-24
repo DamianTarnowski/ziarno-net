@@ -42,14 +42,25 @@ internal static class StructuredOutputs
             return true;
         }
 
-        if (response.Text?.Trim() is not { } text || Unfenced(text) is not { } json)
+        if (Unfenced(ResultText(response)) is not { } json)
         {
             return false;
         }
 
         try
         {
-            value = (T?)JsonSerializer.Deserialize(json, (unions?.SerializerOptions ?? options).GetTypeInfo(typeof(T)));
+            var typeInfo = (unions?.SerializerOptions ?? options).GetTypeInfo(typeof(T));
+            if (unions is null && ChatResponseFormat.ForJsonSchema<T>(options).Schema is { } schema && IsWrapped(schema))
+            {
+                using var document = JsonDocument.Parse(json, new JsonDocumentOptions
+                {
+                    AllowTrailingCommas = options.AllowTrailingCommas, CommentHandling = options.ReadCommentHandling, MaxDepth = options.MaxDepth,
+                });
+                value = (T?)Unwrapped(document.RootElement).Deserialize(typeInfo);
+                return true;
+            }
+
+            value = (T?)JsonSerializer.Deserialize(json, typeInfo);
             return true;
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException or FormatException or OverflowException)
@@ -57,6 +68,22 @@ internal static class StructuredOutputs
             return false;
         }
     }
+
+    /// <summary>
+    /// The text that <see cref="ChatResponse{T}.TryGetResult"/> reads: only the last message. Earlier ones hold what the model said before
+    /// calling a tool, and joined with it the result is no longer JSON.
+    /// </summary>
+    private static string ResultText(ChatResponse response) => response.Messages is [.., var last] ? last.Text.Trim() : "";
+
+    /// <summary>
+    /// Whether MEAI asks for the result, and reads it, wrapped in {"data": …}: when the schema does not say itself that it is an object (an
+    /// array, a number). The same condition as in MEAI, because a type may have a „data” field of its own.
+    /// </summary>
+    private static bool IsWrapped(JsonElement schema) =>
+        !(schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.ValueEquals("object"));
+
+    private static JsonElement Unwrapped(JsonElement root) =>
+        root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var data) ? data : root;
 
     /// <summary>The inside of a text that is one code block; null for other texts.</summary>
     private static string? Unfenced(string text) =>
@@ -72,7 +99,7 @@ internal static class StructuredOutputs
     /// </summary>
     public static string? Mismatch<T>(ChatResponse response, JsonSerializerOptions options, Tools.StructuredUnionOutput? unions)
     {
-        var text = response.Text?.Trim() ?? "";
+        var text = ResultText(response);
         text = Unfenced(text) ?? text;
         if (text is not ['{' or '[', ..])
         {
@@ -91,15 +118,13 @@ internal static class StructuredOutputs
             using var document = JsonDocument.ParseValue(ref reader);
             var root = document.RootElement;
 
-            // MEAI wraps a result that is not an object in {"data": …}.
-            if (unions is null && root.ValueKind == JsonValueKind.Object && schema.ValueKind == JsonValueKind.Object
-                && !(schema.TryGetProperty("type", out var type) && Allows(type, "object")) && root.TryGetProperty("data", out var data))
+            if (unions is null && IsWrapped(schema))
             {
-                root = data;
+                root = Unwrapped(root);
             }
 
             var found = new List<string>();
-            Compare(root, schema, new Check(schema, options.PropertyNameCaseInsensitive, found), "", 0);
+            Compare(root, schema, new Check(schema, options.PropertyNameCaseInsensitive, unions is not null, found), "", 0);
             return found.Count == 0 ? null : string.Join(", ", found);
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException)
@@ -110,7 +135,11 @@ internal static class StructuredOutputs
 
     private const int MaxReported = 10;
 
-    private sealed record Check(JsonElement Root, bool IgnoreCase, List<string> Found);
+    private sealed record Check(JsonElement Root, bool IgnoreCase, bool Unions, List<string> Found)
+    {
+        /// <summary>The union reader finds the „case” field, and the name in it, without regard to letter case, whatever the options say.</summary>
+        public bool IsUnionCase(string name) => Unions && name == Tools.GeneratedAIFunction.UnionCaseProperty;
+    }
 
     private static void Compare(JsonElement value, JsonElement schema, Check check, string path, int depth)
     {
@@ -132,7 +161,7 @@ internal static class StructuredOutputs
 
         if (value.ValueKind is JsonValueKind.String or JsonValueKind.Number && schema.TryGetProperty("enum", out var names)
             && names.ValueKind == JsonValueKind.Array && names.EnumerateArray().All(n => n.ValueKind is JsonValueKind.String or JsonValueKind.Null)
-            && (value.ValueKind == JsonValueKind.Number || long.TryParse(value.GetString(), out _))
+            && (value.ValueKind == JsonValueKind.Number || long.TryParse(value.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
             && !names.EnumerateArray().Any(n => JsonElement.DeepEquals(n, value)))
         {
             check.Found.Add(path + " is not one of the allowed values");
@@ -160,7 +189,7 @@ internal static class StructuredOutputs
             // With several alternatives of the same kind it is not known which one the model meant, so only an unambiguous one is compared.
             if (schema.TryGetProperty(keyword, out var alternatives) && alternatives.ValueKind == JsonValueKind.Array)
             {
-                var possible = alternatives.EnumerateArray().Select(a => Resolve(a, check.Root)).Where(a => MayDescribe(a, value, check.Root)).Take(2).ToList();
+                var possible = alternatives.EnumerateArray().Select(a => Resolve(a, check.Root)).Where(a => MayDescribe(a, value, check)).Take(2).ToList();
                 if (possible is [var only])
                 {
                     Compare(value, only, check, path, depth + 1);
@@ -178,7 +207,7 @@ internal static class StructuredOutputs
             foreach (var item in required.EnumerateArray())
             {
                 // A missing field that may be null is read as null, which says the same.
-                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } name && !TryGet(value, name, check.IgnoreCase, out _)
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } name && !TryGet(value, name, check, out _)
                     && !(hasProperties && properties.TryGetProperty(name, out var declared) && AllowsNull(Resolve(declared, check.Root), check.Root, explicitly: true)))
                 {
                     check.Found.Add(prefix + name + " is missing");
@@ -190,7 +219,7 @@ internal static class StructuredOutputs
         {
             foreach (var property in properties.EnumerateObject())
             {
-                if (TryGet(value, property.Name, check.IgnoreCase, out var field))
+                if (TryGet(value, property.Name, check, out var field))
                 {
                     Compare(field, property.Value, check, prefix + property.Name, depth + 1);
                 }
@@ -205,26 +234,24 @@ internal static class StructuredOutputs
         }
     }
 
-    private static bool TryGet(JsonElement value, string name, bool ignoreCase, out JsonElement field)
+    /// <summary>The field as the reader sees it: of repeated names the last one wins, also when they differ only in letter case.</summary>
+    private static bool TryGet(JsonElement value, string name, Check check, out JsonElement field)
     {
-        if (value.TryGetProperty(name, out field))
+        if (!check.IgnoreCase && !check.IsUnionCase(name))
         {
-            return true;
+            return value.TryGetProperty(name, out field);
         }
 
-        if (ignoreCase)
+        field = default;
+        foreach (var property in value.EnumerateObject())
         {
-            foreach (var property in value.EnumerateObject())
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-                {
-                    field = property.Value;
-                    return true;
-                }
+                field = property.Value;
             }
         }
 
-        return false;
+        return field.ValueKind != JsonValueKind.Undefined;
     }
 
     /// <summary>Whether a schema allows null; <paramref name="explicitly"/> = only when it says so (a schema without a type allows anything).</summary>
@@ -257,7 +284,7 @@ internal static class StructuredOutputs
         type.ValueKind == JsonValueKind.Array ? type.EnumerateArray().Any(t => t.ValueEquals(name)) : type.ValueKind == JsonValueKind.String && type.ValueEquals(name);
 
     /// <summary>Whether an alternative may be the one that the value stands for: the same kind of value, and the same constants („case”, a type discriminator).</summary>
-    private static bool MayDescribe(JsonElement alternative, JsonElement value, JsonElement root)
+    private static bool MayDescribe(JsonElement alternative, JsonElement value, Check check)
     {
         if (alternative.ValueKind != JsonValueKind.Object)
         {
@@ -280,12 +307,14 @@ internal static class StructuredOutputs
         {
             foreach (var property in properties.EnumerateObject())
             {
-                var declared = Resolve(property.Value, root);
-                if (declared.ValueKind == JsonValueKind.Object && value.TryGetProperty(property.Name, out var field)
+                var declared = Resolve(property.Value, check.Root);
+                if (declared.ValueKind == JsonValueKind.Object && TryGet(value, property.Name, check, out var field)
                     && (declared.TryGetProperty("const", out var constant)
                         || (declared.TryGetProperty("enum", out var values) && values.ValueKind == JsonValueKind.Array && values.GetArrayLength() == 1
                             && (constant = values[0]).ValueKind != JsonValueKind.Undefined))
-                    && !JsonElement.DeepEquals(constant, field))
+                    && !JsonElement.DeepEquals(constant, field)
+                    && !(check.IsUnionCase(property.Name) && field.ValueKind == JsonValueKind.String && constant.ValueKind == JsonValueKind.String
+                        && string.Equals(constant.GetString(), field.GetString(), StringComparison.OrdinalIgnoreCase)))
                 {
                     return false;
                 }

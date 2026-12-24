@@ -301,6 +301,25 @@ public sealed class UnionToolTests
         Assert.DoesNotContain("\"case\"", JsonSerializer.Serialize(new Zalozenie("x", 1, 3), plan.SerializerOptions.GetTypeInfo(typeof(Zalozenie))), StringComparison.Ordinal);
     }
 
+    /// <summary>The classifier finds the case without regard to letter case, so the check of missing fields has to find it the same way.</summary>
+    [Theory]
+    [InlineData("case", "Zalozenie")]
+    [InlineData("Case", "zalozenie")]
+    public void Missing_field_of_a_union_case_is_named_whatever_the_letter_case_of_the_case_field(string field, string name)
+    {
+        var options = UnieJson.Default.Options;
+        var plan = UnionJson.ForStructuredOutput<PozycjaKosztorysu>(options);
+        string? Mismatch(string source) => Ziarno.Extraction.StructuredOutputs.Mismatch<PozycjaKosztorysu>(
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, $$"""{"nazwa":"Kabel","ilosc":2,"zrodlo":{"{{field}}":"{{name}}",{{source}}},"alternatywa":null}""")), options, plan);
+
+        Assert.Null(Mismatch("""
+            "opis":"x","minimum":1,"maksimum":3
+            """));
+        Assert.Equal("zrodlo.maksimum is missing", Mismatch("""
+            "opis":"x","minimum":1
+            """));
+    }
+
     [Fact]
     public void Structured_output_of_a_union_with_a_dictionary_or_under_a_list_throws_a_described_exception_before_the_model_call()
     {
