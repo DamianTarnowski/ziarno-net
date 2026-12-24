@@ -740,7 +740,6 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
         else if (known is { } opened && (name is null || !_calls[opened].Indexed))
         {
             slot = opened;
-            _calls[opened].Repeated = false;   // an index of its own: a separate call
         }
         else if (name is null && known is null)
         {
@@ -756,6 +755,11 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
 
         if (slot is { } bound)
         {
+            if (!_callSlots.ContainsKey(number) && _calls.TryGetValue(bound, out var numbered))
+            {
+                numbered.Repeated = false;   // an index of its own: a separate call
+            }
+
             _callSlots[number] = bound;
         }
 

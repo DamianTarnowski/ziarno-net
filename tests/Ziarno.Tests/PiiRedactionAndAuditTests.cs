@@ -134,6 +134,7 @@ public sealed class PiiRedactionAndAuditTests
     [InlineData("+298 123 456 1500.00", null)]
     [InlineData("tel. +48 601.23 45.67", "tel. [phone]")]
     [InlineData("+48601.23 45.67", "[phone]")]
+    [InlineData("tel. +420 601.23 45.67", "tel. [phone]")]
     [InlineData("+1500 2026-12-24, tel. +48 601 234 567", "+1500 2026-12-24, tel. [phone]")]
     public void Phone_before_a_date_or_an_amount_is_still_masked(string text, string? expected)
     {
