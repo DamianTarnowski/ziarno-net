@@ -146,10 +146,11 @@ public sealed class ProviderUsageProgress
     }
 
     /// <summary>
-    /// Cost of a returned response that took several requests (a turn continued after <c>pause_turn</c>), priced request by request: the
-    /// long-context threshold applies to one request, so their sum must not be compared with it. Null for a single request.
+    /// A returned response that took several requests (a turn continued after <c>pause_turn</c>), priced request by request: the long-context
+    /// threshold applies to one request, so their sum must not be compared with it. A request without its counters gets the estimate of a call of
+    /// its own, because in the sum (<paramref name="whole"/>) the counters of the other requests hide it. Null for a single request.
     /// </summary>
-    internal decimal? ReturnedCost(ModelRoute route, bool useConfiguredPricing)
+    internal ChatAccounting? Returned(ModelRoute route, ChatAccounting whole, long estimatedInput, long reservedOutput, bool useConfiguredPricing)
     {
         List<UsageDetails> requests;
         lock (_gate)
@@ -158,8 +159,13 @@ public sealed class ProviderUsageProgress
                 .Where(value => value is { Rejected: false, Usage: not null }).Select(value => ChatUsageAccounting.Copy(value.Usage))];
         }
 
-        return requests.Count < 2 ? null : requests.Aggregate((decimal?)0m,
-            (sum, usage) => sum + ChatUsageAccounting.Resolve(route, usage, 0, 0, useConfiguredPricing).Cost);
+        if (requests.Count < 2) return null;
+        var parts = requests.ConvertAll(usage => ChatUsageAccounting.Resolve(route, usage, estimatedInput, reservedOutput, useConfiguredPricing));
+        if (parts.TrueForAll(static part => part.Source == UsageTokenSource.Provider))
+            return whole with { Cost = parts.Aggregate((decimal?)0m, static (sum, part) => sum + part.Cost) };
+
+        // The output of an application's own provider is estimated from the text of the whole answer, which cannot be divided between its requests.
+        return ChatUsageAccounting.Applies(route) ? parts.Aggregate(Combine) : null;
     }
 
     internal static ChatAccounting Combine(ChatAccounting left, ChatAccounting right)

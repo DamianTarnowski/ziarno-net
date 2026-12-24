@@ -633,6 +633,52 @@ public sealed class ProviderPipelineHardeningTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    /// <summary>Updates that come one after another keep the timer of the round from firing, so the time itself has to end the round.</summary>
+    [Fact]
+    public async Task Round_with_its_time_used_up_ends_although_updates_keep_coming()
+    {
+        var route = new ModelRoute("m1", "openai", "OpenAI", "gpt-6-luna", null, null, null, null, null, false, null);
+        using var client = new RoundTimeoutChatClient(new SteadyChatClient(updates: 500, pauseMs: 20), TimeSpan.FromMilliseconds(200), route, "task");
+        var received = 0;
+
+        var error = await Assert.ThrowsAsync<LlmException>(async () =>
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "test")], cancellationToken: Ct)) received++;
+        });
+
+        Assert.Equal(LlmErrorKind.Timeout, error.Kind);
+        Assert.InRange(received, 1, 499);
+    }
+
+    [Fact]
+    public async Task Answer_that_ends_together_with_the_time_of_the_round_is_not_lost()
+    {
+        var route = new ModelRoute("m1", "openai", "OpenAI", "gpt-6-luna", null, null, null, null, null, false, null);
+        using var client = new RoundTimeoutChatClient(new SteadyChatClient(updates: 1, pauseMs: 300), TimeSpan.FromMilliseconds(50), route, "task");
+
+        Assert.Equal("x", (await client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "test")], cancellationToken: Ct).ToChatResponseAsync(Ct)).Text);
+    }
+
+    /// <summary>A client that does not look at its token.</summary>
+    private sealed class SteadyChatClient(int updates, int pauseMs) : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            for (var i = 0; i < updates; i++)
+            {
+                await Task.Delay(pauseMs, CancellationToken.None);
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "x");
+            }
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
     private sealed class DelayedHttp503ChatClient : IChatClient
     {
         public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)

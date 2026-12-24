@@ -17,6 +17,18 @@ internal static class ChatUsageAccounting
         || string.Equals(model.ProviderType, "GeminiApi", StringComparison.OrdinalIgnoreCase)
         || string.Equals(model.ProviderType, "OpenAICompatible", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// A finished answer whose price needs a token counter that the provider did not report, so the price list alone would give zero for it. False
+    /// without a price, and for usage without tokens that is priced by another unit or by the provider itself.
+    /// </summary>
+    internal static bool LacksCounters(ModelPricing? pricing, UsageDetails? usage) => pricing is not null
+        && (usage?.InputTokenCount is >= 0, usage?.OutputTokenCount is >= 0) switch
+        {
+            (true, true) => false,
+            (false, false) => pricing.Calculate(usage) == 0m,
+            _ => true,
+        };
+
     internal static ChatAccounting Resolve(ModelRoute model, UsageDetails? raw, long estimatedInput, long reservedOutput,
         bool useConfiguredPricing = false)
     {

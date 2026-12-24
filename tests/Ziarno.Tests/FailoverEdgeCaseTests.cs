@@ -86,6 +86,67 @@ public sealed class FailoverEdgeCaseTests
         }
     }
 
+    /// <summary>
+    /// With the option on, an answer without text is held until its end. It is settled by then, so a caller that stops at its finish update must
+    /// still leave one record of its cost.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Finished_answer_without_text_has_one_record_also_when_the_caller_stops_at_its_end(bool stop)
+    {
+        await using var main = new FaultyProvider(Answer("", "end_turn", streaming: true));
+        await using var spare = new FaultyProvider(FaultyReply.ServerError(500));
+        await using var host = Host(main, spare, o => o.Failover.OnContentFilter = true);
+        using var usage = UsageScope.Begin();
+        var finished = false;
+
+        await foreach (var update in host.GetRequiredService<IZiarno>().Chat().GetStreamingResponseAsync("x", cancellationToken: Ct))
+        {
+            finished |= update.FinishReason is not null;
+            if (stop && finished)
+            {
+                break;
+            }
+        }
+
+        Assert.True(finished);
+        var record = Assert.Single(usage.Records);
+        Assert.Equal((stop ? "abandoned" : "chat", !stop, "a", 1000L, 5L), (record.Operation, record.Success, record.Model, record.InputTokens, record.OutputTokens));
+        Assert.Equal(0.001025m, record.Cost);
+        Assert.Empty(spare.Requests);
+    }
+
+    /// <summary>The second request of a paused turn does not say what it used: it gets an estimate, and the first one keeps its exact cost.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Continued_turn_with_a_request_without_usage_is_not_free(bool reported)
+    {
+        static FaultyReply Reply(string stop, string usage) => FaultyReply.Body(
+            $$"""{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"part"}],"stop_reason":"{{stop}}"{{usage}}}""");
+        const string Usage = ""","usage":{"input_tokens":1000,"output_tokens":5}""";
+        await using var main = new FaultyProvider(Reply("pause_turn", Usage), Reply("end_turn", reported ? Usage : ""));
+        await using var spare = new FaultyProvider(FaultyReply.ServerError(500));
+        await using var host = Host(main, spare);
+        using var usage = UsageScope.Begin();
+
+        var response = await AskAsync(host, streaming: false, new ChatOptions { MaxOutputTokens = 100 });
+
+        Assert.Equal(2, main.Requests.Count);
+        var record = Assert.Single(usage.Records);
+        Assert.Equal(record.Cost, response.GetCost());
+        if (reported)
+        {
+            Assert.Equal((0.00205m, UsageTokenSource.Provider), (record.Cost, record.TokenSource));
+        }
+        else
+        {
+            Assert.InRange(record.Cost!.Value, 0.001_525m, 0.001_7m);   // 100 reserved output tokens and a few of the question
+            Assert.Equal((105L, UsageTokenSource.Mixed), (record.OutputTokens, record.TokenSource));
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

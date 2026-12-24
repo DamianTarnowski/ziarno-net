@@ -71,7 +71,7 @@ internal sealed partial class FallbackChatClient(
             catch (NotSupportedException ex) when (last is not null)
             {
                 // The fallback does not accept the request content (for example a PDF in Ollama): try the next one; the previous model's error stays the cause.
-                LogUnsupported(logger, candidate.Route.ModelAlias, ex.Message);
+                LogUnsupported(logger, candidate.Route.ModelAlias, UnsupportedReason(candidate, ex));
             }
         }
 
@@ -142,7 +142,7 @@ internal sealed partial class FallbackChatClient(
                     }
                     catch (NotSupportedException ex) when (last is not null && !yielded)
                     {
-                        LogUnsupported(logger, candidate.Route.ModelAlias, ex.Message);   // as without streaming
+                        LogUnsupported(logger, candidate.Route.ModelAlias, UnsupportedReason(candidate, ex));   // as without streaming
                         failed = true;
                         break;
                     }
@@ -180,21 +180,30 @@ internal sealed partial class FallbackChatClient(
                 if (IsBlocked(held.LastOrDefault(u => u.FinishReason is not null)?.FinishReason, []))
                 {
                     health.Success(candidate.Route.ModelAlias);
-                    var properties = new AdditionalPropertiesDictionary(held.SelectMany(u => u.AdditionalProperties ?? []).DistinctBy(p => p.Key));
-                    var usage = new UsageDetails();
-                    foreach (var part in held.SelectMany(u => u.Contents).OfType<UsageContent>())
-                    {
-                        usage.Add(part.Details);
-                    }
-
-                    last = await BlockedAsync(candidate.Route, properties, held.LastOrDefault(u => u.ModelId is not null)?.ModelId, usage, streaming: true, options)
-                        .ConfigureAwait(false);
+                    var (properties, modelId, usage) = Summary(held);
+                    last = await BlockedAsync(candidate.Route, properties, modelId, usage, streaming: true, options).ConfigureAwait(false);
                     continue;
                 }
 
-                foreach (var update in held)
+                var delivered = false;
+                try
                 {
-                    yield return update;
+                    foreach (var update in held)
+                    {
+                        yield return update;
+                    }
+
+                    delivered = true;
+                }
+                finally
+                {
+                    if (!delivered)
+                    {
+                        // The caller stopped inside an answer that the layer below has already settled as finished, and the layer above writes a record
+                        // only at the end of the stream, so the cost would be in the budget and in no record.
+                        var (properties, modelId, usage) = Summary(held);
+                        await ReportUnusedAsync(candidate.Route, properties, modelId, usage, streaming: true, options).ConfigureAwait(false);
+                    }
                 }
             }
 
@@ -301,7 +310,7 @@ internal sealed partial class FallbackChatClient(
                 catch (NotSupportedException ex) when (running.Count > 0 || (stop ?? last) is not null)
                 {
                     // The fallback does not accept the request content; it must not take the answer away from a model that is still working.
-                    LogUnsupported(logger, entry.Candidate.Route.ModelAlias, ex.Message);
+                    LogUnsupported(logger, entry.Candidate.Route.ModelAlias, UnsupportedReason(entry.Candidate, ex));
                     if (queue.Count > 0 && running.Count == 0)
                     {
                         Start();
@@ -546,7 +555,7 @@ internal sealed partial class FallbackChatClient(
                 {
                     // The fallback does not accept the request content; same as without streaming.
                     abandoned.Add(AbandonAsync(Task.CompletedTask, entry.Cancel, entry.Enumerator));
-                    LogUnsupported(logger, entry.Candidate.Route.ModelAlias, ex.Message);
+                    LogUnsupported(logger, entry.Candidate.Route.ModelAlias, UnsupportedReason(entry.Candidate, ex));
                     if (queue.Count > 0 && running.Count == 0)
                     {
                         Start();
@@ -703,6 +712,14 @@ internal sealed partial class FallbackChatClient(
     {
         var error = new LlmException(LlmErrorKind.ContentFiltered, $"{model.Provider}: the answer was blocked by the content filter ({model.ModelId}).", model.Provider, model.ModelId);
         LogFailover(logger, model.ModelAlias, error.Kind, error.Message);
+        await ReportUnusedAsync(model, properties, modelId, usage, streaming, options).ConfigureAwait(false);
+        return error;
+    }
+
+    /// <summary>The <c>abandoned</c> record of a finished answer that the caller does not get, or does not read to its end.</summary>
+    private async ValueTask ReportUnusedAsync(
+        ModelRoute model, AdditionalPropertiesDictionary? properties, string? modelId, UsageDetails? usage, bool streaming, ChatOptions? options)
+    {
         if (reporter is not null)
         {
             var used = reporter.Success(route, properties, modelId, usage, TimeSpan.Zero, streaming);
@@ -710,9 +727,34 @@ internal sealed partial class FallbackChatClient(
             await ReportAsync(used with { Model = model.ModelAlias, Provider = model.Provider, Operation = "abandoned", Success = false },
                 Budgets.LlmBudget.Resolve(options)).ConfigureAwait(false);
         }
-
-        return error;
     }
+
+    /// <summary>What the updates of one answer say together; a later update replaces the properties of an earlier one, as in <c>ToChatResponse</c>.</summary>
+    private static (AdditionalPropertiesDictionary Properties, string? ModelId, UsageDetails Usage) Summary(List<ChatResponseUpdate> updates)
+    {
+        AdditionalPropertiesDictionary properties = [];
+        UsageDetails usage = new();
+        string? modelId = null;
+        foreach (var update in updates)
+        {
+            modelId = update.ModelId ?? modelId;
+            foreach (var (key, value) in update.AdditionalProperties ?? [])
+            {
+                properties[key] = value;
+            }
+
+            foreach (var part in update.Contents.OfType<UsageContent>())
+            {
+                usage.Add(part.Details);
+            }
+        }
+
+        return (properties, modelId, usage);
+    }
+
+    /// <summary>The message of an application's own provider can quote the request, so only its type goes to the log.</summary>
+    private static string UnsupportedReason(ModelDefaultsChatClient candidate, NotSupportedException error) =>
+        candidate.GetService(typeof(OwnProviderChatClient)) is null ? error.Message : error.GetType().Name;
 
     private bool StopsOnBillingFailure(LlmException error) => error.ChatRecovery == ChatRecoveryMode.Default && route.StopOnBillingFailure && error.IsProviderBillingFailure;
 

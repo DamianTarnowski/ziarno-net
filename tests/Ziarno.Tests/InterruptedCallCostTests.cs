@@ -6,6 +6,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Ziarno.Budgets;
 using Ziarno.Pipeline;
+using Ziarno.Providers;
 
 namespace Ziarno.Tests;
 
@@ -194,6 +195,88 @@ public sealed class InterruptedCallCostTests : IDisposable
             Assert.Equal((stop ? "abandoned" : "chat", "firma-a"), (record.Operation, record.Tenant));
             Assert.Equal(record.Cost, budget.Spent("firma-a").Today);
             Assert.Equal(0m, budget.Spent("firma-b").Today);
+        }
+    }
+
+    /// <summary>
+    /// A stream returned out of the scope of its payer and read later, through the whole pipeline: the payer of the call pays, not the one of the
+    /// reader. A payer in the options goes first, and a stream requested without any payer takes the one of its reader.
+    /// </summary>
+    [Theory]
+    [InlineData("firma-a", null, null, "firma-a")]
+    [InlineData("firma-a", null, "firma-b", "firma-a")]
+    [InlineData(null, null, "firma-b", "firma-b")]
+    [InlineData("firma-a", "firma-c", "firma-b", "firma-c")]
+    [InlineData(null, "firma-c", "firma-b", "firma-c")]
+    public async Task Stream_is_paid_by_the_payer_from_the_moment_of_the_call(string? atCall, string? inOptions, string? atReading, string expected)
+    {
+        var (host, budget, sink) = Build(o => o.Tasks["default"] = new() { Model = "glowny" }, ("glowny", Server(Reply.StreamFull)));
+        await using (host)
+        {
+            var options = inOptions is null ? null : new ChatOptions().WithBudget(new BudgetSubject(inOptions));
+            IAsyncEnumerable<ChatResponseUpdate> stream;
+            using (atCall is null ? null : LlmBudget.For(new BudgetSubject(atCall)))
+            {
+                stream = Chat(host).GetStreamingResponseAsync("Wymień trzy miasta w Polsce.", options, Ct);
+            }
+
+            using (atReading is null ? null : LlmBudget.For(new BudgetSubject(atReading)))
+            {
+                await foreach (var _ in stream)
+                {
+                    Assert.Equal(atReading, LlmBudget.Subject?.Tenant);
+                }
+            }
+
+            var record = Assert.Single(sink.Records);
+            Assert.Equal(expected, record.Tenant);
+            Assert.True(record.Cost > 0m);
+            Assert.All((string[])["firma-a", "firma-b", "firma-c"], tenant => Assert.Equal(tenant == expected ? record.Cost : 0m, budget.Spent(tenant).Today));
+        }
+    }
+
+    /// <summary>The layer of LiteLLM data classes stands above the others, so it must hand down the payer of the call as well.</summary>
+    [Theory]
+    [InlineData("firma-a", "firma-a")]
+    [InlineData(null, "firma-b")]
+    public async Task Data_class_layer_hands_down_the_payer_from_the_moment_of_the_call(string? atCall, string expected)
+    {
+        var probe = new PayerProbe();
+        using var dataClass = AiDataClassScope.Use("public");
+        using var client = new LiteLlmDataClassChatClient(probe, new LiteLlmDataClassPolicy(
+            new() { ["public"] = 0 }, [], [], [], localOnly: false, requireClassifiedTextForCloud: false, "local", null, null, null, null, []));
+        IAsyncEnumerable<ChatResponseUpdate> stream;
+        using (atCall is null ? null : LlmBudget.For(new BudgetSubject(atCall)))
+        {
+            stream = client.GetStreamingResponseAsync("x", cancellationToken: Ct);
+        }
+
+        using (LlmBudget.For(new BudgetSubject("firma-b")))
+        {
+            await foreach (var _ in stream) { }
+        }
+
+        Assert.Equal(expected, probe.Payer);
+    }
+
+    private sealed class PayerProbe : IChatClient
+    {
+        public string? Payer { get; private set; }
+
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            Payer = LlmBudget.Subject?.Tenant;
+            return new ChatResponse(new ChatMessage(ChatRole.Assistant, "x")).ToChatResponseUpdates().ToAsyncEnumerable();
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
         }
     }
 

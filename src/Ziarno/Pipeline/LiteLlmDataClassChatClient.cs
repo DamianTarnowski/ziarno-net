@@ -16,7 +16,7 @@ internal sealed class LiteLlmDataClassChatClient(IChatClient innerClient, LiteLl
     {
         IAsyncEnumerator<ChatResponseUpdate> stream;
         using (PreserveScope())
-        using (Budgets.LlmBudget.ForOrClear(Budgets.LlmBudget.Subject ?? payerAtCall))
+        using (Budgets.LlmBudget.ForOrClear(payerAtCall ?? Budgets.LlmBudget.Subject))
             stream = base.GetStreamingResponseAsync(messages, options, ct).GetAsyncEnumerator(ct);
         try
         {

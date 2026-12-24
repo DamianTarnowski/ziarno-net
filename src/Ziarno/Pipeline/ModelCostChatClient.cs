@@ -71,19 +71,18 @@ internal sealed partial class ModelCostChatClient(
             await transport.CompleteSwitchPermitsAsync(logger).ConfigureAwait(false);
             var prior = progress.HasAccepted
                 ? progress.FailedUsage(model, EstimatedInput(), reservedOutput, 0, 0, previousOnly: true, transport.HasLiteLlm) : null;
-            // A provider of the application that says nothing about tokens: without an estimate every call would cost 0 and a budget would never end.
-            var unreported = !accounting && response.Usage is null && model.Pricing is not null;
+            // A provider of the application that does not count tokens: without an estimate every call would cost 0 and a budget would never end.
+            var unreported = !accounting && ChatUsageAccounting.LacksCounters(model.Pricing, response.Usage);
             if (accounting || unreported || prior is not null)
             {
-                // A provider whose usage is taken as it is gets no estimates for the counters it does not report.
-                var billing = ChatUsageAccounting.Resolve(
-                    model, response.Usage, accounting || unreported ? EstimatedInput() : 0,
-                    accounting ? reservedOutput : unreported ? estimator.EstimateForBudget([.. response.Messages], null) : 0, transport.HasLiteLlm);
+                var inputEstimate = accounting || unreported ? EstimatedInput() : 0;
+                var outputEstimate = accounting ? reservedOutput : unreported ? estimator.EstimateForBudget([.. response.Messages], null) : 0;
+                var billing = ChatUsageAccounting.Resolve(model, response.Usage, inputEstimate, outputEstimate, transport.HasLiteLlm);
                 var inputConfirmed = billing.InputConfirmed;
                 if (transport.ResolveLiteLlmCost(response.Usage, model.Pricing, streaming: false) is { } gatewayCost)
                     billing = billing with { Cost = gatewayCost, Currency = "USD" };
-                else if (billing.Cost is not null && progress.ReturnedCost(model, transport.HasLiteLlm) is { } byRequest)
-                    billing = billing with { Cost = byRequest };
+                else if (billing.Cost is not null && progress.Returned(model, billing, inputEstimate, outputEstimate, transport.HasLiteLlm) is { } byRequest)
+                    billing = byRequest;
                 if (prior is { } earlier)
                     billing = ProviderUsageProgress.Combine(earlier, billing);
                 actual = billing.Cost;
@@ -244,17 +243,18 @@ internal sealed partial class ModelCostChatClient(
 
                 var prior = progress.HasAccepted
                     ? progress.FailedUsage(model, EstimatedInput(), reservedOutput, 0, 0, previousOnly: true, transport.HasLiteLlm) : null;
-                var unreported = !accounting && !sawUsage && model.Pricing is not null;
+                var unreported = !accounting && ChatUsageAccounting.LacksCounters(model.Pricing, sawUsage ? usage : null);
                 if (accounting || unreported || prior is not null)
                 {
-                    billing = ChatUsageAccounting.Resolve(
-                        model, sawUsage ? usage : null, accounting || unreported ? EstimatedInput() : 0,
-                        accounting ? reservedOutput : unreported ? output.Estimate(estimator) : 0, transport.HasLiteLlm);
+                    var inputEstimate = accounting || unreported ? EstimatedInput() : 0;
+                    var outputEstimate = accounting ? reservedOutput : unreported ? output.Estimate(estimator) : 0;
+                    billing = ChatUsageAccounting.Resolve(model, sawUsage ? usage : null, inputEstimate, outputEstimate, transport.HasLiteLlm);
                     inputConfirmed = billing.Value.InputConfirmed;
                     if (transport.ResolveLiteLlmCost(sawUsage ? usage : null, model.Pricing, streaming: true) is { } gatewayCost)
                         billing = billing.Value with { Cost = gatewayCost, Currency = "USD" };
-                    else if (billing.Value.Cost is not null && progress.ReturnedCost(model, transport.HasLiteLlm) is { } byRequest)
-                        billing = billing.Value with { Cost = byRequest };
+                    else if (billing.Value.Cost is not null
+                        && progress.Returned(model, billing.Value, inputEstimate, outputEstimate, transport.HasLiteLlm) is { } byRequest)
+                        billing = byRequest;
                     if (prior is { } earlier)
                         billing = ProviderUsageProgress.Combine(earlier, billing.Value);
                     providerCompleted = true;
@@ -352,8 +352,9 @@ internal sealed partial class ModelCostChatClient(
             {
                 // Interrupted: "Stop", a hedging loser, broken after the first chunk, timeout. The usage is whatever the provider managed to report, with
                 // the missing parts estimated: input from the request length, output from the generated text. After a chunk with a finish reason the
-                // provider's usage is already final.
-                var interrupted = sawFinish && sawUsage
+                // provider's usage is already final, unless it lacks a counter that the price needs.
+                var final = sawFinish && sawUsage && !ChatUsageAccounting.LacksCounters(model.Pricing, usage);
+                var interrupted = final
                     ? usage
                     : Interrupted(usage, sawUsage, EstimatedInput(), output.Estimate(estimator));
                 var gatewayCost = transport.ResolveLiteLlmCost(sawFinish && sawUsage ? usage : null, model.Pricing, streaming: true);
@@ -363,7 +364,7 @@ internal sealed partial class ModelCostChatClient(
                 // when its number did not yield to the estimate from the generated text (stream flags do not tell whether the usage fields were filled in).
                 var inputReported = sawUsage && usage.InputTokenCount is > 0;
                 var outputReported = sawUsage && usage.OutputTokenCount is { } reportedOutput && reportedOutput >= (interrupted.OutputTokenCount ?? 0);
-                var source = (sawFinish && sawUsage) || (inputReported && outputReported) ? UsageTokenSource.Provider
+                var source = final || (inputReported && outputReported) ? UsageTokenSource.Provider
                     : inputReported || outputReported ? UsageTokenSource.Mixed
                     : UsageTokenSource.Estimate;
                 await ReportInterruptedAsync(interrupted, source, (failure as LlmException)?.Kind, streaming: true,

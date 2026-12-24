@@ -42,10 +42,20 @@ internal sealed class RoundTimeoutChatClient(IChatClient innerClient, TimeSpan t
             while (true)
             {
                 bool hasNext;
+                var usedUp = left <= TimeSpan.Zero;
                 try
                 {
                     var waiting = Stopwatch.GetTimestamp();
-                    round.CancelAfter(left > TimeSpan.FromMilliseconds(1) ? left : TimeSpan.FromMilliseconds(1));
+                    if (usedUp)
+                    {
+                        // The provider is still asked once: it ends with the usage it has received, or with the end of a finished answer.
+                        await round.CancelAsync().ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        round.CancelAfter(left);
+                    }
+
                     hasNext = await updates.MoveNextAsync().ConfigureAwait(false);
                     round.CancelAfter(System.Threading.Timeout.InfiniteTimeSpan);
                     left -= Stopwatch.GetElapsedTime(waiting);
@@ -58,6 +68,11 @@ internal sealed class RoundTimeoutChatClient(IChatClient innerClient, TimeSpan t
                 if (!hasNext)
                 {
                     yield break;
+                }
+
+                if (usedUp && !cancellationToken.IsCancellationRequested)
+                {
+                    throw Timeout(new OperationCanceledException(round.Token));   // a client that does not look at its token
                 }
 
                 yield return updates.Current;

@@ -213,12 +213,15 @@ public sealed class HedgingCostTests
         using var payer = LlmBudget.For(new BudgetSubject("company-a"));
         using var scope = UsageScope.Begin();
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        cancel.CancelAfter(TimeSpan.FromMilliseconds(100));
         var chat = host.GetRequiredService<IZiarno>().Chat();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => streaming
+        var call = streaming
             ? chat.GetStreamingResponseAsync("question", cancellationToken: cancel.Token).ToChatResponseAsync(Ct)
-            : chat.GetResponseAsync("question", cancellationToken: cancel.Token));
+            : chat.GetResponseAsync("question", cancellationToken: cancel.Token);
+        // Not after a fixed time: a call cancelled before it reaches the provider costs nothing and has no record.
+        await host.GetServices<Ziarno.Providers.IZiarnoProvider>().OfType<SlowToCloseProvider>().Single().Started.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
 
         var record = Assert.Single(scope.Records);
         Assert.Equal(("abandoned", "a"), (record.Operation, record.Model));
@@ -245,12 +248,14 @@ public sealed class HedgingCostTests
     /// <summary>Plumbing only: model "a" stays silent and needs a moment to close after a cancellation, "b" answers at once with a fixed usage.</summary>
     private sealed class SlowToCloseProvider(TimeSpan closing) : Ziarno.Providers.IZiarnoProvider, IChatClient
     {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public IReadOnlyCollection<string> Types => ["Slow"];
         public IChatClient CreateChatClient(Ziarno.Providers.ProviderContext context) => this;
 
         private async Task WaitAsync(ChatOptions? options, CancellationToken cancellationToken)
         {
             if (options?.ModelId != "a") return;
+            Started.TrySetResult();
             try
             {
                 await Task.Delay(Timeout.Infinite, cancellationToken);

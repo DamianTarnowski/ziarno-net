@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Ziarno.Budgets;
 using Ziarno.Google;
 using Ziarno.Providers;
@@ -22,12 +23,18 @@ public sealed class OwnProviderContractTests
     {
         public Func<CancellationToken, Task<ChatResponse>> Main { get; set; } = null!;
 
+        public Func<CancellationToken, IAsyncEnumerable<ChatResponseUpdate>>? MainStream { get; init; }
+
+        public Func<CancellationToken, Task<ChatResponse>> Spare { get; init; } =
+            static _ => Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "from the spare")));
+
         public IReadOnlyCollection<string> Types { get; } = ["Own"];
 
         public IChatClient CreateChatClient(ProviderContext context) =>
-            new Client(context.Name == "main" ? ct => Main(ct) : static _ => Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "from the spare"))));
+            context.Name == "main" ? new Client(ct => Main(ct), MainStream) : new Client(Spare, null);
 
-        private sealed class Client(Func<CancellationToken, Task<ChatResponse>> respond) : IChatClient
+        private sealed class Client(
+            Func<CancellationToken, Task<ChatResponse>> respond, Func<CancellationToken, IAsyncEnumerable<ChatResponseUpdate>>? stream) : IChatClient
         {
             public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
                 respond(cancellationToken);
@@ -35,6 +42,16 @@ public sealed class OwnProviderContractTests
             public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
                 IEnumerable<ChatMessage> messages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
             {
+                if (stream is not null)
+                {
+                    await foreach (var update in stream(cancellationToken).WithCancellation(cancellationToken).ConfigureAwait(false))
+                    {
+                        yield return update;
+                    }
+
+                    yield break;
+                }
+
                 foreach (var update in (await respond(cancellationToken).ConfigureAwait(false)).ToChatResponseUpdates())
                 {
                     yield return update;
@@ -49,10 +66,15 @@ public sealed class OwnProviderContractTests
         }
     }
 
-    private static (ServiceProvider Host, IZiarno Ai) Host(Func<CancellationToken, Task<ChatResponse>> main, int? timeout = null)
+    private static (ServiceProvider Host, IZiarno Ai) Host(Func<CancellationToken, Task<ChatResponse>> main, int? timeout = null) =>
+        Host(new OwnProvider { Main = main }, timeout);
+
+    private static (ServiceProvider Host, IZiarno Ai) Host(
+        OwnProvider provider, int? timeout = null, Action<ZiarnoOptions>? configure = null, Action<IServiceCollection>? add = null)
     {
         var services = new ServiceCollection();
-        services.AddSingleton<IZiarnoProvider>(new OwnProvider { Main = main });
+        services.AddSingleton<IZiarnoProvider>(provider);
+        add?.Invoke(services);
         services.AddZiarno(o =>
         {
             o.Retry.MaxRetries = 0;
@@ -61,6 +83,7 @@ public sealed class OwnProviderContractTests
             o.Models["a"] = new() { Provider = "main", Model = "model-a", Pricing = new() { InputPerMillion = 1m, OutputPerMillion = 5m } };
             o.Models["b"] = new() { Provider = "spare", Model = "model-b", Pricing = new() { InputPerMillion = 1m, OutputPerMillion = 5m } };
             o.Tasks["default"] = new() { Model = "a", Fallback = ["b"] };
+            configure?.Invoke(o);
         });
         var host = services.BuildServiceProvider();
         return (host, host.GetRequiredService<IZiarno>());
@@ -107,6 +130,223 @@ public sealed class OwnProviderContractTests
         using var owned = host;
 
         Assert.Equal("from the spare", (await ai.Chat("default").GetResponseAsync("Hi", cancellationToken: Ct)).Text);
+    }
+
+    private static async Task<ChatResponse> AskAsync(IZiarno ai, bool streaming, string prompt = "Hi", CancellationToken? stop = null) => streaming
+        ? await ai.Chat("default").GetStreamingResponseAsync(prompt, cancellationToken: stop ?? Ct).ToChatResponseAsync(stop ?? Ct)
+        : await ai.Chat("default").GetResponseAsync(prompt, cancellationToken: stop ?? Ct);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Status_402_is_a_billing_failure_and_stops_a_task_that_asks_for_it(bool streaming)
+    {
+        var main = new OwnProvider { Main = static _ => throw new HttpRequestException("pay", null, HttpStatusCode.PaymentRequired) };
+        var (host, ai) = Host(main, configure: static o => o.Tasks["default"].StopOnBillingFailure = true);
+        using var owned = host;
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => AskAsync(ai, streaming));
+
+        Assert.Equal((LlmErrorKind.QuotaExhausted, true, 402), (error.Kind, error.IsProviderBillingFailure, (int?)error.StatusCode));
+    }
+
+    /// <summary>The text of an exception written outside Ziarno can carry an address with a key; only its kind goes to the message, the state and the log.</summary>
+    [Theory]
+    [InlineData("http", "HttpRequestException, NameResolutionError")]
+    [InlineData("plain", "HttpRequestException")]
+    [InlineData("io", "IOException")]
+    [InlineData("socket", "SocketException, ConnectionRefused")]
+    public async Task Text_of_a_foreign_exception_stays_only_in_the_inner_exception(string what, string expected)
+    {
+        const string Secret = "https://example.test/v1?key=offline-secret";
+        Exception original = what switch
+        {
+            "http" => new HttpRequestException(HttpRequestError.NameResolutionError, Secret),
+            "plain" => new HttpRequestException(Secret),
+            "io" => new IOException(Secret),
+            _ => new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused, Secret),
+        };
+        var log = new PricingDriftTests.WarningLog();
+        var provider = new OwnProvider { Main = _ => throw original, Spare = static _ => throw new NotSupportedException(Secret) };
+        var (host, ai) = Host(provider, add: services => services.AddLogging(b => b.AddProvider(log)));
+        using var owned = host;
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => AskAsync(ai, streaming: false));
+
+        Assert.Same(original, error.InnerException);
+        Assert.Contains($"({expected})", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("offline-secret", ai.ModelStatuses().Single(s => s.Model == "a").LastError!, StringComparison.Ordinal);
+        Assert.Contains(log.Messages, line => line.Contains(nameof(NotSupportedException), StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Messages, line => line.Contains("offline-secret", StringComparison.Ordinal));
+    }
+
+    private sealed class LateAnswer(TaskCompletionSource disposed) : ChatResponse, IDisposable
+    {
+        public void Dispose() => disposed.TrySetResult();
+    }
+
+    /// <summary>A client that ignores its token loses the call too; what it returns later is released.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Client_that_ignores_its_token_does_not_hold_the_call(bool streaming, bool callerCancels)
+    {
+        var late = new TaskCompletionSource<ChatResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async IAsyncEnumerable<ChatResponseUpdate> Stream()
+        {
+            started.TrySetResult();
+            try
+            {
+                await late.Task;
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "late");
+            }
+            finally
+            {
+                released.TrySetResult();
+            }
+        }
+
+        var provider = new OwnProvider { Main = _ => { started.TrySetResult(); return late.Task; }, MainStream = streaming ? _ => Stream() : null };
+        var (host, ai) = Host(provider, timeout: callerCancels ? 3 : 1);   // a cancelled caller waits for the exact cost, but not longer than the limit
+        using var owned = host;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        var call = AskAsync(ai, streaming, stop: stop.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        if (callerCancels)
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        }
+        else
+        {
+            Assert.Equal("from the spare", (await call.WaitAsync(TimeSpan.FromSeconds(30), Ct)).Text);
+            Assert.Equal(LlmErrorKind.Timeout, ai.ModelStatuses().Single(s => s.Model == "a").LastErrorKind);
+        }
+
+        Assert.False(released.Task.IsCompleted);
+        late.SetResult(new LateAnswer(released));
+        await released.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+    }
+
+    /// <summary>The limit is for the silence of the model: neither a long answer nor a slow reader uses it up.</summary>
+    [Fact]
+    public async Task Stream_may_last_longer_than_the_time_limit_of_the_provider()
+    {
+        static async IAsyncEnumerable<ChatResponseUpdate> Stream([EnumeratorCancellation] CancellationToken ct = default)
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                await Task.Delay(250, ct);
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "x");
+            }
+        }
+
+        var (host, ai) = Host(new OwnProvider { MainStream = static ct => Stream(ct) }, timeout: 2);
+        using var owned = host;
+        var text = "";
+
+        await foreach (var update in ai.Chat("default").GetStreamingResponseAsync("Hi", cancellationToken: Ct))
+        {
+            if (text.Length == 0 && update.Text.Length > 0)
+            {
+                await Task.Delay(2_500, Ct);
+            }
+
+            text += update.Text;
+        }
+
+        Assert.Equal(new string('x', 10), text);
+    }
+
+    public static TheoryData<bool, long?, long?, long?, decimal, decimal> Counters()
+    {
+        TheoryData<bool, long?, long?, long?, decimal, decimal> data = [];
+        foreach (var streaming in (bool[])[false, true])
+        {
+            // 1 USD and 5 USD per million; both texts have 4000 characters, so each is several hundred to a few thousand tokens.
+            data.Add(streaming, null, null, null, 0.001m, 0.05m);
+            data.Add(streaming, 1_000_000, null, null, 1.001m, 1.05m);
+            data.Add(streaming, null, 1_000_000, null, 5.000_1m, 5.01m);
+            data.Add(streaming, null, null, 1_000_000, 1m, 5m);          // only the total is known
+            data.Add(streaming, 1_000, 5, null, 0.001_025m, 0.001_025m);   // reported counters stay exact
+            data.Add(streaming, 0, 0, null, 0m, 0m);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Counters))]
+    public async Task Usage_without_a_counter_is_completed_with_an_estimate(bool streaming, long? input, long? output, long? total, decimal from, decimal to)
+    {
+        var (host, ai) = Host(_ => Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, new string('x', 4_000)))
+        {
+            FinishReason = ChatFinishReason.Stop,
+            Usage = new() { InputTokenCount = input, OutputTokenCount = output, TotalTokenCount = total },
+        }));
+        using var owned = host;
+        using var usage = UsageScope.Begin();
+
+        var response = await AskAsync(ai, streaming, new string('y', 4_000));
+
+        Assert.InRange(response.GetCost()!.Value, from, to);
+        Assert.Equal(response.GetCost(), Assert.Single(usage.Records).Cost);
+        Assert.Equal((input, output, total), (response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount, response.Usage?.TotalTokenCount));
+    }
+
+    [Fact]
+    public async Task Stream_stopped_at_its_end_with_empty_usage_is_not_free_and_a_free_model_stays_free()
+    {
+        foreach (var price in (decimal[])[1m, 0m])
+        {
+            var provider = new OwnProvider
+            {
+                Main = static _ => Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, new string('x', 4_000)))
+                {
+                    FinishReason = ChatFinishReason.Stop, Usage = new(),
+                }),
+            };
+            var (host, ai) = Host(provider, configure: o => o.Models["a"].Pricing = new() { InputPerMillion = price, OutputPerMillion = price });
+            using var owned = host;
+            using var usage = UsageScope.Begin();
+            var answer = await provider.Main(Ct);
+            var left = answer.ToChatResponseUpdates().Length;   // every update of the provider, but not the end of the stream
+
+            await foreach (var update in ai.Chat("default").GetStreamingResponseAsync(new string('y', 4_000), cancellationToken: Ct))
+            {
+                if (--left == 0)
+                {
+                    break;
+                }
+            }
+
+            var record = Assert.Single(usage.Records);
+            Assert.Equal("abandoned", record.Operation);
+            Assert.True(record.OutputTokens > 100);
+            Assert.Equal(price > 0m, record.Cost > 0m);
+        }
+    }
+
+    /// <summary>Property names do not depend on case, also in an answer that is put together because the content filter blocked it.</summary>
+    [Fact]
+    public async Task Blocked_stream_with_property_names_that_differ_in_case_goes_to_the_fallback()
+    {
+        static async IAsyncEnumerable<ChatResponseUpdate> Stream()
+        {
+            await Task.Yield();
+            yield return new ChatResponseUpdate { Role = ChatRole.Assistant, AdditionalProperties = new() { ["Request-Id"] = "1" } };
+            yield return new ChatResponseUpdate { FinishReason = ChatFinishReason.ContentFilter, AdditionalProperties = new() { ["request-id"] = "2" } };
+        }
+
+        var (host, ai) = Host(new OwnProvider { MainStream = static _ => Stream() }, configure: static o => o.Failover.OnContentFilter = true);
+        using var owned = host;
+
+        Assert.Equal("from the spare", (await AskAsync(ai, streaming: true)).Text);
     }
 
     [Fact]

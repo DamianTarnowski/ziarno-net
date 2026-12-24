@@ -68,7 +68,7 @@ internal sealed class ActivityChatClient(IChatClient innerClient) : DelegatingCh
 
         IAsyncEnumerable<ChatResponseUpdate> Start(CancellationToken token)
         {
-            using (LlmBudget.ForOrClear(LlmBudget.Subject ?? payerAtCall))
+            using (LlmBudget.ForOrClear(payerAtCall ?? LlmBudget.Subject))
             {
                 return base.GetStreamingResponseAsync(messages, options, token);
             }

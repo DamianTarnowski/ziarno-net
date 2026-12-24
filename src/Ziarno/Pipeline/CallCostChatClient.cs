@@ -52,12 +52,12 @@ internal sealed class CallCostChatClient(IChatClient innerClient) : DelegatingCh
     }
 
     /// <summary>
-    /// The payer is read here as well as at the start of reading: an endpoint that returns the stream has already closed its
-    /// <c>using LlmBudget.For(…)</c> when ASP.NET Core begins to read it.
+    /// The payer is the one from the moment of the call: an endpoint that returns the stream has already closed its
+    /// <c>using LlmBudget.For(…)</c> when ASP.NET Core begins to read it. Only a stream requested without a payer takes the one of its reader.
     /// </summary>
     public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
-        StreamAsync(messages, options, Payer(options), cancellationToken);
+        StreamAsync(messages, options, LlmBudget.Subject, cancellationToken);
 
     /// <summary>
     /// The payer from <c>ChatOptions.WithBudget</c> also pays for the AI calls that tools make in this turn. An active AI switch scope is bound to
@@ -80,7 +80,8 @@ internal sealed class CallCostChatClient(IChatClient innerClient) : DelegatingCh
             // An async iterator returns to the caller's context after each yield, so an AsyncLocal set here disappears before the next step.
             // The scope is restored before every MoveNextAsync; otherwise tool rounds after the first chunk would be missing from the total cost.
             // The payer is restored too: one stream has one payer, whatever the consumer sets while reading it.
-            var payer = Payer(options) ?? payerAtCall;
+            LlmBudget.Enter(payerAtCall ?? LlmBudget.Subject);
+            var payer = Payer(options);
             using (var scope = UsageScope.BeginCall())
             {
                 var updates = base.GetStreamingResponseAsync(messages, options, cancellationToken).GetAsyncEnumerator(cancellationToken);
