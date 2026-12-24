@@ -582,6 +582,7 @@ namespace Ziarno.Agents
             catch (Exception ex) when (IsSaveUnknown(ex, run))
             {
                 // The saving may still arrive, and the store accepts it only under this lease. Without the lease, somebody could pay for the same turn again at once.
+                ex.Data[RunIdContextKey] = run.RunId;   // also in a cancellation or an error of the journal, which come out as they are
                 leaseHeld = false;
                 throw;
             }
@@ -1012,9 +1013,10 @@ namespace Ziarno.Agents
 
         /// <summary>
         /// Removes the start mark of a call that this worker did not start. The call and its approval stay, so a resumed run starts it again.
-        /// If the journal wrote an entry despite the error, the journal decides then.
+        /// If the journal wrote an entry despite the error, the journal decides then. When the store has not answered, <paramref name="leaving"/>, the
+        /// exception on its way to the caller, says so: a late removal is accepted only under the same lease.
         /// </summary>
-        private async Task UnmarkToolCallAsync(AgentRunRecord run, Guid fence, AgentRunToolCallSnapshot call, CancellationToken callerCt)
+        private async Task UnmarkToolCallAsync(AgentRunRecord run, Guid fence, AgentRunToolCallSnapshot call, Exception leaving, CancellationToken callerCt)
         {
             try
             {
@@ -1044,6 +1046,7 @@ namespace Ziarno.Agents
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 LogJournalFinalizeFailed(_logger, run.RunId, run.Tenant, call.ToolName, LoggedException.From(ex));
+                if (IsSaveUnknown(ex, run)) leaving.Data[SaveUnknownKey] = run.RunId;
             }
         }
 
@@ -1177,7 +1180,7 @@ namespace Ziarno.Agents
                 {
                     // An error of the journal or a cancellation by the caller: the tool did not start, and with the start mark the next worker would
                     // take its result for unknown and close the run.
-                    await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);
+                    await UnmarkToolCallAsync(run, fence, call, ex, callerCt).ConfigureAwait(false);
                     throw;
                 }
 
@@ -1220,8 +1223,9 @@ namespace Ziarno.Agents
                 {
                     // The journal answered after the caller had cancelled.
                     await FinishJournalAsync(run, call, limit => _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, limit)).ConfigureAwait(false);
-                    await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);
-                    callerCt.ThrowIfCancellationRequested();
+                    var cancelled = new OperationCanceledException(callerCt);
+                    await UnmarkToolCallAsync(run, fence, call, cancelled, callerCt).ConfigureAwait(false);
+                    throw cancelled;
                 }
 
                 var journalOutcome = await InvokeToolSafelyAsync(run, fence, tool, call, wasAlreadyActive, activity, leaseLostCts, stepCt, callerCt,
@@ -1855,12 +1859,12 @@ namespace Ziarno.Agents
             }
             catch (Exception ex) when (!startedEarlier && ex is not OutOfMemoryException && ToolStart.WasMissed(ex, tool))
             {
-                await LeaveNotStartedAsync().ConfigureAwait(false);   // it certainly did not start: the same as when the journal of the runner refuses the call
+                await LeaveNotStartedAsync(ex).ConfigureAwait(false);   // it certainly did not start: the same as when the journal of the runner refuses the call
                 throw;
             }
-            catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (callerCt.IsCancellationRequested)
             {
-                if (!invoked) await LeaveNotStartedAsync().ConfigureAwait(false);   // cancelled while the start mark was being saved
+                if (!invoked) await LeaveNotStartedAsync(ex).ConfigureAwait(false);   // cancelled while the start mark was being saved
                 throw;
             }
             catch (Exception ex) when (readsJournal && ex is not OutOfMemoryException and not ToolExecutionException { Kind: not ToolExecutionErrorKind.InProgress })
@@ -1900,10 +1904,10 @@ namespace Ziarno.Agents
             }
 
             // An entry left in the journal would make a resumed run take the result of the call for unknown and close the run.
-            async Task LeaveNotStartedAsync()
+            async Task LeaveNotStartedAsync(Exception leaving)
             {
                 if (releaseJournal is not null) await FinishJournalAsync(run, call, releaseJournal).ConfigureAwait(false);
-                await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);
+                await UnmarkToolCallAsync(run, fence, call, leaving, callerCt).ConfigureAwait(false);
             }
         }
 

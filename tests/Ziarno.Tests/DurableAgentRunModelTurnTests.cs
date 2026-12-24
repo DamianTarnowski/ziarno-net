@@ -1098,6 +1098,50 @@ public sealed class DurableAgentRunModelTurnTests
         Assert.Equal((AgentRunStatus.Completed, 1, 2), (done.Run.Status, writes, provider.Connections));
     }
 
+    /// <summary>
+    /// The journal refused, and the store hung on the removal of the start mark. The error of the journal comes out, but the lease stays, because a late
+    /// removal is accepted only under it. A later resume then runs the tool once instead of taking it for uncertain.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Start_marker_that_is_taken_back_late_does_not_make_the_tool_uncertain(bool cancelCaller)
+    {
+        var clock = Clock();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var (writes, refusals) = (0, 1);
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var inner = new InMemoryAgentRunStore(clock);
+        var saving = new HeldSave();
+        var store = new FirstSaveStore(inner, saving.RunAsync, held: 2);   // 1: the turn of the model, 2: the removal of the mark
+        void Refuse()
+        {
+            if (refusals-- <= 0) return;
+            if (cancelCaller) stop.Cancel();   // the journal answers after the cancellation
+            else throw new IOException("The connection to the database broke.");
+        }
+
+        var journal = new ClaimRecorder(new InMemoryToolExecutionJournal(), claimed: cancelCaller ? Refuse : () => { }, claiming: cancelCaller ? null : Refuse);
+        var request = Request() with { Limits = new AgentRunLimits { LeaseDuration = TimeSpan.FromMinutes(10) } };
+        var runner = new DurableAgentRunner(Client(host), store, new Toolbox().Write(WriteFunction(() => writes++), trusted: true), toolJournal: journal, time: clock);
+
+        var running = runner.StartOrResumeAsync(request, stop.Token);
+        await saving.Started.Task.WaitAsync(Wait, Ct);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        var error = await Record.ExceptionAsync(() => running.WaitAsync(Wait, Ct));
+
+        Assert.True(cancelCaller ? error is OperationCanceledException : error is IOException, $"{error}");
+        Assert.Equal((await inner.ListRunsAsync("firma", cancellationToken: Ct)).Single().RunId, error!.Data[DurableAgentRunner.RunIdContextKey]);
+        var held = Assert.Single(await inner.ListRunsAsync("firma", cancellationToken: Ct));
+        Assert.Equal((true, true), (held.LeaseOwner is not null, held.ActiveToolCall is not null));
+        saving.Release.TrySetResult();
+        Assert.NotNull(await saving.Saved.Task.WaitAsync(Wait, Ct));
+        clock.Advance(TimeSpan.FromMinutes(15));
+        var done = await runner.StartOrResumeAsync(request, Ct);
+        Assert.Equal((AgentRunStatus.Completed, 1, 2), (done.Run.Status, writes, provider.Connections));
+    }
+
     [Fact]
     public async Task Cancellation_after_the_lease_was_taken_over_changes_nothing_in_the_run()
     {
@@ -1345,12 +1389,13 @@ public sealed class DurableAgentRunModelTurnTests
         }
     }
 
-    private sealed class ClaimRecorder(IToolExecutionJournal inner, Action claimed) : IToolExecutionJournal
+    private sealed class ClaimRecorder(IToolExecutionJournal inner, Action claimed, Action? claiming = null) : IToolExecutionJournal
     {
         public List<string> Claimed { get; } = [];
 
         public Task<ToolExecutionClaim> ClaimAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default)
         {
+            claiming?.Invoke();
             Claimed.Add(request.ExecutionId);
             var claim = inner.ClaimAsync(request, lease, ct);
             claimed();
@@ -1428,8 +1473,8 @@ public sealed class DurableAgentRunModelTurnTests
         }
     }
 
-    /// <summary>The first save goes through <c>first</c>; the next ones reach the store, or hang and ignore the cancellation.</summary>
-    private sealed class FirstSaveStore(IAgentRunStore inner, Func<Func<Task<AgentRunRecord?>>, Task<AgentRunRecord?>> first, bool hangs = false)
+    /// <summary>The save number <c>held</c> goes through <c>first</c>; the next ones reach the store, or hang and ignore the cancellation.</summary>
+    private sealed class FirstSaveStore(IAgentRunStore inner, Func<Func<Task<AgentRunRecord?>>, Task<AgentRunRecord?>> first, bool hangs = false, int held = 1)
         : DelegatingAgentRunStore(inner)
     {
         private int _saves;
@@ -1441,7 +1486,7 @@ public sealed class DurableAgentRunModelTurnTests
         public override Task<AgentRunRecord?> AppendCheckpointAsync(string tenant, string runId, AgentRunCheckpoint checkpoint, CancellationToken cancellationToken = default)
         {
             Task<AgentRunRecord?> Save() => base.AppendCheckpointAsync(tenant, runId, checkpoint, cancellationToken);
-            if (Interlocked.Increment(ref _saves) == 1)
+            if (Interlocked.Increment(ref _saves) == held)
             {
                 return first(Save);
             }
