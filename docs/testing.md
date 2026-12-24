@@ -6,7 +6,7 @@
 dotnet test tests/Ziarno.Tests
 ```
 
-About 5,500 tests on each of .NET 10 and .NET 11. They need no network and no keys and take one or two minutes.
+About 5,700 tests on each of .NET 10 and .NET 11. They need no network and no keys and take one or two minutes.
 
 Parsers are tested on recorded responses of real providers in `tests/Ziarno.Tests/Fixtures`. A test may cut or damage a copy of a recording to check an error path. Ziarno's own logic, such as the order of fallback models or the limits of the tool loop, is tested with scripted clients and short invented responses. Such a test never proves how a model behaves; that is what the live tests are for.
 

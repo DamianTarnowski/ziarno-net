@@ -97,7 +97,7 @@ OpenAI, Ollama and OpenAI-compatible servers in the `JsonSchema` mode force the 
 Implement `IZiarnoProvider` and register it with `AddProvider<T>()`. Its chat client is an ordinary `IChatClient`; the pipeline of Ziarno around it adds the retries, fallback models, costs and tools. The client can rely on a few things:
 
 - `LlmException` with the right `Kind` gives you the most, because the kind decides about retries and fallback models. An `HttpRequestException`, a `JsonException` and a timeout are translated for you. Other exceptions are treated as errors in the code and go straight to the caller.
-- `TimeoutSeconds` of the provider ends a call without streaming, also when the client does not look at it.
+- `TimeoutSeconds` of the provider ends a call without streaming, and in a stream it limits each wait for the next update (600 seconds when you do not set it). It works also when the client does not look at its cancellation token.
 - Report `UsageDetails`, with cached tokens included in the input. Without it the cost of a model with a price is estimated from the length of the texts.
 - State that the provider needs back in the next round belongs in `AdditionalProperties` of the message, as text.
 

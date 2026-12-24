@@ -28,7 +28,8 @@ A few things work differently than you may expect, so they are listed here:
 - A number that is not a member of an enum, or that is too large for `float` or `double`, is refused at any depth of the arguments, also in tools from `AIFunctionFactory`.
 - When a provider reports usage for a call that failed, was retried or was cancelled, that usage is recorded and charged to the budget.
 - Failed calls that the provider charges for count toward `MaxCost` of a generation.
-- When your own provider reports no usage, the cost of a model with a price is an estimate from the length of the texts.
+- When your own provider reports no usage, or usage without the numbers of tokens, the cost of a model with a price is an estimate from the length of the texts.
+- HTTP 402 from your own provider is a billing failure, so `StopOnBillingFailure` works for it. The error message does not repeat the text of the provider's exception, which is in `InnerException`.
 - A budget counts in one currency. A voice conversation with a model priced in another one is refused before the connection is made, and so is one whose model and transcription are priced in different currencies.
 - `GetCost()` is null when the cost of a call is not known. That includes a hedged call whose cancelled attempt is still closing; its record arrives later.
 - The payer given with `WithBudget` also pays for the calls made by the tools of that turn. A stream keeps the payer from the moment of the call, not from the moment it is read.
