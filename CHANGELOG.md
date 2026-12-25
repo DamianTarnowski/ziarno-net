@@ -12,6 +12,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 - Generated tools keep single precision for `float` values and defaults. `GeneratedAIFunction.NumberResult(float)` is the new overload used by generated code. Update the generator and runtime together.
 - Tool schemas handle memory buffers, list converters, nullable content and optional context or service parameters. A struct member that would silently lose its value on deserialization now gives a diagnostic.
 
+- `WaitAsync` accepts `Timeout.InfiniteTimeSpan` for an unlimited batch wait. A pinned LiteLLM Responses route rejects unsupported batch submissions before sending them.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

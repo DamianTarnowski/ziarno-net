@@ -177,6 +177,23 @@ public sealed class BatchTests : IDisposable
     }
 
     [Fact]
+    public void Pinned_LiteLLM_routes_reject_batches_before_sending()
+    {
+        var services = new ServiceCollection();
+        services.AddZiarno(o =>
+        {
+            o.Providers["p"] = new() { Type = "OpenAI", Endpoint = "https://gateway.example/v1", ApiKey = "k", Settings = { ["LiteLlmResponsesRevision"] = "r1" } };
+            o.Models["m"] = new() { Provider = "p", Model = "gpt-6-luna" };
+            o.Tasks["t"] = new() { Model = "m" };
+        }).AddOpenAI();
+        using var host = services.BuildServiceProvider();
+
+        var error = Assert.Throws<NotSupportedException>(() => host.GetRequiredService<IZiarno>().Batch("t"));
+
+        Assert.Contains("LiteLlmResponsesRevision", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Missing_key_of_the_batch_provider_is_a_not_configured_error()
     {
         var services = new ServiceCollection();
@@ -582,9 +599,25 @@ public sealed class BatchTests : IDisposable
         // A limit shorter than the interval: a second check at the end of the limit, not an immediate return and not an hour of waiting.
         var before = server.Requests.Count;
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        await batch.WaitAsync(job.Id, TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(300), Ct);
-        Assert.InRange(watch.ElapsedMilliseconds, 250, 10_000);
+        await batch.WaitAsync(job.Id, TimeSpan.FromHours(1), TimeSpan.FromSeconds(3), Ct);
+        Assert.InRange(watch.ElapsedMilliseconds, 2_900, 20_000);
         Assert.Equal(2, server.Requests.Count - before);
+    }
+
+    /// <summary><see cref="Timeout.InfiniteTimeSpan"/> behaves like an omitted timeout.</summary>
+    [Fact]
+    public async Task Explicit_infinite_wait_polls_until_completion()
+    {
+        var polls = 0;
+        var server = Server((method, path, _) => !path.StartsWith("/v1/messages/batches", StringComparison.Ordinal) ? Reply.NotFound
+            : Reply.Fixture(method == "GET" && Interlocked.Increment(ref polls) > 2 ? "batch-anthropic-ended.json" : "batch-anthropic-created.json"));
+        await using var host = AnthropicHost(server, "claude-haiku-5-5");
+        var batch = host.GetRequiredService<IZiarno>().Batch("t");
+        var job = await batch.SubmitAsync([new BatchRequest("a", "x")], Ct);
+
+        var ended = await batch.WaitAsync(job.Id, TimeSpan.FromMilliseconds(10), Timeout.InfiniteTimeSpan, Ct);
+
+        Assert.Equal((BatchStatus.Completed, 3), (ended.Status, polls));
     }
 
     /// <summary>A status check without an answer does not extend the wait to the HTTP timeout: the last known state, or a timeout error without one.</summary>

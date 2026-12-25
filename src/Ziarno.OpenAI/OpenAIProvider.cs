@@ -244,6 +244,8 @@ public sealed class OpenAIProvider : IZiarnoProvider
         IsAzureSpeech(options) ? "Azure Speech has neither chat nor a Batch API"
         : string.Equals(options.Type, AzureType, StringComparison.OrdinalIgnoreCase)
             ? "Azure OpenAI Batch requires a Global Batch or Data Zone Batch deployment, which Ziarno does not support"
+        : options.Settings.TryGetValue(ResponsesRouteBinding.RevisionSetting, out var revision) && !string.IsNullOrWhiteSpace(revision)
+            ? "a pinned LiteLLM route (Settings:LiteLlmResponsesRevision) cannot confirm batch results for a follow-up conversation"
             : null;
 
     public IBatchProvider CreateBatchProvider(ProviderContext context) =>

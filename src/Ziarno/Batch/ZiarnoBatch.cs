@@ -221,6 +221,11 @@ internal sealed partial class ZiarnoBatch(
     public async Task<BatchJob> WaitAsync(
         string batchId, TimeSpan? pollInterval = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
+        if (timeout == Timeout.InfiniteTimeSpan)
+        {
+            timeout = null;
+        }
+
         var interval = pollInterval is { } p && p > TimeSpan.Zero ? p : DefaultPollInterval;
         var providerId = BatchHandle.Parse(batchId).ProviderBatchId;   // for messages: the handle itself contains the payer
         var started = time.GetTimestamp();
