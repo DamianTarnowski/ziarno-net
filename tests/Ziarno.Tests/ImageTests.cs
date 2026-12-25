@@ -20,6 +20,24 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class ImageTests
 {
+    [Theory]
+    [InlineData("IMAGE_RECITATION", LlmErrorKind.ContentFiltered)]
+    [InlineData("IMAGE_OTHER", LlmErrorKind.ServerError)]
+    [InlineData("RECITATION", LlmErrorKind.ContentFiltered)]
+    public void A_blocked_image_is_a_filter_outcome_in_both_parsers(string reason, LlmErrorKind expected)
+    {
+        var response = JsonNode.Parse(Fixture("gemini-generation-lite.json"))!;
+        response["candidates"]![0]!["finishReason"] = reason;
+        using var root = JsonDocument.Parse(response.ToJsonString());
+
+        var failure = Assert.Throws<LlmException>(() => GeminiImageGenerator.Parse(root.RootElement, "vertex", "m"));
+
+        Assert.Equal(expected, failure.Kind);
+        Assert.Equal(reason, failure.ProviderCode);
+        Assert.Equal(expected == LlmErrorKind.ContentFiltered,
+            GeminiParser.FinishReason(reason, false, "vertex", "m", null) == ChatFinishReason.ContentFilter);
+    }
+
     private static readonly ModelPricing GptImage2 = new()
     {
         InputPerMillion = 5.00m, CachedInputPerMillion = 1.25m, ImageInputPerMillion = 8.00m, CachedImageInputPerMillion = 2.00m,

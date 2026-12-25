@@ -7,6 +7,36 @@ namespace Ziarno.Tests;
 
 public sealed class OllamaRequestTests
 {
+    [Theory]
+    [InlineData(false, "mac", "gemma4:26b", true)]
+    [InlineData(true, "mac", "gemma4:26b", true)]
+    [InlineData(true, "other", "gemma4:26b", false)]
+    [InlineData(false, "mac", "different", false)]
+    public void Ollama_replays_the_thinking_field_only_for_its_own_tool_followup(bool stream, string provider, string model, bool keep)
+    {
+        var fixtures = Path.Combine(AppContext.BaseDirectory, "Fixtures");
+        var turn = JsonNode.Parse(File.ReadAllText(Path.Combine(fixtures, "ollama-tool-call.json")))!;
+        var text = string.Concat(File.ReadLines(Path.Combine(fixtures, "ollama-stream.ndjson"))
+            .Where(line => line.Length > 0).Select(line => (string?)JsonNode.Parse(line)!["message"]?["content"]));
+        Assert.False(string.IsNullOrWhiteSpace(text));
+        turn["message"]!["thinking"] = text;
+        using var recorded = JsonDocument.Parse(turn.ToJsonString());
+        var hasCalls = false;
+        var message = stream
+            ? new ChatMessage(ChatRole.Assistant, OllamaChatClient.ParseStreamLine(recorded.RootElement, "mac", "gemma4:26b",
+                "stream", ref hasCalls, out _)!.Contents)
+            : OllamaChatClient.Parse(recorded.RootElement, "mac", "gemma4:26b").Messages.Single();
+        var call = Assert.Single(message.Contents.OfType<FunctionCallContent>());
+        var request = OllamaRequest.Build(
+            [message, new ChatMessage(ChatRole.Tool, [new FunctionResultContent(call.CallId, "ok")])],
+            null, model, Settings with { ProviderName = provider }, stream);
+
+        var sent = request["messages"]![0]!;
+        Assert.Equal(keep ? text : null, (string?)sent["thinking"]);
+        Assert.False(((string?)sent["content"] ?? "").Contains(text, StringComparison.Ordinal));
+        Assert.Single(sent["tool_calls"]!.AsArray());
+    }
+
     private static readonly OllamaSettings Settings = new(
         "mac", new Uri("http://mac:11434/"), null, "30m", TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(5));
 

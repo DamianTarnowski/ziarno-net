@@ -13,7 +13,7 @@ internal static class GeminiParser
 {
     private static readonly HashSet<string> SafetyReasons = new(StringComparer.Ordinal)
     {
-        "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT",
+        "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "IMAGE_RECITATION", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT",
     };
 
     public static ChatResponse Parse(JsonElement root, string provider, string model, bool preserveUsagePresence = true)

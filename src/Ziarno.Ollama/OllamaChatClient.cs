@@ -38,7 +38,7 @@ internal sealed class OllamaChatClient(OllamaSettings settings, IHttpClientFacto
                 provider,
                 model);
         }
-        var contents = Contents(root, out var hasCalls);
+        var contents = Contents(root, provider, model, out var hasCalls);
         var id = "ollama-" + Guid.NewGuid().ToString("N");
         return new ChatResponse(new ChatMessage(ChatRole.Assistant, contents) { MessageId = id })
         {
@@ -55,7 +55,7 @@ internal sealed class OllamaChatClient(OllamaSettings settings, IHttpClientFacto
     internal static ChatResponseUpdate? ParseStreamLine(JsonElement root, string provider, string model, string id, ref bool hasCalls, out bool done)
     {
         ThrowIfError(root, provider, model);
-        var update = new ChatResponseUpdate(ChatRole.Assistant, Contents(root, out var calls))
+        var update = new ChatResponseUpdate(ChatRole.Assistant, Contents(root, provider, model, out var calls))
         {
             ResponseId = id,
             MessageId = id,
@@ -76,7 +76,7 @@ internal sealed class OllamaChatClient(OllamaSettings settings, IHttpClientFacto
         return update.Contents.Count > 0 || update.FinishReason is not null ? update : null;
     }
 
-    private static List<AIContent> Contents(JsonElement root, out bool hasCalls)
+    private static List<AIContent> Contents(JsonElement root, string provider, string model, out bool hasCalls)
     {
         var contents = new List<AIContent>();
         hasCalls = false;
@@ -84,7 +84,14 @@ internal sealed class OllamaChatClient(OllamaSettings settings, IHttpClientFacto
         {
             if (Str(message, "thinking") is { Length: > 0 } thinking)
             {
-                contents.Add(new TextReasoningContent(thinking));
+                contents.Add(new TextReasoningContent(thinking)
+                {
+                    AdditionalProperties = new()
+                    {
+                        [OllamaRequest.ThinkingProvider] = provider,
+                        [OllamaRequest.ThinkingModel] = model,
+                    },
+                });
             }
 
             if (Str(message, "content") is { Length: > 0 } text)
@@ -300,13 +307,16 @@ internal sealed class OllamaChatClient(OllamaSettings settings, IHttpClientFacto
 /// <summary>Builds the <c>/api/chat</c> request.</summary>
 internal static class OllamaRequest
 {
+    internal const string ThinkingProvider = "ziarno.ollama.thinking_provider";
+    internal const string ThinkingModel = "ziarno.ollama.thinking_model";
+
     public static JsonObject Build(
         IEnumerable<ChatMessage> messages, ChatOptions? options, string model, OllamaSettings settings, bool stream, IChatClient? client = null)
     {
         var body = new JsonObject
         {
             ["model"] = model,
-            ["messages"] = Messages(messages, options?.Instructions),
+            ["messages"] = Messages(messages, options?.Instructions, settings.ProviderName, model),
             ["stream"] = stream,
         };
 
@@ -473,7 +483,7 @@ internal static class OllamaRequest
         }
     }
 
-    private static JsonArray Messages(IEnumerable<ChatMessage> messages, string? instructions)
+    private static JsonArray Messages(IEnumerable<ChatMessage> messages, string? instructions, string provider, string model)
     {
         var array = new JsonArray();
         if (instructions is { Length: > 0 })
@@ -548,6 +558,16 @@ internal static class OllamaRequest
             if (calls.Count > 0)
             {
                 entry["tool_calls"] = calls;
+                // Only return reasoning to the same Ollama provider and model with its assistant tool call.
+                if (role == "assistant")
+                {
+                    var thinking = string.Concat(message.Contents.OfType<TextReasoningContent>()
+                        .Where(part => part.AdditionalProperties is { } properties
+                            && string.Equals(properties.GetValueOrDefault(ThinkingProvider)?.ToString(), provider, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(properties.GetValueOrDefault(ThinkingModel)?.ToString(), model, StringComparison.Ordinal))
+                        .Select(static part => part.Text));
+                    if (thinking.Length > 0) entry["thinking"] = thinking;
+                }
             }
 
             // Only technical content (reasoning, usage, approvals that the tool loop has turned into a call and a result): no empty message.
