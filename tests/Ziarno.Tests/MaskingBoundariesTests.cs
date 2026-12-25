@@ -9,6 +9,100 @@ namespace Ziarno.Tests;
 public sealed class MaskingBoundariesTests
 {
     [Theory]
+    [InlineData("440-514-014-58,100", "pesel,100")]
+    [InlineData("440-514-014-58/2026", "pesel/2026")]
+    [InlineData("022 101 000 15,100", "pesel,100")]
+    [InlineData("NIP PL 525 000 109 0,100", "NIP nip,100")]
+    [InlineData("NIP PL 525 000 109 0/2026", "NIP nip/2026")]
+    [InlineData("NIP PL 525 000 109 0-100", "NIP nip-100")]
+    [InlineData("NIP: PL 500 514 014 6", "NIP: PL 500 514 014 6")]
+    [InlineData("NIP. PL 500 514 014 6", "NIP. PL 500 514 014 6")]
+    [InlineData("NIP#PL 500 514 014 6", "NIP#PL 500 514 014 6")]
+    [InlineData("PESEL: 500 514 014 59,00 zł", "PESEL: pesel,00 zł")]
+    [InlineData("NIP: PL 525 000 109 0,10 EUR", "NIP: nip,10 EUR")]
+    [InlineData("500 514 014 04.05.2026", "phone 04.05.2026")]
+    [InlineData("500 514 014 04/05/2026", "phone 04/05/2026")]
+    [InlineData("500 514 014 04/2026", "phone 04/2026")]
+    [InlineData("500 514 014 59,100", "pesel,100")]
+    public void CSV_punctuation_does_not_cancel_an_identifier_unless_a_phone_really_matches(string input, string expected)
+    {
+        var result = PiiMasker.Mask(input, PiiMaskOptions.StrictPrivacy);
+        var display = result.RedactedText.Replace(PiiMasker.PhonePlaceholder, "phone", StringComparison.Ordinal)
+            .Replace(PiiMasker.PeselPlaceholder, "pesel", StringComparison.Ordinal)
+            .Replace(PiiMasker.NipPlaceholder, "nip", StringComparison.Ordinal);
+        Assert.Equal(expected, display);
+    }
+
+    [Theory]
+    [InlineData("4532 0151 1283 0366\u00A04532-0151-1283-0366Małypaszport", "#\u00A0#Małypaszport")]
+    [InlineData("4532 0151 1283 0366 4532-0151-1283-0366Nowak", "# #Nowak")]
+    [InlineData("4532 0151 1283 0366 4532-0151-1283-0366A", "# 4532-0151-1283-0366A")]
+    [InlineData("4532-0151-1283-0366-4532-0151-1283-0366A", "4532-0151-1283-0366-4532-0151-1283-0366A")]
+    public void Text_after_a_card_in_another_column_does_not_hide_the_preceding_card(string text, string expected)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        var plain = session.Protect("doc", text);
+        var json = session.Protect("doc", JsonSerializer.Serialize(new { text }));
+
+        Assert.Equal(expected, Regex.Replace(plain, @"\[\[ZP_[a-z]{20}\]\]", "#"));
+        Assert.Equal(expected, Regex.Replace(JsonElement.Parse(json).GetProperty("text").GetString()!, @"\[\[ZP_[a-z]{20}\]\]", "#"));
+        Assert.Equal(text, session.RestoreText(plain));
+        Assert.Equal(text, JsonElement.Parse(session.RestoreText(json)).GetProperty("text").GetString());
+        Assert.NotEmpty(session.CacheInput(plain).Hash);
+        Assert.NotEmpty(session.CacheInput(json).Hash);
+    }
+
+    [Fact]
+    public void Bracketed_labels_in_quoted_text_are_not_parsed_as_numeric_JSON_arrays()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        var input = "[" + string.Join(',', Enumerable.Repeat("\"[S1]\"", 4096)) + "]";
+        AiPseudonymizationTerm[] terms = [new("Kowalski", "name")];
+        _ = session.Protect("doc", """["[S1]"]""", terms);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+
+        var safe = session.Protect("doc", input, terms);
+
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(input, safe);
+        Assert.True(bytes < 200L * input.Length, $"Allocated {bytes} bytes for {input.Length} characters.");
+    }
+
+    [Theory]
+    [InlineData("440-514-014-58 123-45-67", "pesel 123-45-67")]
+    [InlineData("022 101 000 15 123 45 67", "pesel 123 45 67")]
+    [InlineData("500 514 014 59 123 45 67", "phone phone")]
+    [InlineData("500 514 014 59-100", "phone 59-100")]
+    [InlineData("500 514 014 59,00 zł", "phone 59,00 zł")]
+    [InlineData("500 514 014 5,50 zł", "phone 5,50 zł")]
+    [InlineData("500 514 014 05.05.2026", "phone 05.05.2026")]
+    [InlineData("NIP PL 500 514 014 6", "NIP PL 500 514 014 6")]
+    [InlineData("NIP PL 525 000 109 0", "NIP nip")]
+    public void Only_a_complete_pair_of_phones_takes_precedence_over_a_verified_identifier(string input, string expected)
+    {
+        var result = PiiMasker.Mask(input, PiiMaskOptions.StrictPrivacy);
+        var display = result.RedactedText.Replace(PiiMasker.PhonePlaceholder, "phone", StringComparison.Ordinal)
+            .Replace(PiiMasker.PeselPlaceholder, "pesel", StringComparison.Ordinal)
+            .Replace(PiiMasker.NipPlaceholder, "nip", StringComparison.Ordinal);
+        Assert.Equal(expected, display);
+    }
+
+    [Theory]
+    [InlineData("+100200300+200300400+500 PLN")]
+    [InlineData("+100200300+500 PLN")]
+    [InlineData("+100200300+5,50 EUR")]
+    [InlineData("+100200300+500+125 USD")]
+    [InlineData("4532-0151-1283-0366-4532-0151-1283-0365007A")]
+    [InlineData("4532-0151-1283-0366-4532-0151-1283-0366A")]
+    public void An_explicit_unit_or_code_suffix_belongs_to_the_whole_expression(string input)
+    {
+        var options = new PiiMaskOptions { Phone = true, PaymentCards = true, Accounts = false, Pesel = false, Tokens = false };
+        Assert.Equal(input, PiiMasker.Mask(input, options).RedactedText);
+    }
+
+    [Theory]
     [InlineData("440-514-014-58 500 PLN", "pesel 500 PLN")]
     [InlineData("525-000-109-0 500 PLN", "nip 500 PLN")]
     [InlineData("500 514 014 59 500 PLN", "pesel 500 PLN")]

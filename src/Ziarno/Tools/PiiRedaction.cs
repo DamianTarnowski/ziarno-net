@@ -405,22 +405,7 @@ public static partial class PiiMasker
             });
         }
 
-        // 7. PESEL in one piece or in groups of 6 and 5 or 3, 3, 3 and 2 digits.
-        if (options.Pesel)
-        {
-            result = StrictPeselPattern().ReplaceWithRetry(result, MaskPesel);
-        }
-
-        string MaskPesel(Match match)
-        {
-            if (options.ValidateChecksums && !PolishIds.IsValidPesel(match.Value))
-                return match.Value;
-
-            Increment(counts, PiiKind.Pesel);
-            return substitute?.Invoke(PiiKind.Pesel, match.Value) ?? PeselPlaceholder;
-        }
-
-        // Check complete phone pairs first. The middle groups of a landline and mobile can look like a NIP.
+        // A complete pair of phones takes precedence over a PESEL or NIP formed by some of their groups.
         if (options.Phone)
         {
             // Complete adjacent numbers are separate phones. Keep the original space between them.
@@ -447,6 +432,21 @@ public static partial class PiiMasker
                 }
                 return joined.ToString();
             });
+        }
+
+        // 7. PESEL in one piece or in groups of 6 and 5 or 3, 3, 3 and 2 digits.
+        if (options.Pesel)
+        {
+            result = StrictPeselPattern().ReplaceWithRetry(result, MaskPesel);
+        }
+
+        string MaskPesel(Match match)
+        {
+            if (options.ValidateChecksums && !PolishIds.IsValidPesel(match.Value))
+                return match.Value;
+
+            Increment(counts, PiiKind.Pesel);
+            return substitute?.Invoke(PiiKind.Pesel, match.Value) ?? PeselPlaceholder;
         }
 
         // 8. NIP with an optional PL prefix. Check a short final group before interpreting it as an extension.
@@ -1257,6 +1257,7 @@ public static partial class PiiMasker
     }
 
     private const string CardTail = @"(?:[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4,7}|[ \u00A0\u202F\-]\d{6}[ \u00A0\u202F\-]\d{4,5})";
+    private const string FullCard = @"(?:\d{4}" + CardTail + @"|\d{13,19})";
 
     private static bool IsPlausibleCard(string raw, bool validateChecksum)
     {
@@ -1419,20 +1420,26 @@ public static partial class PiiMasker
     private const string DomesticPhone = @"(?<phone>[1-9]\d{2}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{3}"
         + @"|(?:\(0?[1-9]\d\)[ \u00A0\u202F\-]?|[1-9]\d[ \u00A0\u202F\-])\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2})";
 
-    private const string ShortNumberAfterPhone = @"(?:(?<=\b(?:tel(?:efon(?:u)?)?|gsm|fax|faks)[.: \t\u00A0\u202F]{0,6})"
-        + @"|(?<![\dA-Za-z+\-])(?<!\d[ \u00A0\u202F])(?<!\b(?:kod|code|sku|id|ref|seria|symbol|nip|pesel)[ .:#\t\u00A0\u202F]{1,6}))"
-        + DomesticPhone + @"(?=[ \u00A0\u202F]\d{1,2}(?!\d|[/\-]\d))";
+    private const string PhoneBeforeNumber = @"(?:(?<=\b(?:tel(?:efon(?:u)?)?|gsm|fax|faks)[.: \t\u00A0\u202F]{0,6})"
+        + @"|(?<![\dA-Za-z+\-])(?<!\d[ \u00A0\u202F])(?<!\b(?:kod|code|sku|id|ref|seria|symbol|nip|pl|pesel)[ .:#\t\u00A0\u202F]{1,6}))"
+        + DomesticPhone;
+    private const string ShortNumberAfterPhone = PhoneBeforeNumber + @"(?=[ \u00A0\u202F]\d{1,2}(?!\d|[/\-]\d))";
+    private const string PhoneBeforeDetail = PhoneBeforeNumber + @"(?=[ \u00A0\u202F](?:\d{2}-\d{3}\b|"
+        + MonthYear + @"|(?:0?[1-9]|[12]\d|3[01])[./](?:0?[1-9]|1[0-2])[./](?:19|20)\d{2}\b"
+        + @"|\d{1,2}[.,]\d{1,2}[ \t\u00A0\u202F]*" + PhoneCurrency + "))";
 
     [GeneratedRegex(@"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")"
         + @"(?:(?<!\d[ \u00A0\u202F])|(?=\(|[1-9]\d{2}-\d{3}-|[1-9]\d-\d{3}-\d{2}-))"
-        + DomesticPhone + @"(?:[ \u00A0\u202F]" + DomesticPhone + ")+" + BeforeNextGroup + PhoneEnd + AmountEnd,
+        + DomesticPhone + @"(?:[ \u00A0\u202F]" + DomesticPhone + ")+" + BeforeNextGroup + PhoneEnd + AmountEnd
+        + "|" + PhoneBeforeDetail,
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex AdjacentPhonePattern();
 
     // Contiguous international E.164 phone (+48601234567 or 0048601234567), no backtracking.
     [GeneratedRegex(
         @"(?:(?<![\dA-Za-z+])|" + AttachedPhoneLabel + @")(?:(?<phone>\+[1-9]\d{8,14})+|00[1-9]\d{8,14})"
-        + @"(?!\d|\+[1-9]\d{8}|[eE][+\-]?\d|ms\b)" + AmountEnd,
+        + @"(?!\d|\+[1-9]\d{8}|[eE][+\-]?\d|ms\b)"
+        + @"(?!(?:\+\d+(?:[,.]\d+)?)+[ \t\u00A0\u202F]*" + PhoneCurrency + ")" + AmountEnd,
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex InternationalE164PhonePattern();
@@ -1458,9 +1465,11 @@ public static partial class PiiMasker
     // Payment cards: 4-4-4-4-1..3 (19 digits), 4-4-4-1..7, Amex 4-6-5, Diners 4-6-4 or 13–19 contiguous digits;
     // A neighboring group can belong to a larger bank account. Allow a complete second card or the year of a date.
     [GeneratedRegex(
-        @"(?<![\dA-Za-z+])(?:(?:(?<!(?<!\.)\d{4}[ \u00A0\u202F\-])|(?<=(?<![\dA-Za-z+])(?:\d{4}" + CardTail + @"|\d{13,19})[ \u00A0\u202F\-]))"
+        @"(?<![\dA-Za-z+])(?:(?:(?<!(?<!\.)\d{4}[ \u00A0\u202F\-])|(?<=(?<![\dA-Za-z+])" + FullCard + @"[ \u00A0\u202F\-]))"
         + @"(?:\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{1,3}|\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{1,7}|\d{4}[ \u00A0\u202F\-]\d{6}[ \u00A0\u202F\-]\d{4,5})"
-        + @"(?![ \u00A0\u202F\-]\d{4}\b(?!-\d{2}-\d{2}\b|" + CardTail + @"(?!\d)))|\d{13,19})(?![\dA-Za-z])",
+        + @"(?![ \u00A0\u202F]\d{4}\b(?!-\d{2}-\d{2}\b|" + CardTail + @"(?!\d)))"
+        + @"(?!-\d{4}\b(?!-\d{2}-\d{2}\b|" + CardTail + @"(?![\dA-Za-z])))|\d{13,19})"
+        + @"(?:(?![\dA-Za-z])|(?=\p{L}{3})(?<=(?<![\dA-Za-z+])" + FullCard + @"[ \u00A0\u202F]" + FullCard + @"))",
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex CardCandidatePattern();
@@ -1469,9 +1478,8 @@ public static partial class PiiMasker
     private static partial Regex Regon14CandidatePattern();
 
     private const string ThreeDigitGroups = @"(?:(?:\d{3}[ \u00A0\u202F]){3}|(?:\d{3}-){3})";
-    private const string BeforeLandlineTail = @"(?![ \u00A0\u202F\-]\d{3}(?:[ \u00A0\u202F\-]\d{2}){2}(?!\d))";
 
-    [GeneratedRegex(@"(?<![\dA-Za-z+])(?:\d{6}[ \u00A0\u202F\-]\d{5}|" + ThreeDigitGroups + @"\d{2}" + BeforeLandlineTail + @"|\d{11})(?![\dA-Za-z])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    [GeneratedRegex(@"(?<![\dA-Za-z+])(?:\d{6}[ \u00A0\u202F\-]\d{5}|" + ThreeDigitGroups + @"\d{2}|\d{11})(?![\dA-Za-z])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
     private static partial Regex StrictPeselPattern();
 
     [GeneratedRegex(

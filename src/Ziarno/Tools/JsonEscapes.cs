@@ -12,6 +12,18 @@ namespace Ziarno.Tools;
 /// </summary>
 internal static class JsonEscapes
 {
+    private static bool LooksLikeScalarArray(ReadOnlySpan<char> text)
+    {
+        text = text.Trim();
+        if (text is not ['[', .., ']']) return false;
+        foreach (var ch in text)
+        {
+            if (ch is '[' or ']' or ',' || char.IsWhiteSpace(ch)) continue;
+            return char.IsAsciiDigit(ch) || ch is '-' or 't' or 'f' or 'n';
+        }
+        return false;
+    }
+
     public static bool IsCollection(string text)
     {
         if (text.AsSpan().Trim() is not ['{' or '[', .., '}' or ']']) return false;
@@ -130,7 +142,7 @@ internal static class JsonEscapes
             {
                 if (!TryFindEnd(text, i + 1, out var end, out var escaped)) return text;
                 var part = text.AsSpan(i + 1, end - i - 1);
-                if (escaped || (part.Trim() is ['[', .., ']'] && ValueRanges(part.ToString()) is not null))
+                if (escaped || (LooksLikeScalarArray(part) && ValueRanges(part.ToString()) is not null))
                     chars.AsSpan(i, end - i + 1).Fill('\0');
                 else
                     chars[i] = chars[end] = '\0';
@@ -200,7 +212,7 @@ internal static class JsonEscapes
             if (unmatched) continue;
             // An array of numbers in a JSON string can contain no escapes at all.
             var decoded = escaped ? Decode(text.AsSpan(start, end - start)) : includePlainStrings ? text[start..end] : null;
-            if (decoded is null && !escaped && text.AsSpan(start, end - start).Trim() is ['[', .., ']'])
+            if (decoded is null && !escaped && LooksLikeScalarArray(text.AsSpan(start, end - start)))
             {
                 var array = text[start..end];
                 if (ValueRanges(array) is not null) decoded = array;
