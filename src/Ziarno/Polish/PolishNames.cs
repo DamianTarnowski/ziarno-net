@@ -84,14 +84,18 @@ public static partial class PolishNames
         "owi", "ego", "emu", "ej", "em", "ym", "im", "om", "ow", "ia", "ie", "ii", "iu", "y", "i", "a", "u", "e", "o",
     ];
 
-    // Whole words that carry no meaning when searching for a name: legal forms and their abbreviations, prepositions from the question
-    // (without Polish diacritics).
-    private static readonly HashSet<string> DefaultStopWords = new(StringComparer.Ordinal)
+    // Company forms and abbreviations, without diacritics.
+    private static readonly HashSet<string> LegalForms = new(StringComparer.Ordinal)
     {
         "sp", "z", "o", "oo", "s", "a", "j", "k", "sa", "spj", "spk", "ska", "psa", "zoo",
-        "spolka", "spolki", "spolce", "spolke", "spolka", "spolek", "spolkach", "firma", "firmy", "firmie", "firme", "firma",
-        "jawna", "jawnej", "jawna", "komandytowa", "komandytowej", "akcyjna", "akcyjnej", "cywilna", "cywilnej",
-        "ograniczona", "ograniczonej", "odpowiedzialnoscia", "dla", "do", "od", "w", "we", "na", "oraz", "i", "przez", "pod",
+        "spolka", "spolki", "spolce", "spolke", "spolek", "spolkach",
+        "jawna", "jawnej", "komandytowa", "komandytowej", "akcyjna", "akcyjnej", "cywilna", "cywilnej",
+        "ograniczona", "ograniczonej", "odpowiedzialnoscia",
+    };
+
+    private static readonly HashSet<string> DefaultStopWords = new(LegalForms, StringComparer.Ordinal)
+    {
+        "firma", "firmy", "firmie", "firme", "dla", "do", "od", "w", "we", "na", "oraz", "i", "przez", "pod",
         "u", "ze", "the",
 
         // "dla Pana Jana Kowalskiego", "dla Pani Oli": a courtesy title is not part of the name.
@@ -118,8 +122,8 @@ public static partial class PolishNames
         var terms = new List<NameTerm>();
         var words = Words().Split(query).Where(w => w.Length > 0).ToList();
 
-        // "DLA JANA NOWAKA", "KWIATY OLI": a whole query in upper case is shouting, not acronyms (a single word such as "PZU" is still an acronym).
-        var shouting = words.Count > 1 && query.Any(char.IsLetter) && query.Where(char.IsLetter).All(char.IsUpper);
+        // An uppercase phrase may contain inflected words. A single company name such as PGE S.A. keeps its acronym.
+        var shouting = words.Count(w => !LegalForms.Contains(Fold(w))) > 1 && query.Any(char.IsLetter) && query.Where(char.IsLetter).All(char.IsUpper);
         foreach (var word in words)
         {
             var folded = Fold(word);
@@ -261,10 +265,9 @@ public static partial class PolishNames
         var length = text.Length switch
         {
             > MinStem => Math.Max(MinStem, text.Length - 2),
-            _ when term.Short is { } shortForm => Math.Min(text.Length, shortForm.Length),
-
-            // Two consonants at the end may have a fleeting e between them: "Ełkiem" → "elk" also matches "Ełek".
+            // The last two consonants can take a fleeting e, as in Olek and Olka.
             MinStem when !IsVowel(text[^1]) && !IsVowel(text[^2]) => MinStem - 1,
+            _ when term.Short is { } shortForm => Math.Min(text.Length, shortForm.Length),
             _ => text.Length,
         };
         return (term.Nasal ?? text)[..length].Split('ę').MaxBy(part => part.Length)!;
@@ -336,7 +339,8 @@ public static partial class PolishNames
         // off ("Pradze" → "pra") does match by prefix (Praga).
         if (term.Short is not null && term.Text.Length <= 3)
         {
-            return word.Text == term.Text;
+            // Match Olka to Olek as well.
+            return word.Text == term.Text || (word.Text is [_, _, 'e', var last] && !IsVowel(last) && word.Text[..2] + last == term.Text);
         }
 
         if (word.Text.StartsWith(term.Text, StringComparison.Ordinal))
@@ -376,7 +380,7 @@ public static partial class PolishNames
         return word[..end];
     }
 
-    private static bool IsVowel(char c) => c is 'a' or 'e' or 'i' or 'o' or 'u' or 'y';
+    internal static bool IsVowel(char c) => c is 'a' or 'e' or 'i' or 'o' or 'u' or 'y';
 
     [GeneratedRegex(@"[^\p{L}\p{Nd}]+")]
     private static partial Regex Words();
