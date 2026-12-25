@@ -281,6 +281,9 @@ public static partial class PiiMasker
         // 1. Email (does not cut off a sentence-ending period; full support for Polish letters and punycode).
         if (options.Email)
         {
+            if (options.Pesel && result.Contains('@'))
+                result = PeselBeforeEmailPattern().ReplaceWithRetry(result, MaskPesel);
+
             result = EmailPattern().ReplaceWithRetry(result, _ =>
             {
                 Increment(counts, PiiKind.Email);
@@ -320,17 +323,7 @@ public static partial class PiiMasker
         // 4. International phones (+CC..., (+CC)..., 00CC...) BEFORE national numbers, so that PESEL/NIP/REGON/card patterns do not split +48...
         if (options.Phone)
         {
-            var original = result;
-            result = InternationalE164PhonePattern().ReplaceWithRetry(original, m =>
-            {
-                if (!IsPlausibleInternationalPhone(m.Value) || IsCodeWithLetters(original, m.Index, m.Value))
-                {
-                    return m.Value;
-                }
-
-                Increment(counts, PiiKind.Phone);
-                return substitute?.Invoke(PiiKind.Phone, m.Value) ?? PhonePlaceholder;
-            });
+            result = CompactPhones(result);
 
             // The pattern also takes digits that follow the number (postal code, date, another number). Only the number itself is masked and
             // the search continues right behind it, so a second number next to it is found too.
@@ -400,6 +393,7 @@ public static partial class PiiMasker
                     return m.Value;
                 }
 
+                if (IsLongCode(source, m.Index, card)) return m.Value;
                 Increment(counts, PiiKind.PaymentCard);
                 return (substitute?.Invoke(PiiKind.PaymentCard, card) ?? PaymentCardPlaceholder) + m.Value[card.Length..];
 
@@ -411,22 +405,7 @@ public static partial class PiiMasker
             });
         }
 
-        // 7. PESEL (11 contiguous digits, or 6-5 with a hyphen).
-        if (options.Pesel)
-        {
-            result = StrictPeselPattern().ReplaceWithRetry(result, m =>
-            {
-                if (options.ValidateChecksums && !PolishIds.IsValidPesel(m.Value))
-                {
-                    return m.Value;
-                }
-
-                Increment(counts, PiiKind.Pesel);
-                return substitute?.Invoke(PiiKind.Pesel, m.Value) ?? PeselPlaceholder;
-            });
-        }
-
-        // Check complete phone pairs first. The middle groups of a landline and mobile can look like a NIP.
+        // A complete pair of phones takes precedence over a PESEL or NIP formed by some of their groups.
         if (options.Phone)
         {
             // Complete adjacent numbers are separate phones. Keep the original space between them.
@@ -455,7 +434,22 @@ public static partial class PiiMasker
             });
         }
 
-        // 8. NIP (10 digits with an optional PL prefix, contiguous or grouped 3-3-2-2 / 3-2-2-3).
+        // 7. PESEL in one piece or in groups of 6 and 5 or 3, 3, 3 and 2 digits.
+        if (options.Pesel)
+        {
+            result = StrictPeselPattern().ReplaceWithRetry(result, MaskPesel);
+        }
+
+        string MaskPesel(Match match)
+        {
+            if (options.ValidateChecksums && !PolishIds.IsValidPesel(match.Value))
+                return match.Value;
+
+            Increment(counts, PiiKind.Pesel);
+            return substitute?.Invoke(PiiKind.Pesel, match.Value) ?? PeselPlaceholder;
+        }
+
+        // 8. NIP with an optional PL prefix. Check a short final group before interpreting it as an extension.
         if (options.Nip)
         {
             result = NipCandidatePattern().ReplaceWithRetry(result, m =>
@@ -488,6 +482,7 @@ public static partial class PiiMasker
         // 10. Polish landline phones and phones grouped 3-3-3 (long amounts and currency values are protected).
         if (options.Phone)
         {
+            if (!ReferenceEquals(text, result) && result.Contains('+')) result = CompactPhones(result);
             result = PolishLandlinePattern().ReplaceWithRetry(result, _ =>
             {
                 Increment(counts, PiiKind.Phone);
@@ -496,7 +491,7 @@ public static partial class PiiMasker
 
             result = PolishGroupedPhonePattern().ReplaceWithRetry(result, m =>
             {
-                if (!IsPlausiblePolishGroupedPhone(m.Value))
+                if (m.Value[0] != '(' && char.IsAsciiDigit(m.Value[2]) && !IsPlausiblePolishGroupedPhone(m.Value))
                 {
                     return m.Value;
                 }
@@ -506,6 +501,27 @@ public static partial class PiiMasker
             });
         }
 
+        string CompactPhones(string source) => InternationalE164PhonePattern().ReplaceWithRetry(source, m =>
+        {
+            var series = m.Groups["phone"].Captures;
+            if (series.Count > 1)
+            {
+                if (m.Index > 0 && source[m.Index - 1] == ')') return m.Value;
+                var phones = new StringBuilder(m.Length);
+                foreach (Capture part in series)
+                {
+                    Increment(counts, PiiKind.Phone);
+                    phones.Append(substitute?.Invoke(PiiKind.Phone, part.Value) ?? PhonePlaceholder);
+                }
+                return phones.ToString();
+            }
+
+            if (!IsPlausibleInternationalPhone(m.Value) || IsCodeWithLetters(source, m.Index, m.Value))
+                return m.Value;
+            Increment(counts, PiiKind.Phone);
+            return substitute?.Invoke(PiiKind.Phone, m.Value) ?? PhonePlaceholder;
+        });
+
         var total = 0;
         foreach (var count in counts.Values)
         {
@@ -513,7 +529,7 @@ public static partial class PiiMasker
         }
 
         return new PiiRedactionResult(
-            result,
+            total > 0 && decodeJson && substitute is null ? QuoteJsonPlaceholders(text, result) : result,
             total,
             counts.Count == 0 ? EmptyCounts : counts.ToFrozenDictionary());
     }
@@ -528,6 +544,11 @@ public static partial class PiiMasker
         var result = Mask(text, options ?? PiiMaskOptions.StrictPrivacy);
         return new PiiAuditReport(result.TotalMatches, result.CountsByKind);
     }
+
+    private static string QuoteJsonPlaceholders(string original, string masked) =>
+        ReferenceEquals(original, masked) || original.AsSpan().TrimStart() is not ['{' or '[', ..] ? masked
+            : JsonEscapes.QuoteRedactions(original, masked,
+                [AccountPlaceholder, PeselPlaceholder, TokenPlaceholder, NipPlaceholder, RegonPlaceholder, PaymentCardPlaceholder, PhonePlaceholder, CredentialPlaceholder]);
 
     private static string ReplaceCredentials(string text, Dictionary<PiiKind, int> counts)
     {
@@ -1214,6 +1235,30 @@ public static partial class PiiMasker
         return text.AsSpan(i, start - i).Contains("://", StringComparison.Ordinal);
     }
 
+    private static bool IsLongCode(string text, int start, string value)
+    {
+        if (value.Length != 19 || !AllHyphenGroups(value)) return false;
+        return IsOtherHalf(start - 20, start - 1) || IsOtherHalf(start + 20, start + 19);
+
+        bool IsOtherHalf(int index, int separator) => index >= 0 && index <= text.Length - 19 && text[separator] == '-'
+            && (index == 0 || !char.IsAsciiDigit(text[index - 1]))
+            && (index + 19 == text.Length || !char.IsAsciiDigit(text[index + 19]))
+            && AllHyphenGroups(text.AsSpan(index, 19))
+            && (!IsPlausibleCard(value, validateChecksum: true) || !IsPlausibleCard(text.Substring(index, 19), validateChecksum: true));
+
+        static bool AllHyphenGroups(ReadOnlySpan<char> span)
+        {
+            for (var i = 0; i < span.Length; i++)
+            {
+                if (i % 5 == 4 ? span[i] != '-' : !char.IsAsciiDigit(span[i])) return false;
+            }
+            return true;
+        }
+    }
+
+    private const string CardTail = @"(?:[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4,7}|[ \u00A0\u202F\-]\d{6}[ \u00A0\u202F\-]\d{4,5})";
+    private const string FullCard = @"(?:\d{4}" + CardTail + @"|\d{13,19})";
+
     private static bool IsPlausibleCard(string raw, bool validateChecksum)
     {
         if (validateChecksum)
@@ -1328,6 +1373,10 @@ public static partial class PiiMasker
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex EmailPattern();
 
+    [GeneratedRegex(@"(?<![\dA-Za-z+])\d{6}[ \u00A0\u202F\-]\d{5}(?=[.+\-][\p{L}\d][\p{L}\d._%+\-]{0,62}@)",
+        RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex PeselBeforeEmailPattern();
+
     // IBAN candidate prefix (2 country letters + optional separator + 2 check digits), without splitting words or identifiers.
     [GeneratedRegex(
         @"(?<![\dA-Za-z])[A-Za-z]{2}[ \u00A0\u202F\-]?\d{2}",
@@ -1363,23 +1412,37 @@ public static partial class PiiMasker
         + @"\d{2,3}-\d{3}-(?:\d{3}|\d{2}-\d{2})(?-i:[A-Z]{1,3})\d{0,3}\b)";
     private const string PhoneEnd = @"(?!\d|-(?!" + MonthYear + "))";
     private const string PhoneCurrency = @"(?:z(?:ł|\\+u014[12])(?:oty|ote|otego|otych)?|PLN|EUR|USD|GBP|CHF)(?:netto|brutto)?\b";
-    private const string AmountEnd = @"(?![,.]\d|(?:[ \t\u00A0\u202F]|\\+u(?:0020|00A0|202F)|\\+t)*(?:" + PhoneCurrency
-        + @"|(?:szt(?:uk[ai]?)?|kg|kWh|MWh|km|cm|mm|mg|ml|pcs)\b))";
-    private const string BeforeNextGroup = @"(?![ \u00A0\u202F](?!(?:\d{2}-\d{3}\b|" + MonthYear
+    private const string QuantitySuffix = @"(?:[ \t\u00A0\u202F]|\\+u(?:0020|00A0|202F)|\\+t)*(?:" + PhoneCurrency
+        + @"|(?:szt(?:uk[ai]?)?|kg|kWh|MWh|km|cm|mm|mg|ml|pcs)\b)";
+    private const string AmountEnd = @"(?![,.]\d|" + QuantitySuffix + ")";
+    private const string BeforeNextGroup = @"(?!(?:[ \u00A0\u202F]|\\+u(?:0020|00A0|202F)(?=\d{3}(?!\d)))(?!(?:\d{2}-\d{3}\b|" + MonthYear
         + @"|(?:19|20)\d{2}-\d{2}-\d{2}(?=\b|T\d{2}:\d{2})|\d{1,2}\.\d{1,2}\.(?:19|20)\d{2}\b))\d)";
 
     private const string DomesticPhone = @"(?<phone>[1-9]\d{2}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{3}"
         + @"|(?:\(0?[1-9]\d\)[ \u00A0\u202F\-]?|[1-9]\d[ \u00A0\u202F\-])\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2})";
 
+    private const string PhoneLabelEnd = @"(?<=\b(?:tel(?:efon(?:u)?)?|gsm|fax|faks)[.: \t\u00A0\u202F]{0,6})";
+    private const string PhoneBeforeNumber = "(?:" + PhoneLabelEnd
+        + @"|(?<![\dA-Za-z+\-])(?<!\d[ \u00A0\u202F])(?<!\b(?:kod|code|sku|id|ref|seria|symbol|nip|(?<!\.)pl|pesel)[ .:#\t\u00A0\u202F]{1,6}))"
+        + DomesticPhone;
+    private const string ShortNumberAfterPhone = PhoneBeforeNumber + @"(?=[ \u00A0\u202F]\d{1,2}(?!\d|[/\-]\d))";
+    private const string PhoneBeforeDetail = "(?:" + PhoneBeforeNumber + @"(?=[ \u00A0\u202F](?:\d{2}-\d{3}\b|"
+        + MonthYear + @"|(?:0?[1-9]|[12]\d|3[01])[./](?:0?[1-9]|1[0-2])[./](?:19|20)\d{2}\b"
+        + @"|\d{1,2}[.,]\d{1,2}" + QuantitySuffix + "))"
+        + "|" + PhoneLabelEnd + DomesticPhone + @"(?=[ \u00A0\u202F]\d{1,2}[.,]\d{1,2}(?!\d)))";
+
     [GeneratedRegex(@"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")"
         + @"(?:(?<!\d[ \u00A0\u202F])|(?=\(|[1-9]\d{2}-\d{3}-|[1-9]\d-\d{3}-\d{2}-))"
-        + DomesticPhone + @"(?:[ \u00A0\u202F]" + DomesticPhone + ")+" + BeforeNextGroup + PhoneEnd + AmountEnd,
+        + DomesticPhone + @"(?:[ \u00A0\u202F]" + DomesticPhone + ")+" + BeforeNextGroup + PhoneEnd + AmountEnd
+        + "|" + PhoneBeforeDetail,
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex AdjacentPhonePattern();
 
     // Contiguous international E.164 phone (+48601234567 or 0048601234567), no backtracking.
     [GeneratedRegex(
-        @"(?:(?<![\dA-Za-z+])|" + AttachedPhoneLabel + @")(?:\+[1-9]\d{8,14}|00[1-9]\d{8,14})(?!\d|" + PhoneCurrency + ")",
+        @"(?:(?<![\dA-Za-z+])|" + AttachedPhoneLabel + @")(?:(?<phone>\+[1-9]\d{8,14})+|00[1-9]\d{8,14})"
+        + @"(?!\d|\+[1-9]\d{8}|[eE][+\-]?\d|ms\b)"
+        + @"(?!(?:\+\d+(?:[,.]\d+)?)+[ \t\u00A0\u202F]*" + PhoneCurrency + ")" + AmountEnd,
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex InternationalE164PhonePattern();
@@ -1403,9 +1466,13 @@ public static partial class PiiMasker
     private static partial Regex SignedAmountPattern();
 
     // Payment cards: 4-4-4-4-1..3 (19 digits), 4-4-4-1..7, Amex 4-6-5, Diners 4-6-4 or 13–19 contiguous digits;
-    // a 4-digit group next to a grouped number rejects it (protects fragments of invalid 26-digit NRB/IBAN numbers), unless it is the year of a date.
+    // A neighboring group can belong to a larger bank account. Allow a complete second card or the year of a date.
     [GeneratedRegex(
-        @"(?<![\dA-Za-z+])(?:(?<!(?<!\.)\d{4}[ \u00A0\u202F\-])(?:\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{1,3}|\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{1,7}|\d{4}[ \u00A0\u202F\-]\d{6}[ \u00A0\u202F\-]\d{4,5})(?![ \u00A0\u202F\-]\d{4}\b(?!-\d{2}-\d{2}\b))|\d{13,19})(?![\dA-Za-z])",
+        @"(?<![\dA-Za-z+])(?:(?:(?<!(?<!\.)\d{4}[ \u00A0\u202F\-])|(?<=(?<![\dA-Za-z+])" + FullCard + @"[ \u00A0\u202F\-]))"
+        + @"(?:\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{1,3}|\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{4}[ \u00A0\u202F\-]\d{1,7}|\d{4}[ \u00A0\u202F\-]\d{6}[ \u00A0\u202F\-]\d{4,5})"
+        + @"(?![ \u00A0\u202F]\d{4}\b(?!-\d{2}-\d{2}\b|" + CardTail + @"(?!\d)))"
+        + @"(?!-\d{4}\b(?!-\d{2}-\d{2}\b|" + CardTail + @"(?![\dA-Za-z])))|\d{13,19})"
+        + @"(?:(?![\dA-Za-z])|(?=\p{L}{3})(?<=(?<![\dA-Za-z+])" + FullCard + @"[ \u00A0\u202F]" + FullCard + @"))",
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex CardCandidatePattern();
@@ -1413,11 +1480,13 @@ public static partial class PiiMasker
     [GeneratedRegex(@"(?<![\dA-Za-z+])\d{14}(?![\dA-Za-z])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
     private static partial Regex Regon14CandidatePattern();
 
-    [GeneratedRegex(@"(?<![\dA-Za-z+])(?:\d{6}-\d{5}|\d{11})(?![\dA-Za-z])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    private const string ThreeDigitGroups = @"(?:(?:\d{3}[ \u00A0\u202F]){3}|(?:\d{3}-){3})";
+
+    [GeneratedRegex(@"(?<![\dA-Za-z+])(?:\d{6}[ \u00A0\u202F\-]\d{5}|" + ThreeDigitGroups + @"\d{2}|\d{11})(?![\dA-Za-z])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
     private static partial Regex StrictPeselPattern();
 
     [GeneratedRegex(
-        @"(?<![\dA-Za-z+])(?:PL[ \u00A0\u202F\-]?)?(?:\d{3}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2}|\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{3}|\d{10})(?![\dA-Za-z])",
+        @"(?<![\dA-Za-z+])(?:PL[ \u00A0\u202F\-]?)?(?:\d{3}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2}|\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{3}|" + ThreeDigitGroups + @"\d|\d{10})(?![\dA-Za-z])",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex NipCandidatePattern();
@@ -1436,7 +1505,8 @@ public static partial class PiiMasker
     // Polish phone grouped 3-3-3 (for example 601 234 567 or 601-234-567); excludes amounts with a fraction, a currency or an adjacent digit group
     // (a number written only with hyphens is not an amount, so a house number before it does not matter).
     [GeneratedRegex(
-        ExcludeLabeledCode + @"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")(?:[1-9]\d{2}-\d{3}-\d{3}|(?<!\d[ \u00A0\u202F])[1-9]\d{2}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{3}" + BeforeNextGroup + ")" + PhoneEnd + AmountEnd,
+        ShortNumberAfterPhone + "|"
+        + ExcludeLabeledCode + @"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")(?:[1-9]\d{2}-\d{3}-\d{3}|(?<!\d[ \u00A0\u202F])[1-9]\d{2}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{3}" + BeforeNextGroup + ")" + PhoneEnd + AmountEnd,
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex PolishGroupedPhonePattern();
