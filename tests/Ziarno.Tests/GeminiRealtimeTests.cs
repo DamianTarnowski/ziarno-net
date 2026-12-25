@@ -26,6 +26,226 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class GeminiRealtimeTests
 {
+    [Fact]
+    public async Task Settings_queued_behind_a_planned_switch_precede_later_messages()
+    {
+        var confirm = Signal();
+        var handle = FixtureLines("gemini-live-vad.jsonl").First(line => line.Contains("sessionResumptionUpdate", StringComparison.Ordinal));
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            if (connection.Index == 1) await confirm.Task.WaitAsync(ct);
+            await connection.ReplyToSetupAsync(ct);
+            if (connection.Index == 0) await connection.SendAsync([handle, """{"goAway":{"timeLeft":"30s"}}"""], ct);
+            await connection.HoldAsync(ct);
+        });
+        using var log = new ResumeLog();
+        using var provider = Host(server.Port, services: s => s.AddLogging(o => o.AddProvider(log)), vertex: true);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var reading = ReadInBackground(session, new(), stop.Token);
+        try
+        {
+            await WaitUntilAsync(() => server.Connections.Count == 2);
+            var update = session.SendAsync(NewInstructions, Ct);
+            await session.SendAsync(RealtimeLiveText("After the change"), Ct);
+            var sending = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+            log.OnResume = () => sending.TrySetResult(session.SendAsync(new CreateResponseRealtimeClientMessage(), Ct));
+            confirm.SetResult();
+
+            await update.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            await sending.Task.Unwrap().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+            Assert.Equal(3, server.Connections.Count);
+            Assert.Empty(Sent(server.Connections[1]));
+            await WaitUntilAsync(() => Sent(server.Connections[2]).Contains("After the change"));
+        }
+        finally
+        {
+            confirm.TrySetResult();
+            await stop.CancelAsync();
+            await reading;
+        }
+    }
+
+    private sealed class ResumeLog : ILoggerProvider, ILogger
+    {
+        public Action? OnResume { get; set; }
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (eventId.Name == "LogResumed" && OnResume is { } send)
+            {
+                OnResume = null;
+                send();
+            }
+        }
+        public void Dispose() { }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_old_socket_frame_received_during_a_settings_change_retains_its_usage_only_once(bool withOutput)
+    {
+        var lines = FixtureLines("gemini-live-vad.jsonl").ToArray();
+        var received = Signal();
+        using var release = new ManualResetEventSlim();
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            if (connection.Index == 0)
+            {
+                await connection.SendAsync([lines.First(l => l.Contains("sessionResumptionUpdate", StringComparison.Ordinal))], ct);
+                if (withOutput) await connection.SendAsync([lines.First(l => l.Contains("modelTurn", StringComparison.Ordinal))], ct);
+                await connection.SendAsync([lines.First(l => l.Contains("usageMetadata", StringComparison.Ordinal))], ct);
+            }
+
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port, vertex: true);
+        using var usage = UsageScope.Begin();
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        session.GetService<GeminiLiveSession>()!.Observer = message =>
+        {
+            if (message.TryGetProperty("usageMetadata", out _))
+            {
+                received.TrySetResult();
+                release.Wait(TimeSpan.FromSeconds(30), Ct);
+            }
+        };
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var seen = new ConcurrentQueue<RealtimeServerMessage>();
+        var reading = ReadInBackground(session, seen, stop.Token);
+        try
+        {
+            await received.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            await session.SendAsync(NewInstructions, Ct).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+            release.Set();
+            await WaitUntilAsync(() => seen.Any(m => m.Type == ZiarnoRealtimeMessageTypes.SessionResumed));
+        }
+        finally
+        {
+            release.Set();
+            await stop.CancelAsync();
+            await reading;
+        }
+
+        Assert.Equal(111, Assert.Single(usage.Records, record => record.Operation == "realtime").InputTokens);
+        Assert.Equal(1, session.GetService<RealtimeSessionInfo>()!.Turns);
+    }
+
+    [Fact]
+    public async Task A_planned_switch_between_images_and_text_waits_for_the_whole_item()
+    {
+        var lines = FixtureLines("gemini-live-vad.jsonl").ToArray();
+        var handle = lines.First(line => line.Contains("sessionResumptionUpdate", StringComparison.Ordinal));
+        var answer = Signal();
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            if (connection.Index == 0)
+            {
+                await connection.WaitForAsync(3, ct);
+                await connection.SendAsync([handle, """{"goAway":{"timeLeft":"30s"}}"""], ct);
+                await answer.Task.WaitAsync(ct);
+                await connection.SendAsync(lines.Skip(1), ct);
+            }
+
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var seen = new ConcurrentQueue<RealtimeServerMessage>();
+        var reading = ReadInBackground(session, seen, stop.Token);
+        try
+        {
+            await session.SendAsync(QuestionWithImages("Read these."), Ct);
+            await WaitUntilAsync(() => seen.Any(message => message.Type.Value == "goAway"));
+            await Task.Delay(400, Ct);
+            Assert.Single(server.Connections);
+
+            await session.SendAsync(new CreateResponseRealtimeClientMessage(), Ct);
+            var received = await server.Connections[0].WaitForAsync(4, Ct);
+            Assert.Equal("Read these.", (string?)received[3]["realtimeInput"]?["text"]);
+            answer.SetResult();
+
+            await WaitUntilAsync(() => seen.Any(message => message.Type == ZiarnoRealtimeMessageTypes.SessionResumed));
+            Assert.Equal(2, server.Connections.Count);
+        }
+        finally
+        {
+            answer.TrySetResult();
+            await stop.CancelAsync();
+            await reading;
+        }
+    }
+
+    [Fact]
+    public async Task Losing_the_first_connection_while_settings_change_does_not_end_the_new_session()
+    {
+        var (changing, release, closed) = (Signal(), Signal(), Signal());
+        await using var server = ServerWithHeldChange(changing, release, script: async (connection, ct) =>
+        {
+            if (connection.Index == 0)
+            {
+                await changing.Task.WaitAsync(ct);
+                connection.Abort();
+                closed.TrySetResult();
+            }
+        });
+        using var provider = Host(server.Port);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var seen = new ConcurrentQueue<RealtimeServerMessage>();
+        var reading = ReadInBackground(session, seen, stop.Token);
+        try
+        {
+            await WaitUntilAsync(() => seen.Any(m => m.Type == ZiarnoRealtimeMessageTypes.SessionCreated));
+            var update = session.SendAsync(NewInstructions, Ct);
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            await Task.WhenAny(reading, Task.Delay(350, Ct));
+
+            release.TrySetResult();
+            await update.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            await WaitUntilAsync(() => reading.IsCompleted || seen.Any(m => m.Type == ZiarnoRealtimeMessageTypes.SessionResumed));
+            Assert.Contains(seen, m => m.Type == ZiarnoRealtimeMessageTypes.SessionResumed);
+            Assert.Equal(2, server.Connections.Count);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await stop.CancelAsync();
+            await reading;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Stop_also_silences_audio_already_queued_with_the_start_of_the_response(bool byId)
+    {
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.WaitForAsync(1, ct);
+            await connection.SendAsync(FixtureLines("gemini-live-vad.jsonl"), ct);
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        var started = await ReadUntilAsync(session, m => m.Type == RealtimeServerMessageType.ResponseCreated, 1);
+        var id = Assert.IsType<ResponseCreatedRealtimeServerMessage>(started[^1]).ResponseId;
+
+        await session.SendAsync(new CancelResponseRealtimeClientMessage { ResponseId = byId ? id : null }, Ct);
+        var rest = await ReadUntilAsync(session, m => m.Type == RealtimeServerMessageType.ResponseDone, 1);
+
+        Assert.DoesNotContain(rest, message => message.Type == RealtimeServerMessageType.OutputAudioDelta);
+        Assert.Equal("cancelled", Assert.IsType<ResponseCreatedRealtimeServerMessage>(rest[^1]).Status);
+        Assert.Equal(111, session.GetService<RealtimeSessionInfo>()!.InputTokens);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

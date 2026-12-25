@@ -422,6 +422,9 @@ internal sealed class GeminiLiveTranslator(string idPrefix = "gemini_")
         return _cancelReason is null;
     }
 
+    internal static List<RealtimeServerMessage> InterruptedUsage(UsageDetails usage) =>
+        new GeminiLiveTranslator($"gemini_{Guid.NewGuid():N}_") { _usage = usage }.ConnectionLost();
+
     private void CompleteInput(List<RealtimeServerMessage> list)
     {
         if (_input.Length == 0)
