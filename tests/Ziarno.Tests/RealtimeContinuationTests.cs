@@ -15,6 +15,68 @@ namespace Ziarno.Tests;
 public sealed class RealtimeContinuationTests
 {
     [Theory]
+    [InlineData("PLN")]
+    [InlineData("usd")]
+    public async Task The_voice_total_includes_only_charges_in_its_currency(string currency)
+    {
+        var transcript = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "Fixtures", "realtime-tool-call.jsonl"))
+            .Single(l => l.Contains("conversation.item.input_audio_transcription.completed", StringComparison.Ordinal));
+        var lines = Recording();
+        lines.Insert(2, transcript);
+        await using var provider = new FaultyProvider(FaultyReply.WebSocket(lines, then: StreamEnd.End));
+        var sink = new Sink();
+        await using var host = Host([provider], o =>
+        {
+            o.Models["stt"] = new() { Provider = "p1", Model = "gpt-4o-mini-transcribe", Pricing = Pricing(currency) };
+            o.Realtime.Tasks["voice"].Transcription = new() { Model = "stt" };
+        }, sink);
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+
+        await ReadAsync(session);
+
+        var info = session.GetService<RealtimeSessionInfo>()!;
+        Assert.Equal("USD", info.Currency);
+        var speech = Assert.Single(sink.Records, record => record.Operation == "realtime");
+        var transcription = Assert.Single(sink.Records, record => record.Operation == "realtime-transcription");
+        Assert.True(speech.Cost > 0 && transcription.Cost > 0);
+        Assert.Equal(speech.Cost + (currency == "PLN" ? 0m : transcription.Cost), info.Cost);
+        Assert.Equal(info.Cost, info.CostByCurrency["usd"]);
+        Assert.Equal(currency == "PLN" ? 2 : 1, info.CostByCurrency.Count);
+        if (currency == "PLN") Assert.Equal(transcription.Cost, info.CostByCurrency["pln"]);
+        var continued = Previous();
+        continued.Continue(info);
+        Assert.Equal(info.CostByCurrency.OrderBy(p => p.Key), continued.CostByCurrency.OrderBy(p => p.Key));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Settling_voice_uses_the_opening_payer_and_operation_even_if_both_were_absent(bool original)
+    {
+        await using var provider = new FaultyProvider(FaultyReply.WebSocket(Recording(), then: StreamEnd.End));
+        var sink = new Sink();
+        await using var host = Host([provider], sink: sink);
+        IRealtimeClientSession session;
+        using (original ? Budgets.LlmBudget.For(new Budgets.BudgetSubject("one", "user")) : null)
+        using (original ? AiOperationScope.Begin("first", "one") : null)
+        {
+            session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        }
+
+        using (Budgets.LlmBudget.For(new Budgets.BudgetSubject("two", "other")))
+        using (AiOperationScope.Begin("second", "two"))
+        await using (session)
+        {
+            await ReadAsync(session);
+        }
+
+        var record = Assert.Single(sink.Records);
+        Assert.Equal(original ? "one" : null, record.Tenant);
+        Assert.Equal(original ? "user" : null, record.User);
+        Assert.Equal(original ? "one" : null, record.AiOperation?.Id);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_billed_response_before_session_updated_is_kept_on_close(bool read)

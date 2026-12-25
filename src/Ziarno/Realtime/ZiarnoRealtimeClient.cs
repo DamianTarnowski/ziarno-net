@@ -796,7 +796,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
                 : UsageTokenSource.Unknown;
         var record = new LlmUsageRecord
         {
-            AiOperation = _info.AiOperation ?? AiOperationScope.Current,
+            AiOperation = _info.AiOperation,
             Task = _route.Task,
             Model = alias,
             Provider = _candidate.Provider,
@@ -828,7 +828,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
             }
         }
 
-        var total = _info.Add(cost ?? 0, operation == "realtime", record.InputTokens, record.OutputTokens);
+        var total = _info.Add(cost ?? 0, operation == "realtime", record.InputTokens, record.OutputTokens, record.Currency);
         var end = turnEnded ? CountTurn() : (null, null);   // a response ending the conversation on cost still counts as a turn
         if (CostLimit(_route, total, _info.Currency) is { } expensive)
         {
@@ -846,7 +846,10 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         }
 
         // The record is reported without a cancellation token: the response is already paid for, even when the application is just ending the conversation.
-        await _reporter.ReportAsync(record, CancellationToken.None, _payer).ConfigureAwait(false);
+        using (AiOperationScope.Restore(_info.AiOperation))
+        {
+            await _reporter.ReportAsync(record, CancellationToken.None, _payer, exactPayer: true).ConfigureAwait(false);
+        }
 
         // The next reservation is only for a session that goes on (not after a limit, and not after the application has closed it).
         if (open is not null && end.Item1 is null && !Ended)

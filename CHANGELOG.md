@@ -58,6 +58,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - During a Gemini Live reconnect, queued settings apply before later messages and a planned switch waits for the text that belongs to an image. Stopping a response also silences its queued audio. The last usage report on the old connection is retained.
 
+- Voice usage retains the payer and operation captured when the session opened, including an absent payer. `RealtimeSessionInfo.Cost` covers its `Currency`, with a `CostByCurrency` snapshot for conversations whose transcription is priced in another currency.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

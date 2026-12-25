@@ -228,6 +228,7 @@ public sealed class RealtimeSessionInfo
 {
     private readonly Lock _lock = new();
     private decimal _cost;
+    private Dictionary<string, decimal>? _otherCosts;
     private int _responses;
     private long _inputTokens;
     private long _outputTokens;
@@ -256,7 +257,23 @@ public sealed class RealtimeSessionInfo
 
     public DateTimeOffset StartedAt { get; }
 
-    /// <summary>Session cost so far (responses + input transcription).</summary>
+    /// <summary>Conversation and transcription costs by currency. Each read returns a separate snapshot.</summary>
+    public IReadOnlyDictionary<string, decimal> CostByCurrency
+    {
+        get
+        {
+            lock (_lock)
+            {
+                var result = _otherCosts is null
+                    ? new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, decimal>(_otherCosts, StringComparer.OrdinalIgnoreCase);
+                if (Currency is not null) result[Currency] = _cost;
+                return result;
+            }
+        }
+    }
+
+    /// <summary>Session cost in <see cref="Currency"/>. For other currencies use <see cref="CostByCurrency"/>.</summary>
     public decimal Cost
     {
         get
@@ -335,16 +352,29 @@ public sealed class RealtimeSessionInfo
     /// <summary>Takes over the conversation counters from the session that failed, so that limits and the summary cover the whole conversation.</summary>
     internal void Continue(RealtimeSessionInfo previous)
     {
-        (_cost, _responses, _inputTokens, _outputTokens) = (previous.Cost, previous.Responses, previous.InputTokens, previous.OutputTokens);
-        (_turns, _resumptions) = (previous.Turns, previous.Resumptions);
-        AiOperation ??= previous.AiOperation;
+        lock (previous._lock)
+        {
+            (_cost, _responses, _inputTokens, _outputTokens) = (previous._cost, previous._responses, previous._inputTokens, previous._outputTokens);
+            (_turns, _resumptions) = (previous.Turns, previous.Resumptions);
+            _otherCosts = previous._otherCosts is null ? null : new(previous._otherCosts, StringComparer.OrdinalIgnoreCase);
+            AiOperation ??= previous.AiOperation;
+        }
     }
 
-    internal decimal Add(decimal cost, bool response, long input, long output)
+    internal decimal Add(decimal cost, bool response, long input, long output, string? currency = null)
     {
         lock (_lock)
         {
-            _cost += cost;
+            if (currency is null || Currency is null || string.Equals(currency, Currency, StringComparison.OrdinalIgnoreCase))
+            {
+                _cost += cost;
+            }
+            else if (cost != 0m)
+            {
+                _otherCosts ??= new(StringComparer.OrdinalIgnoreCase);
+                _otherCosts[currency] = _otherCosts.GetValueOrDefault(currency) + cost;
+            }
+
             _inputTokens += input;
             _outputTokens += output;
             if (response)
