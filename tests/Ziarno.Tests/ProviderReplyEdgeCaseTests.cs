@@ -230,13 +230,15 @@ public sealed class ProviderReplyEdgeCaseTests
 
     /// <summary>A gateway that puts a refusal into a 200 response: nothing was generated, so there is nothing to charge or to estimate.</summary>
     [Theory]
-    [InlineData(false, "")]
-    [InlineData(true, "")]
-    [InlineData(false, ",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}")]
-    public async Task A_refusal_in_a_successful_Claude_response_costs_nothing(bool streaming, string usage)
+    [InlineData(false, "", false)]
+    [InlineData(true, "", false)]
+    [InlineData(true, "", true)]
+    [InlineData(false, ",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}", false)]
+    public async Task A_refusal_in_a_successful_Claude_response_costs_nothing(bool streaming, string usage, bool asEvent)
     {
-        await using var upstream = new FaultyProvider(FaultyReply.Body(
-            "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}" + usage + "}"));
+        var refusal = "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}" + usage + "}";
+        await using var upstream = new FaultyProvider(asEvent
+            ? FaultyReply.Body("event: error\ndata: " + refusal + "\n\n", "text/event-stream") : FaultyReply.Body(refusal));
         var sink = new Records();
         var services = new ServiceCollection();
         services.AddSingleton<ILlmUsageSink>(sink);
@@ -255,6 +257,33 @@ public sealed class ProviderReplyEdgeCaseTests
 
         Assert.Equal(LlmErrorKind.Unavailable, error.Kind);
         Assert.DoesNotContain(sink.All, r => r.Cost > 0);
+    }
+
+    /// <summary>When a stream has already started, preserve usage reported before the failure.</summary>
+    [Fact]
+    public async Task An_error_after_the_start_of_a_Claude_stream_keeps_its_cost()
+    {
+        var recording = Fixture("anthropic-thinking-tool.sse").ReplaceLineEndings("\n");
+        var start = recording[..(recording.IndexOf("\n\n", StringComparison.Ordinal) + 2)];
+        Assert.Contains("message_start", start, StringComparison.Ordinal);
+        await using var upstream = new FaultyProvider(FaultyReply.Body(
+            start + "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n", "text/event-stream"));
+        var sink = new Records();
+        var services = new ServiceCollection();
+        services.AddSingleton<ILlmUsageSink>(sink);
+        services.AddZiarno(o =>
+        {
+            o.Retry.MaxRetries = 0;
+            o.Providers["p"] = new() { Type = AnthropicProvider.Type, Endpoint = upstream.Url, ApiKey = "offline-fixture" };
+            o.Models["m"] = new() { Provider = "p", Model = "claude-haiku-5-5", Pricing = new() { InputPerMillion = 1m, OutputPerMillion = 5m } };
+            o.Tasks["default"] = new() { Model = "m" };
+        }).AddAnthropic();
+        await using var host = services.BuildServiceProvider();
+
+        await Assert.ThrowsAsync<LlmException>(() =>
+            host.GetRequiredService<IZiarno>().Chat().GetStreamingResponseAsync("x", cancellationToken: Ct).ToChatResponseAsync(Ct));
+
+        Assert.Contains(sink.All, r => r.Cost > 0);
     }
 
     private sealed class Records : ILlmUsageSink

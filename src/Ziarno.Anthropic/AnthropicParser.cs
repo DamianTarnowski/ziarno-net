@@ -497,10 +497,14 @@ internal sealed class AnthropicSegment
 internal sealed class AnthropicStreamState(string provider, string model, Func<string> messageId, bool liteLlm = false)
 {
     private readonly SortedDictionary<int, BlockState> _blocks = [];
+    private bool _started;
 
     public AnthropicSegment Segment { get; } = new();
 
     public bool Completed { get; private set; }
+
+    /// <summary>An error before the response starts and without reported usage has no generation cost.</summary>
+    public bool RefusedAtStart { get; private set; }
 
     public IEnumerable<ChatResponseUpdate> Apply(string data)
     {
@@ -527,6 +531,7 @@ internal sealed class AnthropicStreamState(string provider, string model, Func<s
         switch (AnthropicParser.Str(obj["type"]))
         {
             case "message_start":
+                _started = true;
                 Segment.Id = AnthropicParser.Str(obj["message"]?["id"]);
                 Segment.Model = AnthropicParser.Str(obj["message"]?["model"]);
                 Segment.ReadUsage(obj["message"]?["usage"], finalOutput: false);
@@ -538,6 +543,7 @@ internal sealed class AnthropicStreamState(string provider, string model, Func<s
                 return [];
 
             case "content_block_start" when Int(obj["index"]) is { } index && obj["content_block"] is JsonObject block:
+                _started = true;
                 _blocks[index] = new BlockState((JsonObject)block.DeepClone());
                 // Announce the start of a web search right away, so the application can show "searching the web" before the results arrive.
                 // The query comes in input_json deltas and is emitted after content_block_stop under the same identifier.
@@ -601,6 +607,8 @@ internal sealed class AnthropicStreamState(string provider, string model, Func<s
                 {
                     throw BilledUsage.Attach(refusal, null);
                 }
+
+                RefusedAtStart = !liteLlm && !_started && obj["usage"] is null;
                 throw BilledUsage.Attach(AnthropicErrors.FromStreamError(
                     AnthropicParser.Str(obj["error"]?["type"]), AnthropicParser.Str(obj["error"]?["message"]), provider, model), null);
 

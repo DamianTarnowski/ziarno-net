@@ -166,6 +166,32 @@ public sealed class UnconfirmedToolCallTests
         Assert.Equal(0, runs);
     }
 
+    /// <summary>A stopped answer is an error with its usage also when only text came. Otherwise its beginning would look like the whole answer.</summary>
+    [Theory, InlineData("response.cancelled"), InlineData("response.completed")]
+    public void Cancelled_Responses_stream_is_an_error_with_its_usage(string lastEvent)
+    {
+        var state = new ResponsesStreamState("openai", "test-model");
+        var error = Assert.Throws<LlmException>(() =>
+        {
+            foreach (var text in Fixture("responses-text-stream.sse").Split("\n\n", StringSplitOptions.RemoveEmptyEntries))
+            {
+                var data = JsonNode.Parse(text[(text.IndexOf("data: ", StringComparison.Ordinal) + 6)..])!;
+                if ((string?)data["type"] == "response.completed")
+                {
+                    data["type"] = lastEvent;
+                    data["response"]!["status"] = "cancelled";
+                }
+
+                state.Apply(data.ToJsonString()).ToList();
+            }
+
+            state.EnsureCompleted();
+        });
+
+        Assert.Equal(LlmErrorKind.ServerError, error.Kind);
+        Assert.True(Assert.IsType<UsageDetails>(error.Data["ziarno.chat.billed_usage"]).OutputTokenCount > 0);
+    }
+
     [Theory, InlineData(false), InlineData(true)]
     public void Truncated_Responses_call_keeps_the_reported_usage(bool streaming)
     {
@@ -512,6 +538,28 @@ public sealed class UnconfirmedToolCallTests
     }
 
     // ---- Chat Completions ----
+
+    [Fact]
+    public void Responses_item_streamed_twice_with_its_fields_in_another_order_is_one_call()
+    {
+        var state = new ResponsesStreamState("openai", "test-model");
+        var events = Fixture("responses-reasoning-function-call.sse").Split('\n')
+            .Where(line => line.StartsWith("data: ", StringComparison.Ordinal))
+            .Select(line => JsonNode.Parse(line[6..])!.AsObject()).ToList();
+        var item = events.Single(e => (string?)e["type"] == "response.output_item.done" && (string?)e["item"]!["type"] == "function_call");
+        var replay = item.DeepClone().AsObject();
+        replay["item"] = new JsonObject(item["item"]!.AsObject().Reverse().Select(pair =>
+            new KeyValuePair<string, JsonNode?>(pair.Key, pair.Value?.DeepClone())));
+        events.Insert(events.IndexOf(item) + 1, replay);
+        // Without a final item list the client relies on the individual completion events.
+        events.Single(e => (string?)e["type"] == "response.completed")["response"]!.AsObject().Remove("output");
+
+        var updates = events.SelectMany(e => state.Apply(e.ToJsonString())).ToList();
+        state.EnsureCompleted();
+
+        var call = Assert.Single(updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>());
+        Assert.Equal((string?)item["item"]!["call_id"], call.CallId);
+    }
 
     [Fact]
     public async Task Chat_completions_call_with_a_finish_reason_that_does_not_confirm_it_does_not_run()

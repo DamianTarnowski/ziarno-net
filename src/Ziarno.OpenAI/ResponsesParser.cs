@@ -17,12 +17,13 @@ internal static class ResponsesParser
     {
         ThrowIfFailed(root, provider, model, binding);
         var status = String(root, "status");
-        if (status == "cancelled" || (status is not ("queued" or "in_progress")
-            && !(root.TryGetProperty("output", out var items) && items.ValueKind == JsonValueKind.Array)))
+        ThrowIfCancelled(root, status, provider, model);
+        if (status is not ("queued" or "in_progress")
+            && !(root.TryGetProperty("output", out var items) && items.ValueKind == JsonValueKind.Array))
         {
-            // Not an answer: a stopped response, or a 200 body of a gateway that is no response at all. An empty success would hide it from retries and failover.
-            throw BilledUsage.Attach(new LlmException(LlmErrorKind.ServerError, status == "cancelled"
-                ? $"{provider} ({model}): the response was cancelled." : $"{provider} ({model}): the response has no output.", provider, model), ReportedUsage(root));
+            // A 200 response from a gateway can lack the model output. Surface the error to retry and failover.
+            throw BilledUsage.Attach(
+                new LlmException(LlmErrorKind.ServerError, $"{provider} ({model}): the response has no output.", provider, model), ReportedUsage(root));
         }
 
         if (binding is not null)
@@ -105,8 +106,7 @@ internal static class ResponsesParser
         var items = new List<JsonElement>();
         foreach (var item in output.EnumerateArray())
         {
-            if (String(item, "type") != "function_call" || (string.IsNullOrWhiteSpace(String(item, "id")) && string.IsNullOrWhiteSpace(String(item, "call_id")))
-                || !items.Exists(earlier => JsonElement.DeepEquals(earlier, item)))
+            if (String(item, "type") != "function_call" || !IsRepeatedCall(item, items))
             {
                 items.Add(item);
             }
@@ -120,6 +120,10 @@ internal static class ResponsesParser
         using var document = JsonDocument.Parse($"[{string.Join(',', items.Select(i => i.GetRawText()))}]");
         return document.RootElement.Clone();
     }
+
+    internal static bool IsRepeatedCall(JsonElement call, List<JsonElement> earlier) =>
+        (!string.IsNullOrWhiteSpace(String(call, "id")) || !string.IsNullOrWhiteSpace(String(call, "call_id")))
+        && earlier.Exists(e => JsonElement.DeepEquals(e, call));
 
     /// <summary>
     /// Why nobody can tell which call a result answers: one item has two call ids, or one call id names two different calls. Null when every call
@@ -466,6 +470,16 @@ internal static class ResponsesParser
         return result;
     }
 
+    /// <summary>A cancelled response is incomplete even when text has already arrived.</summary>
+    internal static void ThrowIfCancelled(JsonElement response, string? status, string provider, string model)
+    {
+        if (status == "cancelled")
+        {
+            throw BilledUsage.Attach(
+                new LlmException(LlmErrorKind.ServerError, $"{provider} ({model}): the response was cancelled.", provider, model), ReportedUsage(response));
+        }
+    }
+
     internal static ChatFinishReason? FinishReason(string? status, string? incompleteReason, bool hasCalls) => status switch
     {
         "incomplete" when incompleteReason == "content_filter" => ChatFinishReason.ContentFilter,
@@ -632,8 +646,8 @@ internal sealed class ResponsesStreamState(string provider, string model, string
             case "response.output_item.done" when evt.TryGetProperty("item", out var item):
                 return ItemDone(item);
 
-            case "response.completed" or "response.incomplete" when evt.TryGetProperty("response", out var response):
-                return [Completed(response, type == "response.completed" ? "completed" : "incomplete")];
+            case "response.completed" or "response.incomplete" or "response.cancelled" when evt.TryGetProperty("response", out var response):
+                return [Completed(response, type["response.".Length..])];
 
             case "response.failed" when evt.TryGetProperty("response", out var response):
                 ResponsesParser.ThrowIfFailed(response, provider, model, binding);
@@ -671,9 +685,9 @@ internal sealed class ResponsesStreamState(string provider, string model, string
         switch (ResponsesParser.String(item, "type"))
         {
             case "function_call":
-                if (_callItems.Exists(i => i.GetRawText() == item.GetRawText()))
+                if (ResponsesParser.IsRepeatedCall(item, _callItems))
                 {
-                    return [];   // the same item sent again
+                    return [];
                 }
 
                 _calls.Add(Call(item));
@@ -758,8 +772,9 @@ internal sealed class ResponsesStreamState(string provider, string model, string
             ResponsesRouteBinding.VerifyOutput(response, model, provider);
         }
 
-        // response.incomplete is an explicit statement; the status inside may be left over from an earlier event.
-        var status = eventStatus == "incomplete" ? eventStatus : ResponsesParser.String(response, "status") ?? eventStatus;
+        // Explicit incomplete and cancelled events take precedence over a stale nested status.
+        var status = eventStatus != "completed" ? eventStatus : ResponsesParser.String(response, "status") ?? eventStatus;
+        ResponsesParser.ThrowIfCancelled(response, status, provider, model);
         var output = ResponsesParser.Output(response);
 
         // The final record of the turn decides; the items collected on the way are used when a server sends it without the output (or empty).

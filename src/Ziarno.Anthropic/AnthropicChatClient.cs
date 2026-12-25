@@ -140,6 +140,11 @@ internal sealed partial class AnthropicChatClient(
                 {
                     throw e.WithoutRecovery();
                 }
+                catch (LlmException) when (state.RefusedAtStart)
+                {
+                    received.Progress?.Reject();
+                    throw;
+                }
                 received.Progress?.Update(SegmentUsage(state.Segment), state.Segment.Model, completed: false);
                 foreach (var delta in deltas)
                 {
