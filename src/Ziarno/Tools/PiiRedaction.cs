@@ -401,9 +401,11 @@ public static partial class PiiMasker
                 Increment(counts, PiiKind.PaymentCard);
                 return (substitute?.Invoke(PiiKind.PaymentCard, card) ?? PaymentCardPlaceholder) + m.Value[card.Length..];
 
+                // Even with phone masking turned off, the first digits of a phone number do not belong to the card.
                 bool OtherNumberFollows(int end) => end + 1 < source.Length && char.IsAsciiDigit(source[end + 1])
-                    && (source[end] is '-' or '/' or '.' || Mask(source.Substring(m.Index + 20, Math.Min(source.Length - m.Index - 20, 48)),
-                        options with { PaymentCards = false, Credentials = false, Tokens = false }, (_, _) => "\0", decodeJson: false).RedactedText.StartsWith('\0'));
+                    && (source[end] is '-' or '/' or '.' or ',' or ':' || Mask(source.Substring(m.Index + 20, Math.Min(source.Length - m.Index - 20, 48)),
+                        PiiMaskOptions.StrictPrivacy with { PaymentCards = false, Credentials = false, Tokens = false, ValidateChecksums = options.ValidateChecksums },
+                        (_, _) => "\0", decodeJson: false).RedactedText.StartsWith('\0'));
             });
         }
 

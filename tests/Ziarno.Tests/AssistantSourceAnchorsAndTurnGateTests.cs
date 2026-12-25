@@ -538,6 +538,13 @@ public sealed class AssistantSourceAnchorsAndTurnGateTests
     [InlineData("Decision\n2. [S1]: Approved", "Decision\n2. [S1] Approved")]
     [InlineData("[S1]:Contract\n[S2]:\n  Annex", "[S1] Contract\n[S2]\n  Annex")]
     [InlineData("- [S1]: Contract\n- [S2]: /logout", "- [S1] Contract")]
+    [InlineData("- [S1]: „Umowa”", "- [S1] „Umowa”")]
+    [InlineData("- [S1]: 95%", "- [S1] 95%")]
+    [InlineData("- [S1]:\u00A0Umowa", "- [S1]\u00A0Umowa")]
+    [InlineData("- [S1]: §5", "- [S1] §5")]
+    [InlineData("- [S1]: „23%”", "- [S1] „23%”")]
+    [InlineData("- [S1]: „§\u00A05”", "- [S1] „§\u00A05”")]
+    [InlineData("> [S1]:\n> 95%", "> [S1]\n> 95%")]
     public void SanitizeAnswer_keeps_a_one_word_description_of_a_source(string answer, string expected)
     {
         var registry = new AssistantSourceAnchorRegistry(OwnerA);

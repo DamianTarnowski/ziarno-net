@@ -20,9 +20,11 @@ internal static class JsonEscapes
     /// </summary>
     /// <param name="text">A tool result, also inside <c>&lt;tool_data&gt;</c>.</param>
     /// <param name="change">Returns the changed text or the same one.</param>
-    public static string Replace(string text, Func<string, string> change)
+    /// <param name="includePlainStrings">When restoring complete JSON, process plain strings too. A marker by itself contains no escape sequences.</param>
+    /// <param name="nested">Only the outer layer of a tool result needs to escape the opening angle bracket.</param>
+    public static string Replace(string text, Func<string, string> change, bool includePlainStrings = false, bool nested = false)
     {
-        if (!text.Contains('\\') || !text.Contains('"'))
+        if ((!includePlainStrings && !text.Contains('\\')) || !text.Contains('"'))
         {
             return text;
         }
@@ -34,15 +36,24 @@ internal static class JsonEscapes
         {
             var start = position + offset + 1;
             var closed = TryFindEnd(text, start, out var end, out var escaped);
-            if (!closed || !escaped || Decode(text.AsSpan(start, end - start)) is not { } decoded)
+            if (!closed)
             {
-                // The mark at the end may also open the next string: after an unpaired mark („5"”) the pairs are off by one. Every
-                // quotation mark on the way had a backslash before it, so none of them starts a string.
                 position = end;
                 continue;
             }
 
-            position = end + 1;
+            // A stray inch mark in e.g. 5" before a JSON array is a closing quote. Retry the other quote as the opening one.
+            // After a complete string, skip its closing quote so the gap between two strings stays plain text.
+            var unmatched = !includePlainStrings && start > 1 && char.IsLetterOrDigit(text[start - 2])
+                && (!escaped || text.AsSpan(start, end - start).TrimEnd() is [.., '[' or '{' or ':' or ',']);
+            position = unmatched ? end : end + 1;
+            if (unmatched) continue;
+            var decoded = escaped ? Decode(text.AsSpan(start, end - start)) : includePlainStrings ? text[start..end] : null;
+            if (decoded is null)
+            {
+                continue;
+            }
+
             var changed = change(decoded);
             if (string.Equals(changed, decoded, StringComparison.Ordinal))
             {
@@ -50,8 +61,9 @@ internal static class JsonEscapes
             }
 
             // "<" stays escaped: the text may already be inside <tool_data>, and the decoded string may contain its closing tag.
+            var encoded = JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(changed);
             (result ??= new StringBuilder(text.Length)).Append(text, copied, start - copied)
-                .Append(JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(changed).Replace("<", "\\u003C", StringComparison.Ordinal));
+                .Append(nested ? encoded : encoded.Replace("<", "\\u003C", StringComparison.Ordinal));
             copied = end;
         }
 

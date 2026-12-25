@@ -65,7 +65,12 @@ public sealed partial class AiPseudonymizationSession : IDisposable
             RequireCurrent();
             if (PiiMasker.Audit(text, PiiMaskOptions.Secrets).HasMatches)
                 throw Refused("A credential requires local processing.");
-            return ReplaceFound(text, sourceField, ReadTerms(terms));
+            var dictionary = ReadTerms(terms);
+            var search = dictionary.Count == 0 ? null
+                : TermRegex(string.Join("|", dictionary.Keys.OrderByDescending(value => value.Length).Select(TermPattern)));
+            var result = ReplaceFound(text, sourceField, dictionary, search);
+            if (result.Length > MaxCharacters) throw Refused("The content or the field name does not fit the pseudonymization contract.");
+            return result;
         }
     }
 
@@ -84,26 +89,29 @@ public sealed partial class AiPseudonymizationSession : IDisposable
         return dictionary;
     }
 
-    private string ReplaceFound(string text, string field, Dictionary<string, string> dictionary, int depth = 0)
+    private string ReplaceFound(string text, string field, Dictionary<string, string> dictionary, Regex? search, int depth = 0, int literalLayers = 0)
     {
         // A marker can hide behind an escape sequence, and every level of JSON inside JSON doubles the length of the result.
-        if (depth > MaxJsonDepth || text.Contains(Prefix, StringComparison.Ordinal)) throw Refused("The content or the field name does not fit the pseudonymization contract.");
+        if (ExceedsDepth(text, depth) || text.Contains(Prefix, StringComparison.Ordinal)) throw Refused("The content or the field name does not fit the pseudonymization contract.");
         // Strings with escape sequences in JSON are replaced decoded, as in PiiMasker, and then the whole text.
-        text = ReplaceOnce(JsonEscapes.Replace(text, value => ReplaceFound(value, field, dictionary, depth + 1)), field, dictionary);
+        // After masking, a quoted file path and a serialized JSON string can look identical. Keep their source on the marker.
+        var literal = text.AsSpan().Trim() is ['"', .., '"'];
+        var decoded = JsonEscapes.Replace(text, value => ReplaceFound(value, field, dictionary, search, depth + 1, literal ? literalLayers + 1 : literalLayers), nested: depth != 0);
+        var replaced = ReplaceOnce(decoded, field, dictionary, search, literalLayers);
         // Once more for what only now stands alone: "601 234 567" right after the address "ul. Polna 12".
-        return ReplaceOnce(text, field, dictionary);
+        return ReferenceEquals(decoded, replaced) ? replaced : ReplaceOnce(replaced, field, dictionary, search, literalLayers);
     }
 
     /// <summary>
     /// Replaces the numbers, the e-mail addresses and the dictionary values. All of them are looked for in the same text, and the ones that
     /// overlap get one marker: "Jan" from the dictionary would otherwise cut "jan@kowalski.pl", and the rest of the address would stay.
     /// </summary>
-    private string ReplaceOnce(string text, string field, Dictionary<string, string> dictionary)
+    private string ReplaceOnce(string text, string field, Dictionary<string, string> dictionary, Regex? search, int literalLayers)
     {
         var found = FindNumbers(text);
-        if (dictionary.Count > 0)
+        if (search is not null)
         {
-            var search = TermRegex(string.Join("|", dictionary.Keys.OrderByDescending(value => value.Length).Select(TermPattern)));
+            var json = text.AsSpan().TrimStart() is ['{' or '[', ..] && dictionary.Keys.Any(key => key.Contains('"')) && IsJsonContainer(text);
             var from = 0;
             foreach (Match marker in Marker().Matches(text))
             {
@@ -115,10 +123,21 @@ public sealed partial class AiPseudonymizationSession : IDisposable
 
             void FindTerms(int start, int end)
             {
-                if (start < end) found.AddRange(search.MatchesWithRetry(text[start..end]).Select(match => (start + match.Index, start + match.Index + match.Length, OtherKind)));
+                while (start < end)
+                {
+                    // A JSON string delimiter is never part of a value, even if a dictionary term includes a quote.
+                    var quote = json ? text.IndexOf('"', start, end - start) : -1;
+                    var part = text[start..(quote < 0 ? end : quote)];
+                    // A second name may begin inside the first, as in "Anna Nowak" and "Nowak-Kowalska".
+                    for (var match = search.MatchWithRetry(part); match.Success; match = search.MatchWithRetry(part, match.Index + 1))
+                        found.Add((start + match.Index, start + match.Index + match.Length, OtherKind));
+                    if (quote < 0) break;
+                    start = quote + 1;
+                }
             }
         }
 
+        if (found.Count == 0) return text;
         found.Sort();
         var result = new StringBuilder(text.Length);
         var copied = 0;
@@ -133,17 +152,17 @@ public sealed partial class AiPseudonymizationSession : IDisposable
 
             // A value from the dictionary has the category of the application, which restores fields by it.
             var value = text[start..end];
-            result.Append(text, copied, start - copied).Append(Replace(field, dictionary.GetValueOrDefault(value, kind), value));
+            result.Append(text, copied, start - copied).Append(Replace(field, dictionary.GetValueOrDefault(value, kind), value, literalLayers));
             copied = end;
         }
 
         return result.Append(text, copied, text.Length - copied).ToString();
     }
 
-    private string Replace(string field, string kind, string value)
+    private string Replace(string field, string kind, string value, int literalLayers)
     {
         AddCount(kind, 1);
-        return Token(field, kind, value);
+        return Token(field, kind, value, literalLayers);
     }
 
     /// <summary>The places of the numbers and the e-mail addresses. The masker gives only their values, so the places are counted from its result.</summary>
@@ -178,9 +197,9 @@ public sealed partial class AiPseudonymizationSession : IDisposable
         }
     }
 
-    /// <summary>A value of up to 4 characters ("Rak", "Mały") matches only as a separate word, also with a Polish case ending: "brakuje" and "kontrakt" are not a surname. In JSON a word can follow an escape such as \n.</summary>
+    /// <summary>Short terms match a whole word with an optional Polish ending. A lone -m follows i/y ("Małym"), so "Ada" never cuts "Adam".</summary>
     private static string TermPattern(string value) => !IsShortWord(value) ? Regex.Escape(value)
-        : $@"(?:(?<![\p{{L}}\p{{N}}])|(?<=\\[bfnrt])){Regex.Escape(value)}(?=(?:i?(?:a|owi|owie|em|ej|e|u|ę|ą|o|ów|om|ami|ach|mi?|ch|ego|emu)|i|y|ym|go|mu)?(?![\p{{L}}\p{{N}}]))";
+        : $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(value)}(?=(?:i?(?:a|owi|owie|em|ej|e|u|ę|ą|o|ów|om|ami|ach|mi|ch|ego|emu)|i|y|ym|go|mu|(?<=[iy])m)?(?![\p{{L}}\p{{N}}]))";
 
     private static bool IsShortWord(string value) => value.Length <= 4 && value.All(char.IsLetterOrDigit);
 
@@ -243,7 +262,55 @@ public sealed partial class AiPseudonymizationSession : IDisposable
     public string RestoreText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        lock (_sync) { RequireCurrent(); return ReplaceMarkers(text, null); }
+        lock (_sync) { RequireCurrent(); return RestoreTextCore(text, 0); }
+    }
+
+    /// <summary>Escape quotes, backslashes and newlines again inside a JSON string. A standalone marker still returns the original field value.</summary>
+    private string RestoreTextCore(string text, int depth, int literalLayers = 0)
+    {
+        if (text.Length > MaxCharacters)
+            throw Refused("The content or the field name does not fit the pseudonymization contract.");
+        if (!text.Contains(Prefix, StringComparison.Ordinal) || !IsJsonContainer(text))
+            return ReplaceMarkers(text, null);
+
+        if (text.AsSpan().TrimStart() is ['"', ..])
+        {
+            // Only escape a literal as many times as it was encoded. The remaining quotes belong to the value.
+            if (!Marker().Matches(text).Any(m => _tokens.GetValueOrDefault(m.Value)?.LiteralLayers > literalLayers))
+                return ReplaceMarkers(text, null);
+            literalLayers++;
+        }
+
+        if (depth > MaxJsonDepth) throw Refused("The content or the field name does not fit the pseudonymization contract.");
+        var remaining = Marker().Count(text);
+        var restored = JsonEscapes.Replace(text, value =>
+        {
+            if (!value.Contains(Prefix, StringComparison.Ordinal)) return value;
+            remaining -= Marker().Count(value);
+            if (remaining < 0) throw Refused("The content or the field name does not fit the pseudonymization contract.");
+            return RestoreTextCore(value, depth + 1, literalLayers);
+        }, includePlainStrings: true, nested: true);
+        if (remaining != 0 || restored.Length > MaxCharacters) throw Refused("The content or the field name does not fit the pseudonymization contract.");
+        return restored;
+    }
+
+    // A leaf such as "a\nb" needs decoding but adds no nested JSON document.
+    private static bool ExceedsDepth(string text, int depth) =>
+        depth > MaxJsonDepth && (depth > MaxJsonDepth + 1 || IsJsonContainer(text));
+
+    private static bool IsJsonContainer(string text)
+    {
+        var trimmed = text.AsSpan().Trim();
+        if (trimmed.Length < 2 || !(trimmed[0] == '{' && trimmed[^1] == '}'
+            || trimmed[0] == '"' && trimmed[^1] == '"'
+            || trimmed[0] == '[' && trimmed[^1] == ']' && !trimmed.StartsWith(Prefix, StringComparison.Ordinal)))
+            return false;
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            return true;
+        }
+        catch (JsonException) { return false; }
     }
 
     /// <summary>Classifies text that contains this session's markers and binds the result to the exact representation to be sent.</summary>
@@ -479,10 +546,35 @@ public sealed partial class AiPseudonymizationSession : IDisposable
         ArgumentNullException.ThrowIfNull(text);
         _ = ReplaceMarkers(text, null, validateOnly: true);
         var plain = Marker().Replace(text, "");
-        if (_values.Keys.Any(entry => plain.Contains(entry.Value, StringComparison.OrdinalIgnoreCase)
-                && (!IsShortWord(entry.Value) || TermRegex(TermPattern(entry.Value)).MatchWithRetry(plain).Success))
-            || PiiMasker.Audit(plain, PiiMaskOptions.StrictPrivacy).HasMatches || DocumentNumber().MatchWithRetry(plain).Success)
+        var searchable = WithDecodedStrings(plain, plain.Contains('"') && _values.Keys.Any(entry => entry.Value.Contains('"')));
+        if (_values.Keys.Any(entry => searchable.Contains(entry.Value, StringComparison.OrdinalIgnoreCase)
+                && (!IsShortWord(entry.Value) || TermRegex(TermPattern(entry.Value)).MatchWithRetry(searchable).Success))
+            || PiiMasker.Audit(plain, PiiMaskOptions.StrictPrivacy).HasMatches || DocumentNumber().MatchWithRetry(searchable).Success)
             throw Refused("The content prepared for sending contains an unprotected value.");
+    }
+
+    /// <summary>Search the dictionary once across the original and decoded strings. A separator keeps adjacent values apart.</summary>
+    private static string WithDecodedStrings(string plain, bool quotedTerms)
+    {
+        if (!quotedTerms && (!plain.Contains('"') || !plain.Contains('\\'))) return plain;
+        var all = new StringBuilder(plain.Length);
+        Collect(plain, 0);
+        return all.ToString();
+
+        void Collect(string text, int depth)
+        {
+            if (ExceedsDepth(text, depth) || text.Contains(Prefix, StringComparison.Ordinal))
+                throw Refused("The content prepared for sending contains an unprotected value.");
+            // As in ReplaceOnce, the quotes that delimit JSON fields do not belong to the dictionary term.
+            var container = quotedTerms && text.AsSpan().TrimStart() is ['{' or '[', ..] && IsJsonContainer(text);
+            all.Append(container ? text.Replace('"', '\0') : text);
+            JsonEscapes.Replace(text, value =>
+            {
+                all.Append('\0');
+                Collect(value, depth + 1);
+                return value;
+            });
+        }
     }
 
     private static IEnumerable<string> Strings(JsonElement data)
@@ -503,9 +595,9 @@ public sealed partial class AiPseudonymizationSession : IDisposable
         }
     }
 
-    private string Token(string field, string kind, string value)
+    private string Token(string field, string kind, string value, int literalLayers)
     {
-        var entry = new Entry(field, kind, value);
+        var entry = new Entry(field, kind, value, literalLayers);
         if (_values.TryGetValue(entry, out var saved)) return saved;
         if (_tokens.Count >= MaxValues) throw Refused("The limit of values in the run was exceeded.");
         var key = Prefix + RandomNumberGenerator.GetString("abcdefghijklmnopqrstuvwxyz", 20) + Suffix;
@@ -637,5 +729,5 @@ public sealed partial class AiPseudonymizationSession : IDisposable
     private static LlmException Refused(string reason) =>
         new(LlmErrorKind.InvalidRequest, $"Pseudonymization. {reason}") { ChatRecovery = ChatRecoveryMode.Stop };
 
-    private sealed record Entry(string Field, string Kind, string Value);
+    private sealed record Entry(string Field, string Kind, string Value, int LiteralLayers);
 }

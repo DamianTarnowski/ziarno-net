@@ -9,6 +9,332 @@ namespace Ziarno.Tests;
 public sealed class MaskingBoundariesTests
 {
     [Theory]
+    [InlineData("18,50 PLN")]
+    [InlineData("18:30")]
+    [InlineData("609 234 567")]
+    public void Masking_just_the_card_preserves_the_following_amount_time_or_phone(string following)
+    {
+        foreach (var checksums in new[] { true, false })
+        {
+            var options = new PiiMaskOptions { PaymentCards = true, ValidateChecksums = checksums };
+            var result = PiiMasker.Mask("4532 0151 1283 0366 " + following, options);
+            Assert.Equal(PiiMasker.PaymentCardPlaceholder + " " + following, result.RedactedText);
+            Assert.Equal(1, result.TotalMatches);
+        }
+    }
+
+    [Theory]
+    [InlineData("Anna Maria Kowalska", "Anna Maria", "Maria Kowalska")]
+    [InlineData("Anna Nowak-Kowalska", "Anna Nowak", "Nowak-Kowalska")]
+    [InlineData("Anna Maria Kowalska z Gdyni", "Anna Maria", "Maria Kowalska", "Kowalska z Gdyni")]
+    [InlineData("ABABABA", "ABABA")]
+    public void Overlapping_dictionary_values_cover_the_whole_phrase(string input, params string[] terms)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+
+        var marker = session.Protect("name", input, [.. terms.Select(term => new AiPseudonymizationTerm(term, "person"))]);
+
+        Assert.Equal("#", Regex.Replace(marker, @"\[\[ZP_[a-z]{20}\]\]", "#"));
+        Assert.Equal(new Dictionary<string, int> { ["term"] = 1 }, session.Counts);
+        Assert.NotEmpty(session.CacheInput(marker).Hash);
+        Assert.Equal(input, session.RestoreText(marker));
+        var schema = JsonSerializer.SerializeToElement(new { type = "string" });
+        var field = JsonSerializer.SerializeToElement(marker);
+        Assert.Throws<LlmException>(() => session.RestoreJson(field, schema, new Dictionary<string, AiPseudonymizationField> { [""] = new("name", "person") }));
+        var restored = session.RestoreJson(field, schema, new Dictionary<string, AiPseudonymizationField> { [""] = new("name", "term") });
+        Assert.Equal(input, restored.GetString());
+    }
+
+    [Theory]
+    [InlineData("Adam Nowak", "Ada")]
+    [InlineData(@"C:\braki\raport.pdf", "Rak")]
+    [InlineData("""{"path":"C:\\braki\\raport.pdf"}""", "Rak")]
+    [InlineData("""{"path":"C:\\fala"}""", "Ala")]
+    public void A_separate_short_name_does_not_match_another_name_or_path(string input, string term)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        AiPseudonymizationTerm[] terms = [new(term, "person")];
+        _ = session.Protect("name", term, terms);
+
+        Assert.Equal(input, session.Protect("description", input, terms));
+        Assert.NotEmpty(session.CacheInput(input).Hash);
+    }
+
+    [Theory]
+    [InlineData("""{"name":"\nRak"}""")]
+    [InlineData("""{"name":"\u0052ak"}""")]
+    [InlineData("""{"raw":"{\"name\":\"\\u0052ak\"}"}""")]
+    public void A_previously_protected_name_is_checked_in_decoded_JSON(string input)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        _ = session.Protect("name", "Rak", [new("Rak", "person")]);
+
+        Assert.Throws<LlmException>(() => session.CacheInput(input));
+    }
+
+    [Theory]
+    [InlineData("Biuro \"Alfa\"")]
+    [InlineData("Kraków\nPolna 2")]
+    [InlineData(@"C:\temp")]
+    public void Restored_JSON_quotes_the_value_but_a_standalone_marker_returns_the_original_text(string name)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        var text = JsonSerializer.Serialize(new { contact = name });
+
+        var result = session.Protect("field", text, [new(name, "company")]);
+        var marker = JsonElement.Parse(result).GetProperty("contact").GetString()!;
+        Assert.Equal(name, session.RestoreText(marker));
+        Assert.Equal(name, JsonElement.Parse(session.RestoreText(result)).GetProperty("contact").GetString());
+        var nested = JsonSerializer.Serialize(new { raw = result });
+        var restored = JsonElement.Parse(session.RestoreText(nested)).GetProperty("raw").GetString()!;
+        Assert.Equal(name, JsonElement.Parse(restored).GetProperty("contact").GetString());
+    }
+
+    [Fact]
+    public void A_quoted_title_and_a_path_do_not_absorb_the_start_of_a_JSON_array()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        const string input = """Temat "faktura" w C:\nowy ["jan\u0040kowalski.pl"]""";
+
+        var safe = session.Protect("field", input);
+        Assert.Equal("""Temat "faktura" w C:\nowy ["#"]""", Regex.Replace(safe, @"\[\[ZP_[a-z]{20}\]\]", "#"));
+        Assert.Equal("""Temat "faktura" w C:\nowy ["jan@kowalski.pl"]""", session.RestoreText(safe));
+    }
+
+    [Theory]
+    [InlineData("""["end ", " \u0052ak"]""")]
+    [InlineData("""{"name ": " \u0052ak"}""")]
+    [InlineData("""["end ", {"name": " \u0052ak"}]""")]
+    public void Spaces_at_the_edges_of_adjacent_JSON_strings_do_not_hide_the_second_value(string text)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+
+        var safe = session.Protect("field", text, [new("Rak", "person")]);
+
+        Assert.Equal(1, session.Counts.GetValueOrDefault("person"));
+        Assert.NotEmpty(session.CacheInput(safe).Hash);
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(text), JsonElement.Parse(session.RestoreText(safe))));
+    }
+
+    [Theory]
+    [InlineData("\"Alfa\"")]
+    [InlineData("""{"contact":"\"Alfa\""}""")]
+    public void Quotes_can_belong_to_a_registered_name(string input)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+
+        var safe = session.Protect("field", input, [new("\"Alfa\"", "company")]);
+
+        Assert.Equal(1, session.Counts.GetValueOrDefault("company"));
+        Assert.DoesNotContain("Alfa", safe, StringComparison.Ordinal);
+        Assert.Equal(input, session.RestoreText(safe));
+    }
+
+    [Fact]
+    public void Quoted_plain_text_and_a_serialized_string_share_a_value_but_keep_their_own_escaping()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        const string path = @"C:\Units\Jan";
+        var plain = '"' + path + '"';
+        AiPseudonymizationTerm[] terms = [new(path, "path")];
+
+        var quoted = session.Protect("field", plain, terms);
+        var literal = session.Protect("field", JsonSerializer.Serialize(path), terms);
+        var embedded = session.Protect("field", JsonSerializer.Serialize(new { cmd = plain }), terms);
+
+        Assert.Equal(plain, session.RestoreText(quoted));
+        Assert.Equal(path, JsonElement.Parse(session.RestoreText(literal)).GetString());
+        Assert.Equal(plain, JsonElement.Parse(session.RestoreText(embedded)).GetProperty("cmd").GetString());
+    }
+
+    [Theory]
+    [InlineData("""{"a":"x\ny"} C:\temp <jan@example.com> "ok" """)]
+    [InlineData("""Subject "invoice", C:\braki\raport.pdf "end" """)]
+    public void A_complete_quotation_is_not_paired_again_with_the_next_one(string text)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+
+        var safe = session.Protect("field", text, [new("Rak", "person")]);
+
+        Assert.Equal(0, session.Counts.GetValueOrDefault("person"));
+        Assert.Equal(text, session.RestoreText(safe));
+    }
+
+    [Theory]
+    [InlineData("""["x "] " \u0052ak" """)]
+    [InlineData("{\"a\":\"x \"}\n\" \\u0052ak\"")]
+    [InlineData("""5" ["\u0052ak"]""")]
+    public void A_literal_after_a_container_or_an_inch_mark_is_still_decoded(string text)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+
+        var safe = session.Protect("field", text, [new("Rak", "person")]);
+
+        Assert.Equal(1, session.Counts.GetValueOrDefault("person"));
+        Assert.NotEmpty(session.CacheInput(safe).Hash);
+        Assert.Throws<LlmException>(() => session.CacheInput(text));
+    }
+
+    [Fact]
+    public void Serializing_an_already_quoted_path_adds_only_one_layer_of_escapes()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        const string path = @"C:\Units\Jan";
+        var plain = '"' + path + '"';
+        var input = JsonSerializer.Serialize(plain);
+
+        var safe = session.Protect("field", input, [new(path, "path")]);
+
+        Assert.Equal(plain, JsonElement.Parse(session.RestoreText(safe)).GetString());
+    }
+
+    [Fact]
+    public void A_quoted_name_does_not_match_an_unquoted_value_between_JSON_delimiters()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        const string input = """{"contact":"\"Alfa\"","note":"Alfa"}""";
+
+        var safe = session.Protect("field", input, [new("\"Alfa\"", "company")]);
+
+        Assert.Equal("Alfa", JsonElement.Parse(safe).GetProperty("note").GetString());
+        Assert.NotEmpty(session.CacheInput(safe).Hash);
+        Assert.Throws<LlmException>(() => session.CacheInput(input));
+        Assert.Equal(input, session.RestoreText(safe));
+    }
+
+    [Fact]
+    public void A_path_after_an_inch_mark_does_not_hide_the_next_JSON_string()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        const string input = """Monitor 27" C:\nowy ["jan\u0040example.com"]""";
+
+        var safe = session.Protect("field", input);
+
+        Assert.Equal("""Monitor 27" C:\nowy ["#"]""", Regex.Replace(safe, @"\[\[ZP_[a-z]{20}\]\]", "#"));
+        Assert.NotEmpty(session.CacheInput(safe).Hash);
+    }
+
+    [Fact]
+    public void Quotes_in_prose_do_not_turn_a_Windows_path_into_a_JSON_string()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        const string input = """Subject "invoice" from <jan@example.com> in C:\temp "end" """;
+
+        var safe = session.Protect("field", input);
+
+        Assert.Equal(input, session.RestoreText(safe));
+    }
+
+    [Fact]
+    public void A_JSON_string_embedded_in_a_field_keeps_its_own_escapes()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        const string company = "Firma \"Alfa\"";
+        var text = JsonSerializer.Serialize(new { raw = JsonSerializer.Serialize(company) });
+
+        var safe = session.Protect("field", text, [new(company, "company")]);
+
+        var raw = JsonElement.Parse(session.RestoreText(safe)).GetProperty("raw").GetString()!;
+        Assert.Equal(company, JsonElement.Parse(raw).GetString());
+    }
+
+    [Fact]
+    public void Escapes_in_a_leaf_are_not_an_extra_level_of_nested_JSON()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        var text = """{"name":"\u0052ak","notes":"a\nb"}""";
+        for (var i = 0; i < 8; i++) text = JsonSerializer.Serialize(new { raw = text });
+
+        var safe = session.Protect("field", text, [new("Rak", "person")]);
+
+        Assert.NotEmpty(session.CacheInput(safe).Hash);
+        var restored = session.RestoreText(safe);
+        for (var i = 0; i < 8; i++) restored = JsonElement.Parse(restored).GetProperty("raw").GetString()!;
+        Assert.Equal("Rak", JsonElement.Parse(restored).GetProperty("name").GetString());
+        Assert.Equal("a\nb", JsonElement.Parse(restored).GetProperty("notes").GetString());
+    }
+
+    [Fact]
+    public void Marker_expansion_is_checked_before_returning_an_unusable_result()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        var text = string.Join(" ", Enumerable.Repeat("Jan", 15_000));
+
+        Assert.Throws<LlmException>(() => session.Protect("field", text, [new("Jan", "person")]));
+    }
+
+    [Fact]
+    public void Literal_angle_brackets_in_JSON_do_not_exhaust_the_restoration_limit()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        var text = "{\"note\":\"" + new string('<', 65_000) + " jan@example.com\"}";
+
+        var safe = session.Protect("field", text);
+
+        Assert.Equal(text, session.RestoreText(safe));
+    }
+
+    [Fact]
+    public void A_quoted_fragment_in_a_field_keeps_its_literal_less_than_sign()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        const string input = """{"msg":"Wpisał \"<b>\\nJan\""}""";
+
+        var safe = session.Protect("field", input, [new("Jan", "person")]);
+
+        Assert.DoesNotContain("Jan", safe, StringComparison.Ordinal);
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(input), JsonElement.Parse(session.RestoreText(safe))));
+    }
+
+    [Fact]
+    public void Eight_levels_of_JSON_inside_JSON_round_trip_but_the_ninth_is_refused()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        AiPseudonymizationTerm[] terms = [new("Rak", "person")];
+        var text = """{"name":"Rak"}""";
+        for (var i = 0; i < 8; i++) text = JsonSerializer.Serialize(new { raw = text });
+
+        var safe = session.Protect("field", text, terms);
+
+        Assert.NotEmpty(session.CacheInput(safe).Hash);
+        var restored = session.RestoreText(safe);
+        for (var i = 0; i < 8; i++) restored = JsonElement.Parse(restored).GetProperty("raw").GetString()!;
+        Assert.Equal("Rak", JsonElement.Parse(restored).GetProperty("name").GetString());
+        Assert.Throws<LlmException>(() => session.Protect("field", JsonSerializer.Serialize(new { raw = text }), terms));
+    }
+
+    [Fact]
+    public void Dictionary_values_cannot_consume_the_quote_that_ends_a_JSON_string()
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        const string input = """{"name":"Alfa"}""";
+
+        var safe = session.Protect("field", input, [new("Alfa\"", "company")]);
+        Assert.Equal(input, safe);
+    }
+
+    [Theory]
     [InlineData("""{"password": "my'secret123"}""", """{"password": "[secret]"}""")]
     [InlineData("""{"client_secret": "don't_leak_99"}""", """{"client_secret": "[secret]"}""")]
     [InlineData("""Server=db;Password="my'secret123";Database=x""", """Server=db;Password="[secret]";Database=x""")]
@@ -110,7 +436,8 @@ public sealed class MaskingBoundariesTests
 
     /// <summary>Values and numbers that overlap or touch: nothing that a value covered stays, and every marker can be restored.</summary>
     [Theory]
-    [InlineData("Jan Nowak <jan@firma.pl>", "# <#>", "Jan Nowak", "Nowak <jan@firma.pl>")]
+    [InlineData("Jan Nowak <jan@firma.pl>", "# <#>", "Jan Nowak")]
+    [InlineData("Jan Nowak <jan@firma.pl>", "#", "Jan Nowak", "Nowak <jan@firma.pl>")]
     [InlineData("ul. Polna 12 601 234 567", "# #", "ul. Polna 12")]
     [InlineData("Jan jan@firma.pl", "Jan #", "Jan [")]
     [InlineData("Rozmawiałem z panem Małym.", "Rozmawiałem z panem #m.", "Mały")]

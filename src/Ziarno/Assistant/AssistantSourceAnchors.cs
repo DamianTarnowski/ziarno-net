@@ -1185,9 +1185,14 @@ public sealed class AssistantSourceAnchorRegistry
     /// <summary>A word or a file name ("Contract", "contract.pdf") rather than an address: no scheme, path, escape or entity.</summary>
     private static bool IsPlainWord(ReadOnlySpan<char> destination)
     {
+        destination = destination.Trim();
+        if (destination is ['„' or '“' or '«' or '"', .., '”' or '“' or '»' or '"']) destination = destination[1..^1];
+        if (destination is [.., >= '0' and <= '9', '%']) destination = destination[..^1];
+        if (destination is ['§', ..]) destination = destination[1..];
+        if (destination.IsEmpty) return false;
         foreach (var c in destination)
         {
-            if (!char.IsLetterOrDigit(c) && c is not ('.' or ',' or '-' or '_'))
+            if (!char.IsLetterOrDigit(c) && c is not ('.' or ',' or '-' or '_' or '\u00A0' or '\u202F'))
             {
                 return false;
             }
