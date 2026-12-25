@@ -90,6 +90,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Ollama keeps usage on server errors and incomplete replies. A missing message or an unusable list of calls without any other content is a server error.
 
+- A refund can include a percentage and an equivalent amount. Its label stays intact when checking a sign, while a separately labeled result in parentheses is checked on its own.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

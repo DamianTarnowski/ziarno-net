@@ -1966,31 +1966,44 @@ public static partial class AnswerVerifier
     private static (int From, int To) OwnClause(string text, Span span, int from, int to)
     {
         var end = span.Start + span.Length;
-        var amounts = Numbers(text[from..to], AmountPattern()).Where(n => n.Percent || n.DecimalPlaces == 2 || n.CurrencyStart >= 0 || CurrencyAtStart().IsMatch(text.AsSpan(from + n.Start + n.Span.Length)))
-            .Select(n => from + n.Start).ToList();
-        for (var i = span.Start - 1; i > from; i--)
+        var left = from;
+        var right = to;
+        foreach (var number in Numbers(text[from..to], AmountPattern()))
         {
-            if (IsBoundary(i) && amounts.Any(a => a < i))
+            var start = from + number.Start;
+            var after = start + number.Span.Length;
+            if (!number.Percent && number.DecimalPlaces != 2 && number.CurrencyStart < 0 && !CurrencyAtStart().IsMatch(text.AsSpan(after)))
             {
-                from = i + 1;
+                continue;
+            }
+
+            if (after <= span.Start && Boundary(after, span.Start, number.Percent) is { } before)
+            {
+                left = before + 1;
+            }
+            else if (start >= end && Boundary(end, start, number.Percent) is { } next)
+            {
+                right = next;
                 break;
             }
         }
 
-        for (var i = end; i < to; i++)
+        return (left, right);
+
+        int? Boundary(int first, int last, bool percent)
         {
-            if (IsBoundary(i) && amounts.Any(a => a > i))
+            if (percent && EquivalentAmount().IsMatch(text.AsSpan(first, last - first))) return null;
+            for (var i = first; i + 1 < last; i++)
             {
-                to = i;
-                break;
+                if ((!percent && text[i] is ',' or ';' && char.IsWhiteSpace(text[i + 1]))
+                    || (char.IsWhiteSpace(text[i]) && NextAmountLabel().IsMatch(text.AsSpan(i + 1, last - i - 1))))
+                {
+                    return i;
+                }
             }
+
+            return null;
         }
-
-        return (from, to);
-
-        bool IsBoundary(int index) => index + 1 < to
-            && ((text[index] is ',' or ';' && char.IsWhiteSpace(text[index + 1]))
-                || (char.IsWhiteSpace(text[index]) && NextAmountLabel().IsMatch(text.AsSpan(index + 1, to - index - 1))));
     }
 
     /// <summary>Whether the dash before the number only marks a list item: „- 120,00 zł” at the start of a line, or one of <paramref name="listDashes"/>.</summary>
@@ -2265,8 +2278,11 @@ public static partial class AnswerVerifier
     private static partial Regex CurrencyAtStart();
 
     // When there are two amounts, a new label can separate them even without a comma. A conjunction alone may still join two refunds.
-    [GeneratedRegex(@"\A[*_]*(?:wynik|saldo|bilans|suma|razem|zysk|dochód|marża|cena|kwota|wartość|rabat|upust|zwrot|strata"
-        + @"|result|balance|total|profit|price|amount|discount|refund|loss)(?!\p{L})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A[\s,;:–—-]*(?:czyli|tj\.|tzn\.|to jest|or|that is|i\.e\.)(?!\p{L})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex EquivalentAmount();
+
+    [GeneratedRegex(@"\A[*_(\[]*(?:wynik(?:i|u|ów|iem)?|sald[oa]|bilans(?:e|u|ów)?|suma|razem|zysk(?:i|u|ów)?|dochód|dochody|marża|cena|kwota|wartość|rabat|upust|zwrot|strata"
+        + @"|results?|balances?|totals?|profits?|prices?|amounts?|discounts?|refunds?|loss)(?!\p{L})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NextAmountLabel();
 
     // The second dash of a parenthetical: „− 1 200 zł − płatny z góry”.

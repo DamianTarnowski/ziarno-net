@@ -5,6 +5,36 @@ namespace Ziarno.Tests;
 public sealed class AmountLayoutEdgeTests
 {
     [Theory]
+    [InlineData("Rabat 5%, czyli +1200,00 zł.", true)]
+    [InlineData("Zwrot 100%, czyli +1200,00 zł.", true)]
+    [InlineData("Zwrot 100%, tj. +1200,00 zł.", true)]
+    [InlineData("Rabat 5% czyli kwota +1200,00 zł.", true)]
+    [InlineData("Rabat 50,00 zł, a zwrot to kwota +1200,00 zł.", true)]
+    [InlineData("Rabat 50,00 zł i zwrot w kwocie +1200,00 zł.", true)]
+    [InlineData("Rabat 50,00 zł (wynik: +1200,00 zł).", false)]
+    [InlineData("Rabat 50,00 zł (wynik końcowy: +1200,00 zł).", false)]
+    [InlineData("Rabat 50,00 zł i wyniki: +1200,00 zł.", false)]
+    [InlineData("Rabat 50 zł, salda: +1200,00 zł.", false)]
+    [InlineData("Rabat 50 zł i zyski +1200 zł.", false)]
+    [InlineData("Rabat 5%, a wynik wynosi +1200 zł.", false)]
+    [InlineData("Rabat 50 zł a wynik to kwota +1200 zł.", false)]
+    [InlineData("Rabat 5%, a kwota wyniku to +1200 zł.", false)]
+    [InlineData("Zwrot w kwocie +1200 zł oraz rabat 50 zł.", true)]
+    [InlineData("Wynik +1200 zł (rabat 5%).", false)]
+    [InlineData("Rabat 50,00 zł, zwrot po korekcie wyniósł +1200,00 zł.", true)]
+    [InlineData("Discount 50.00 USD and refund amount +1200.00 USD.", true)]
+    [InlineData("Discount 50.00 USD and total amount +1200.00 USD.", false)]
+    [InlineData("Refund 100%, or +1200.00 USD.", true)]
+    public void The_percent_and_full_label_can_describe_the_same_amount(string answer, bool supported)
+    {
+        var source = answer.Contains("USD", StringComparison.Ordinal)
+            ? "Discount 50.00 USD. Total -1200.00 USD."
+            : "Rabat 5% to 50,00 zł. Wynik: -1200,00 zł.";
+        var check = AnswerVerifier.Verify(answer, [source]);
+        Assert.Equal(supported, Assert.Single(check.Claims, c => c.Text.Contains("1200", StringComparison.Ordinal)).Supported);
+    }
+
+    [Theory]
     [InlineData("Rabat 50,00 zł a wynik: +1200,00 zł.", false)]
     [InlineData("Rabat 50 zł i wynik +1200,00 zł.", false)]
     [InlineData("Rabat 50,00 zł oraz saldo: +1200,00 zł.", false)]
