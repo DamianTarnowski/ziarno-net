@@ -373,6 +373,11 @@ internal sealed class AnthropicSegment
     {
         if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
         {
+            if (content.EnumerateArray().Any(static block => block.ValueKind != JsonValueKind.Object))
+            {
+                throw Charged(new LlmException(LlmErrorKind.ServerError,
+                    $"{provider} ({model}): invalid content block.", provider, model), root);
+            }
             return FromJson(root);
         }
 

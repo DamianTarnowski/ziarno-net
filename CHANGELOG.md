@@ -86,6 +86,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - A durable agent with an external client loop uses the whole turn cost once, even if the client returns only the final price. A mixed or incomplete total remains unknown.
 
+- A malformed Responses item, Chat Completions choice or Claude content block now reports an error with the usage the provider supplied. The rejected answer is charged once.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

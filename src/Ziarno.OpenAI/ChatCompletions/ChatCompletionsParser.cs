@@ -19,7 +19,20 @@ internal static class ChatCompletionsParser
         HashSet<string>? usedCallIds = null)
     {
         var usage = ReportedUsage(root, readCacheExpiry);
+        try
+        {
+            return ParseResponse(root, provider, model, context, thinkingScope, usedCallIds, usage);
+        }
+        catch (Exception ex) when (ex is not (LlmException or OutOfMemoryException))
+        {
+            BilledUsage.Attach(ex, usage);
+            throw;
+        }
+    }
 
+    private static ChatResponse ParseResponse(JsonElement root, string provider, string model, ChatErrorContext context, string? thinkingScope,
+        HashSet<string>? usedCallIds, UsageDetails? usage)
+    {
         // OpenRouter: a provider error also comes with status 200, as an error object without choices (some servers: error as text).
         ThrowIfError(root, provider, model, context, usage);
 
@@ -31,6 +44,11 @@ internal static class ChatCompletionsParser
         var choice = FirstChoice(choices);
         var finish = Canonical(String(choice, "finish_reason"));
         var message = choice.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.Object ? m : default;
+        if (m.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.Object))
+        {
+            ThrowIfFailed(finish, false, choice, provider, model, context, usage);
+            throw new JsonException("Invalid message in a chat completion.");
+        }
         var contents = new List<AIContent>();
         var details = message.ValueKind == JsonValueKind.Object && message.TryGetProperty("reasoning_details", out var d) && d.ValueKind == JsonValueKind.Array
             ? d

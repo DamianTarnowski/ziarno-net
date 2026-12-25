@@ -15,6 +15,19 @@ internal static class ResponsesParser
 {
     public static ChatResponse Parse(JsonElement root, string provider, string model, string? binding = null)
     {
+        try
+        {
+            return ParseResponse(root, provider, model, binding);
+        }
+        catch (Exception ex) when (ex is not (LlmException or OutOfMemoryException) && root.ValueKind == JsonValueKind.Object)
+        {
+            BilledUsage.Attach(ex, ReportedUsage(root));
+            throw;
+        }
+    }
+
+    private static ChatResponse ParseResponse(JsonElement root, string provider, string model, string? binding)
+    {
         ThrowIfFailed(root, provider, model, binding);
         var status = String(root, "status");
         ThrowIfCancelled(root, status, provider, model);
@@ -40,6 +53,10 @@ internal static class ResponsesParser
         {
             foreach (var item in output.EnumerateArray())
             {
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    throw new JsonException("Invalid item in the response output.");
+                }
                 switch (String(item, "type"))
                 {
                     case "reasoning":
@@ -335,6 +352,10 @@ internal static class ResponsesParser
         {
             foreach (var part in parts.EnumerateArray())
             {
+                if (part.ValueKind != JsonValueKind.Object)
+                {
+                    throw new JsonException("Invalid part of the response message.");
+                }
                 switch (String(part, "type"))
                 {
                     case "output_text":

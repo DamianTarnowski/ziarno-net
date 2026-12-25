@@ -15,6 +15,84 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class RejectedAnswerCostTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Malformed_anthropic_blocks_keep_the_reported_usage(int block)
+    {
+        var root = JsonNode.Parse(Fixture("anthropic-thinking-tool.json"))!;
+        root["content"]![block] = null;
+        await using var server = new FaultyProvider(FaultyReply.Body(root.ToJsonString()));
+        var budget = new ChatUsageBudget();
+        await using var host = ProviderUsageFixture.Host(server, "Anthropic", budget);
+        using var payer = LlmBudget.For(new("company-a"));
+        using var scope = UsageScope.Begin();
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => ProviderUsageFixture.Call(host, stream: false));
+
+        Assert.Equal(LlmErrorKind.ServerError, error.Kind);
+        Assert.Single(server.Requests);
+        var record = Assert.Single(scope.Records, r => r.Operation == "abandoned");
+        Assert.Equal((719L, 300L, UsageTokenSource.Provider), (record.InputTokens, record.OutputTokens, record.TokenSource));
+        Assert.Equal(0.001019m, record.Cost);
+        Assert.Equal(record.Cost, Assert.Single(budget.Settled));
+    }
+
+    [Theory]
+    [InlineData("choice")]
+    [InlineData("tool")]
+    [InlineData("message")]
+    public async Task Malformed_completions_fields_keep_the_reported_usage(string field)
+    {
+        var root = JsonNode.Parse(Fixture("chat-completions/ollama-v1-tool-call.json"))!;
+        switch (field)
+        {
+            case "choice": root["choices"]![0] = null; break;
+            case "tool": root["choices"]![0]!["message"]!["tool_calls"]![0] = null; break;
+            case "message": root["choices"]![0]!["message"] = 1; break;
+        }
+        await using var server = new FaultyProvider(FaultyReply.Body(root.ToJsonString()));
+        var budget = new ChatUsageBudget();
+        await using var host = Host(server, budget, OpenAICompatibleProvider.Type);
+        using var payer = LlmBudget.For(new("company-a"));
+        using var scope = UsageScope.Begin();
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => ChatUsageFixture.Call(host, streaming: false));
+
+        Assert.Equal(LlmErrorKind.ServerError, error.Kind);
+        Assert.Single(server.Requests);
+        AssertSettled(scope, budget, 277, 18);
+    }
+
+    [Theory]
+    [InlineData("timestamp")]
+    [InlineData("output")]
+    [InlineData("part")]
+    public async Task Malformed_responses_fields_keep_the_reported_usage(string field)
+    {
+        var root = JsonNode.Parse(Fixture("responses-cache-write.json"))!;
+        switch (field)
+        {
+            case "timestamp": root["created_at"] = long.MaxValue; break;
+            case "output": root["output"]![0] = null; break;
+            case "part": root["output"]![0]!["content"]![0] = null; break;
+        }
+        await using var server = new FaultyProvider(FaultyReply.Body(root.ToJsonString()));
+        var budget = new ChatUsageBudget();
+        await using var host = ChatUsageFixture.Host(server, budget);
+        using var payer = LlmBudget.For(new("company-a"));
+        using var scope = UsageScope.Begin();
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => ChatUsageFixture.Call(host, streaming: false));
+
+        Assert.Equal(LlmErrorKind.ServerError, error.Kind);
+        Assert.Single(server.Requests);
+        var record = Assert.Single(scope.Records, r => r.Operation == "abandoned");
+        Assert.Equal((5175L, 15L, 5172L, UsageTokenSource.Provider), (record.InputTokens, record.OutputTokens, record.CacheWriteInputTokens, record.TokenSource));
+        Assert.Equal(ChatUsageFixture.Pricing().Calculate(5175, 0, 15, 5172), record.Cost);
+        Assert.Equal(record.Cost, Assert.Single(budget.Settled));
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static string Fixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
