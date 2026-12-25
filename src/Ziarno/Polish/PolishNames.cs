@@ -123,7 +123,10 @@ public static partial class PolishNames
         var words = Words().Split(query).Where(w => w.Length > 0).ToList();
 
         // An uppercase phrase may contain inflected words. A single company name such as PGE S.A. keeps its acronym.
-        var shouting = words.Count(w => !LegalForms.Contains(Fold(w))) > 1 && query.Any(char.IsLetter) && query.Where(char.IsLetter).All(char.IsUpper);
+        // O and Z are prepositions before a name, but also occur in company suffixes such as sp. z o.o.
+        var startsWithPreposition = words.Count == 2 && Fold(words[0]) is "o" or "z";
+        var shouting = (startsWithPreposition || words.Count(w => !LegalForms.Contains(Fold(w))) > 1)
+            && query.Any(char.IsLetter) && query.Where(char.IsLetter).All(char.IsUpper);
         foreach (var word in words)
         {
             var folded = Fold(word);
@@ -340,7 +343,7 @@ public static partial class PolishNames
         if (term.Short is not null && term.Text.Length <= 3)
         {
             // Match Olka to Olek as well.
-            return word.Text == term.Text || (word.Text is [_, _, 'e', var last] && !IsVowel(last) && word.Text[..2] + last == term.Text);
+            return word.Text == term.Text || (word.Text is [_, var middle, 'e', var last] && !IsVowel(middle) && !IsVowel(last) && word.Text[..2] + last == term.Text);
         }
 
         if (word.Text.StartsWith(term.Text, StringComparison.Ordinal))

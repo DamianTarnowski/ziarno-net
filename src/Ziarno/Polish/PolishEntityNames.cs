@@ -175,7 +175,7 @@ public sealed partial class PolishEntityMentions
         for (var at = key.Length > 3 ? _lower.IndexOf(key, StringComparison.Ordinal) : -1; at >= 0; at = _lower.IndexOf(key, at + 1, StringComparison.Ordinal))
         {
             var end = at + key.Length;
-            if (!(Letter(at - 1) || (Sign(at - 1) && Letter(at - 2))) && !(Letter(end) || (Sign(end) && Letter(end + 1))))
+            if (!Letter(at - 1) && !Sign(at - 1) && !(Letter(end) || (Sign(end) && Letter(end + 1))))
             {
                 return true;
             }
@@ -198,7 +198,7 @@ public sealed partial class PolishEntityMentions
     private static partial Regex DigitRun();
 
     /// <summary>A landline with a parenthesized area code.</summary>
-    [GeneratedRegex(@"\(\d{2}\)" + Separator + @"\d(?:" + Separator + @"\d){6}(?!\d)")]
+    [GeneratedRegex(@"\(\d{2}\)" + Separator + @"\d(?:" + Separator + @"\d){6}(?!" + Separator + @"\d)")]
     private static partial Regex Landline();
 
     /// <summary>A word or a number with connectors ("FV/12/2026", "VA-55821").</summary>
