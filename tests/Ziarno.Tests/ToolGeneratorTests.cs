@@ -709,6 +709,104 @@ public sealed class ToolGeneratorTests
         Assert.Contains("\\\"Stage\\\":{}", source, StringComparison.Ordinal);   // the converter reads text, so a number in the schema would be wrong
     }
 
+    [Theory]
+    [InlineData("public Amount() {} public Amount(List<string> items) => Items = items; [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)] public List<string> Items { get; } = new();", false)]
+    [InlineData("public Amount(decimal gross) => Net = gross / 1.23m; public decimal Net { get; init; } public decimal Gross => Net * 1.23m;", false)]
+    [InlineData("private readonly decimal _value; public Amount(decimal value) => _value = value; public decimal Value => _value;", true)]
+    [InlineData("private readonly decimal _value; public Amount(decimal raw) => _value = raw; public decimal Value { get { return _value; } }", true)]
+    [InlineData("public decimal Net { get; init; } public Amount(decimal value) => Net = value; public decimal Value => Net;", false)]
+    [InlineData("public Amount(decimal raw) => Value = raw; public decimal Value { get; }", true)]
+    [InlineData("public Amount(decimal raw) { Value = raw; } public decimal Value { get; }", true)]
+    [InlineData("public Amount(decimal value) { Net = value; } public decimal Net { get; init; } public decimal Value { get { return Net; } }", false)]
+    [InlineData("public Amount(decimal price) => Price = price; public decimal Price { get; init; } public string Currency { get; } = \"EUR\";", false)]
+    public void Struct_diagnostics_distinguish_initializers_populated_collections_and_unbound_values(string members, bool refused)
+    {
+        var (diagnostics, compilation, _) = Run($$"""
+            public readonly struct Amount { {{members}} }
+            [JsonSerializable(typeof(Amount))]
+            public sealed class Contract() : JsonSerializerContext(null)
+            {
+                public static Contract Default { get; } = new();
+                protected override System.Text.Json.JsonSerializerOptions? GeneratedSerializerOptions => null;
+                public override System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type) => null;
+            }
+            [ZiarnoToolJson(typeof(Contract))]
+            public static partial class Tools
+            {
+                [ZiarnoTool, Description("Save an amount.")] public static string Save(Amount amount) => "";
+            }
+            """);
+
+        if (refused)
+            Assert.Contains(diagnostics, d => d.Id == "ZTG002" && d.GetMessage().Contains("Amount.Value", StringComparison.Ordinal));
+        else
+        {
+            Assert.Empty(diagnostics);
+            Assert.True(compilation.IsEmpty, string.Join(Environment.NewLine, compilation));
+        }
+    }
+
+    private readonly struct PopulatedBag
+    {
+        public PopulatedBag() { }
+        public PopulatedBag(List<string> items) => Items = items;
+        [System.Text.Json.Serialization.JsonObjectCreationHandling(System.Text.Json.Serialization.JsonObjectCreationHandling.Populate)]
+        public List<string> Items { get; } = new();
+    }
+
+    [Fact]
+    public void The_serializer_populates_the_collection_of_a_struct_with_a_default_constructor()
+    {
+        var bag = System.Text.Json.JsonSerializer.Deserialize<PopulatedBag>("""{"Items":["A","B"]}""");
+        Assert.Equal(["A", "B"], bag.Items);
+    }
+
+    [Fact]
+    public void A_nullable_constructor_argument_can_initialize_a_nonnullable_property()
+    {
+        var (diagnostics, compilation, source) = Run("""
+            public sealed class Filter
+            {
+                public string Client { get; }
+                [JsonConstructor] public Filter(string? client = null) => Client = client ?? "";
+            }
+            [JsonSerializable(typeof(Filter))]
+            public sealed class Contract() : JsonSerializerContext(null)
+            {
+                public static Contract Default { get; } = new();
+                protected override System.Text.Json.JsonSerializerOptions? GeneratedSerializerOptions => null;
+                public override System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type) => null;
+            }
+            [ZiarnoToolJson(typeof(Contract))]
+            public static partial class Tools
+            {
+                [ZiarnoTool, Description("Filter.")] public static string Search(Filter filter) => filter.Client;
+            }
+            """);
+
+        Assert.Empty(diagnostics);
+        Assert.True(compilation.IsEmpty, string.Join(Environment.NewLine, compilation));
+        Assert.Contains("'Client':{'type':['string','null'],'default':null}", source.Replace("\\\"", "'", StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_suppressed_null_default_does_not_make_a_required_service_optional()
+    {
+        var (diagnostics, compilation, source) = Run("""
+            #nullable enable
+            public static partial class Tools
+            {
+                [ZiarnoTool, Description("Read.")] public static string Read(ToolContext context = null!, IServiceProvider services = null!, string text = null!) => text;
+            }
+            """);
+
+        Assert.Empty(diagnostics);
+        Assert.True(compilation.IsEmpty, string.Join(Environment.NewLine, compilation));
+        Assert.Contains("= GetToolContext(arguments);", source, StringComparison.Ordinal);
+        Assert.Contains("= GetServices(arguments, Name);", source, StringComparison.Ordinal);
+        Assert.Contains("'text':{'type':'string'}", source.Replace("\\\"", "'", StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
     /// <summary>Without [JsonConstructor], the struct would silently discard the amount.</summary>
     [Theory]
     [InlineData("public Amount(decimal value) { Value = value; } public decimal Value { get; }", true)]

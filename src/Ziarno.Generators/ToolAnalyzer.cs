@@ -281,7 +281,8 @@ internal sealed partial class ToolAnalyzer
             }
 
             // A null default in nullable-oblivious code also permits an explicit null argument.
-            var nullByDefault = parameter.Type.IsReferenceType && parameter.HasExplicitDefaultValue && parameter.ExplicitDefaultValue is null;
+            var explicitNull = parameter.Type.IsReferenceType && parameter.HasExplicitDefaultValue && parameter.ExplicitDefaultValue is null;
+            var nullByDefault = explicitNull && parameter.Type.NullableAnnotation == NullableAnnotation.None;
             var parameterType = nullByDefault ? parameter.Type.WithNullableAnnotation(NullableAnnotation.Annotated) : parameter.Type;
             arguments.Add(nullByDefault ? local + "!" : local);
             var special = SpecialArgument(parameterType);
@@ -309,12 +310,13 @@ internal sealed partial class ToolAnalyzer
             string fallback;
             if (parameter.HasExplicitDefaultValue)
             {
-                if (DefaultJson(parameter.Type, parameter.ExplicitDefaultValue) is { } json)
+                var suppressedNull = explicitNull && parameterType.NullableAnnotation == NullableAnnotation.NotAnnotated;
+                if (!suppressedNull && DefaultJson(parameter.Type, parameter.ExplicitDefaultValue) is { } json)
                 {
                     schema.Set("default", json);
                 }
 
-                fallback = DefaultLiteral(parameter.Type, parameter.ExplicitDefaultValue);
+                fallback = DefaultLiteral(parameter.Type, parameter.ExplicitDefaultValue) + (suppressedNull ? "!" : "");
             }
             else
             {
@@ -815,8 +817,11 @@ internal sealed partial class ToolAnalyzer
 
             // Allow null in nullable-oblivious code. A default alone does not override an explicit non-nullable annotation.
             var nullByDefault = hasDefault && property.Type.IsReferenceType && parameter!.ExplicitDefaultValue is null;
-            var nullable = property.Type.IsReferenceType && (property.Type.NullableAnnotation == NullableAnnotation.Annotated
-                || (nullByDefault && property.Type.NullableAnnotation == NullableAnnotation.None));
+            // A constructor can accept null and store a non-null fallback in a get-only property.
+            var input = parameter is not null && (!type.IsValueType || IsMarkedConstructor((IMethodSymbol)parameter.ContainingSymbol))
+                ? parameter.Type : property.Type;
+            var nullable = input.IsReferenceType && (input.NullableAnnotation == NullableAnnotation.Annotated
+                || (nullByDefault && input.NullableAnnotation == NullableAnnotation.None));
             var custom = IsConverted(property.Symbol, property.Type);
             Merge(schema, custom ? new JObj() : StjSchema(property.Type, nullable, visiting, HasStringEnumConverter(property.Symbol)));
             if (!custom && hasDefault && (nullable || !nullByDefault)

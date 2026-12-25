@@ -36,6 +36,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Voice handoffs respect turn and cost limits reached while closing the previous connection. Per-model voices and output limits match aliases regardless of case.
 
+- The tool generator accepts computed properties and collections that JSON populates in place. It detects values assigned through a differently named struct constructor parameter and respects constructor nullability. An explicit non-nullable service with a suppressed null default remains required.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

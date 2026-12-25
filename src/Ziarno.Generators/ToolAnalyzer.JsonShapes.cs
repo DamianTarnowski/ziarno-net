@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Ziarno.Generators;
 
@@ -163,10 +164,58 @@ internal sealed partial class ToolAnalyzer
     }
 
     /// <summary>A get-only struct member set solely by a constructor that System.Text.Json does not invoke.</summary>
-    private bool IsLostInStruct(JsonMember property, ITypeSymbol owner) =>
-        !property.Settable && owner is INamedTypeSymbol { IsValueType: true } named && !named.InstanceConstructors.Any(IsMarkedConstructor)
-        && named.InstanceConstructors.SelectMany(c => c.Parameters)
-            .Any(p => string.Equals(p.Name, property.Symbol.Name, StringComparison.OrdinalIgnoreCase) && IsSameAtRunTime(p.Type, property.Type));
+    private bool IsLostInStruct(JsonMember property, ITypeSymbol owner)
+    {
+        if (property.Settable || owner is not INamedTypeSymbol { IsValueType: true } named
+            || named.InstanceConstructors.Any(IsMarkedConstructor) || IsPopulated(property, owner))
+            return false;
+
+        // A computed getter has no storage. A constructor parameter can have the same name without setting it.
+        var storage = property.Symbol;
+        if (storage is IPropertySymbol { SetMethod: null } && storage.DeclaringSyntaxReferences.Length > 0
+            && !named.GetMembers().OfType<IFieldSymbol>().Any(field => SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, storage)))
+        {
+            // A getter that simply returns an explicitly declared field still exposes stored data.
+            if (storage.DeclaringSyntaxReferences[0].GetSyntax() is not PropertyDeclarationSyntax declaration
+                || !_compilation.ContainsSyntaxTree(declaration.SyntaxTree))
+                return false;
+            var getter = declaration.AccessorList?.Accessors.FirstOrDefault();
+            var value = declaration.ExpressionBody?.Expression ?? getter?.ExpressionBody?.Expression
+                ?? (getter?.Body is { Statements.Count: 1 } body && body.Statements[0] is ReturnStatementSyntax statement ? statement.Expression : null);
+            if (value is not (IdentifierNameSyntax or MemberAccessExpressionSyntax)
+                || _compilation.GetSemanticModel(declaration.SyntaxTree).GetSymbolInfo(value).Symbol is not IFieldSymbol { IsReadOnly: true, IsStatic: false } field
+                || !SymbolEqualityComparer.Default.Equals(field.ContainingType.OriginalDefinition, named.OriginalDefinition))
+                return false;
+            storage = field;
+        }
+
+        foreach (var constructor in named.InstanceConstructors)
+        {
+            if (constructor.Parameters.IsEmpty) continue;
+            if (constructor.Parameters.Any(p => string.Equals(p.Name, property.Symbol.Name, StringComparison.OrdinalIgnoreCase)
+                && IsSameAtRunTime(p.Type, property.Type)))
+                return true;
+
+            // A direct assignment may use a different name, e.g. Amount(decimal raw) => Value = raw.
+            foreach (var reference in constructor.DeclaringSyntaxReferences)
+            {
+                if (reference.GetSyntax() is not ConstructorDeclarationSyntax syntax || !_compilation.ContainsSyntaxTree(syntax.SyntaxTree)) continue;
+                foreach (var assignment in syntax.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+                {
+                    if (assignment.Right is not IdentifierNameSyntax input
+                        || !constructor.Parameters.Any(p => p.Name == input.Identifier.ValueText))
+                        continue;
+                    var model = _compilation.GetSemanticModel(syntax.SyntaxTree);
+                    if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(assignment.Left).Symbol?.OriginalDefinition, storage.OriginalDefinition)
+                        && model.GetSymbolInfo(input).Symbol is IParameterSymbol parameter
+                        && SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol.OriginalDefinition, constructor.OriginalDefinition))
+                        return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// System.Text.Json fills the property without a setter in place: the property, its type or the context asks for
