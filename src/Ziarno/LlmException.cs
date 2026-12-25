@@ -118,6 +118,9 @@ public sealed class LlmException : Exception
     /// </summary>
     public const string PrivateNetworkBlockedCode = "private_network_blocked";
 
+    /// <summary>The currency of a priced call is incompatible with the budget counter's currency.</summary>
+    public const string BudgetCurrencyMismatchCode = "budget_currency_mismatch";
+
     internal const string LiteLlmDataClassRejectedCode = "litellm_data_class_rejected";
 
     private string? _provider;

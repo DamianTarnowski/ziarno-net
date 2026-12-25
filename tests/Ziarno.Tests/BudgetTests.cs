@@ -8,6 +8,52 @@ namespace Ziarno.Tests;
 /// <summary>In-memory budget, input estimate and model circuit breaker, without models.</summary>
 public sealed class BudgetTests
 {
+    [Theory]
+    [InlineData(30, true, true)]
+    [InlineData(30, true, false)]
+    [InlineData(30, false, false)]
+    [InlineData(14, true, false)]
+    [InlineData(14, false, false)]
+    public async Task A_voice_charge_after_midnight_reaches_the_current_period_once(int day, bool otherCall, bool erase)
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 11, day, 23, 59, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 4m, TenantMonthly: 5m), clock);
+        var request = Request(0m) with { Task = "voice", CostUnknown = true };
+        var first = await memory.ReserveAsync(request, Ct);
+        var second = await memory.ReserveAsync(request, Ct);
+        clock.Now = clock.Now.AddMinutes(2);
+        if (otherCall)
+        {
+            await memory.SettleAsync(await memory.ReserveAsync(Request(1m, "other"), Ct), 1m, Ct);
+        }
+        if (erase) memory.AnonymizeUser("firma-a", "user:1");
+
+        await memory.SettleAsync(first, 1m, Ct);
+        await memory.SettleAsync(first, 1m, Ct);
+        await memory.SettleAsync(second, 2m, Ct);
+
+        Assert.Equal((3m, 3m), memory.Spent("firma-a"));
+        Assert.Equal(erase ? (0m, 0m) : (3m, 3m), memory.Spent("firma-a", "user:1"));
+        await Assert.ThrowsAsync<LlmException>(() => memory.ReserveAsync(Request(2m), Ct).AsTask());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_incurred_charge_bypasses_the_amount_limit_only_in_the_counters_currency(bool unknown)
+    {
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantMonthly: 1m));
+        await budget.SettleAsync(await budget.ReserveAsync(Request(1m), Ct), 1m, Ct);
+        var request = Request(unknown ? 0m : 2m) with { AlreadyIncurred = true, CostUnknown = unknown };
+
+        var mismatch = await Assert.ThrowsAsync<LlmException>(() => budget.ReserveAsync(request with { Currency = "PLN" }, Ct).AsTask());
+
+        Assert.Equal(LlmErrorKind.InvalidRequest, mismatch.Kind);
+        Assert.Equal(0m, budget.Spent("firma-a", null, "PLN").ThisMonth);
+        await budget.SettleAsync(await budget.ReserveAsync(request, Ct), 2m, Ct);
+        Assert.Equal(3m, budget.Spent("firma-a").ThisMonth);
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]

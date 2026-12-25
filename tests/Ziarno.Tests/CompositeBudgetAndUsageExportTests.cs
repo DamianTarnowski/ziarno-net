@@ -13,6 +13,42 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class CompositeBudgetAndUsageExportTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_currency_conflict_in_a_monitor_only_notifies_after_all_blocking_tiers_accept(bool accepts)
+    {
+        var monitor = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m));
+        var main = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: accepts ? 10m : 0m));
+        var request = new BudgetRequest(new BudgetSubject("company"), "voice", "model", 1m, "USD");
+        await monitor.SettleAsync(await monitor.ReserveAsync(request, Ct), 1m, Ct);
+        var events = new List<BudgetTierMonitorEvent>();
+        var composite = new CompositeLlmBudget(
+        [
+            BudgetTier.PassThrough("monitor", monitor, BudgetTierMode.Monitor,
+                (notice, _) => { events.Add(notice); return ValueTask.CompletedTask; }),
+            BudgetTier.PassThrough("main", main),
+        ]);
+
+        var reservation = composite.ReserveAsync(request with { Currency = "PLN" }, Ct).AsTask();
+        if (accepts)
+        {
+            await composite.SettleAsync(await reservation, 1m, Ct);
+            var notice = Assert.Single(events);
+            Assert.Equal(("monitor", LlmErrorKind.InvalidRequest), (notice.TierName, notice.Exception.Kind));
+        }
+        else
+        {
+            var refused = await Assert.ThrowsAsync<LlmException>(() => reservation);
+            Assert.Equal(LlmErrorKind.BudgetExceeded, refused.Kind);
+            Assert.Empty(events);
+        }
+
+        Assert.Equal(1m, monitor.Spent("company").Today);
+        Assert.Equal(0m, monitor.Spent("company", null, "PLN").Today);
+        Assert.Equal(accepts ? 1m : 0m, main.Spent("company").Today);
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]

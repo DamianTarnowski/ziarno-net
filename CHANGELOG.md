@@ -60,6 +60,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Voice usage retains the payer and operation captured when the session opened, including an absent payer. `RealtimeSessionInfo.Cost` covers its `Currency`, with a `CostByCurrency` snapshot for conversations whose transcription is priced in another currency.
 
+- An in-memory reservation held at zero for an unknown price is charged on the response date. `AlreadyIncurred` bypasses an exhausted limit but still checks a known or unpriced charge against the counter currency. A monitoring tier reports `LlmException.BudgetCurrencyMismatchCode` without blocking the call.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

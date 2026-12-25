@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
 
@@ -318,6 +319,8 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
 
     /// <summary>Pending reservations; anonymization clears the user, and the settlement then goes only to the tenant.</summary>
     private readonly Dictionary<Guid, (string Month, string Tenant, string? User, BudgetReservation Reservation, long ExpiresTicks)> _activeReservations = [];
+    // After a month change only the open session keeps the state for a single settlement alive.
+    private readonly ConditionalWeakTable<InMemoryState, BudgetSubject> _carried = new();
     private long _nextExpiry = long.MaxValue;
     private readonly Lock _lock = new();
     private readonly TimeProvider _time = time ?? TimeProvider.System;
@@ -413,12 +416,13 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             // Currencies first: numbers of different currencies must not be compared, and the refusal names the real reason.
             foreach (var (key, max, name) in counters)
             {
-                if (max is not null && (estimate > 0 || request.CostUnknown) && !request.AlreadyIncurred && _spent.TryGetValue(key, out var counter) && !counter.Accepts(request.Currency))
+                if (max is not null && (estimate > 0 || request.CostUnknown) && _spent.TryGetValue(key, out var counter) && !counter.Accepts(request.Currency))
                 {
                     var currency = counter.Currency;
                     throw new LlmException(LlmErrorKind.InvalidRequest,
                         $"The '{LlmBudget.CounterName(name)}' budget counter already holds spending in {currency}, and model {request.Model} is priced in " +
-                        $"{request.Currency}. A limit has one currency: give the priced models the same Pricing:Currency.")
+                        $"{request.Currency}. A limit has one currency: give the priced models the same Pricing:Currency.",
+                        providerCode: LlmException.BudgetCurrencyMismatchCode)
                     {
                         ModelAlias = request.Model,
                         ChatRecovery = ChatRecoveryMode.Stop,
@@ -556,9 +560,41 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             {
                 // An ordinary reservation (chat, embeddings…): settled once, a second settlement does nothing. It takes no space in the memory of
                 // settled identifiers (otherwise thousands of chat calls would push video handles out of it).
-                if (!_activeReservations.Remove(state.Id, out var active))
+                var pendingNow = _activeReservations.Remove(state.Id, out var active);
+                var withUser = active.User is not null;
+                if (!pendingNow)
                 {
-                    return (BudgetSettlement.AlreadySettled, null);
+                    if (!_carried.TryGetValue(state, out var carried)) return (BudgetSettlement.AlreadySettled, null);
+                    _carried.Remove(state);
+                    withUser = carried.User is not null;
+                }
+
+                var request = reservation.Request;
+                var closesUnknown = pendingNow && request.CostUnknown;
+                if (request is { CostUnknown: true, EstimatedCost: 0m })
+                {
+                    var (day, month) = Periods();
+                    if (string.CompareOrdinal(day, state.Entries[0].Key.Period) > 0)
+                    {
+                        // The reservation only held the currency. The charge belongs to the day of the response.
+                        if (closesUnknown)
+                        {
+                            Apply(state, 0m, 0m, request.Subject, request.Currency, false, null, withUser, closesUnknown: true);
+                            closesUnknown = false;
+                        }
+                        if (normalizedActual == 0m) return (BudgetSettlement.Settled, null);
+
+                        PurgeOldPeriods(day);
+                        var entries = state.Entries.ToArray();
+                        for (var i = 0; i < entries.Length; i++)
+                        {
+                            ref var entry = ref entries[i];
+                            entry.Key.Period = entry.Name is BudgetCounter.UserDaily or BudgetCounter.TenantDaily ? day : month;
+                            if ((withUser || entry.Key.Scope != "user") && !_spent.ContainsKey(entry.Key))
+                                _spent.Add(entry.Key, new Counter());
+                        }
+                        state = state with { Entries = entries };
+                    }
                 }
 
                 var crossings = Apply(
@@ -569,8 +605,8 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
                     reservation.Request.Currency,
                     trackAlerts,
                     restoredLimits,
-                    withUser: active.User is not null,
-                    closesUnknown: reservation.Request.CostUnknown);
+                    withUser,
+                    closesUnknown);
                 return (BudgetSettlement.Settled, crossings);
             }
 
@@ -832,6 +868,11 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
                 _activeReservations[id] = active with { User = null };
             }
 
+            foreach (var (state, subject) in _carried.Where(r => r.Value.User == user && (tenant is null || BudgetTier.BelongsTo(r.Value.Tenant, tenant))).ToList())
+            {
+                _carried.AddOrUpdate(state, subject with { User = null });
+            }
+
             foreach (var (id, expired) in _expired.Where(r => r.Value.User == user && (tenant is null || BudgetTier.BelongsTo(r.Value.Tenant, tenant))).ToList())
             {
                 _expired[id] = (expired.Tenant, null, true);
@@ -929,8 +970,10 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             _spent.Remove(key);
         }
 
-        foreach (var id in _activeReservations.Where(kv => kv.Value.Month != month).Select(kv => kv.Key).ToList())
+        foreach (var (id, active) in _activeReservations.Where(kv => kv.Value.Month != month).ToList())
         {
+            if (active.Reservation is { Request: { CostUnknown: true, EstimatedCost: 0m }, State: InMemoryState { Durable: false } state })
+                _carried.Add(state, new BudgetSubject(active.Tenant, active.User));
             _activeReservations.Remove(id);
         }
     }

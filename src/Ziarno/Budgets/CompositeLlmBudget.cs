@@ -364,7 +364,8 @@ public sealed partial class CompositeLlmBudget : ILlmBudget
                         ?? throw new InvalidOperationException($"The budget of tier '{tier.Name}' returned null instead of a BudgetReservation.");
                     reserved.Add(new ReservedTierEntry(i, mapped, innerReservation));
                 }
-                catch (LlmException ex) when (ex.Kind == LlmErrorKind.BudgetExceeded && tier.Mode == BudgetTierMode.Monitor)
+                catch (LlmException ex) when (tier.Mode == BudgetTierMode.Monitor && (ex.Kind == LlmErrorKind.BudgetExceeded
+                    || ex is { Kind: LlmErrorKind.InvalidRequest, ProviderCode: LlmException.BudgetCurrencyMismatchCode }))
                 {
                     (pendingMonitorEvents ??= []).Add((tier, mapped, ex));
                 }
