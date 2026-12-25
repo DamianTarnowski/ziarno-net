@@ -362,7 +362,8 @@ internal sealed class VertexEmbeddingGenerator(
             var predictions = root.GetProperty("predictions").EnumerateArray().ToArray();
             // Text without statistics.token_count: the batch has no complete token count.
             var counts = predictions.Select(TokenCount).ToArray();
-            count(counts.Any(value => value is not null) ? counts.Sum() : null, counts.All(value => value is not null));
+            count(counts.Any(value => value is not null) ? counts.Sum() : null,
+                counts.Length == batch.Length && counts.All(value => value is not null));
             var vectors = predictions.Select(prediction => Vector(prediction.GetProperty("embeddings"), model, dimensions)).ToArray();
             if (vectors.Length != batch.Length)
             {
@@ -379,7 +380,7 @@ internal sealed class VertexEmbeddingGenerator(
             && prediction.TryGetProperty("embeddings", out var embeddings) && embeddings.ValueKind == JsonValueKind.Object
             && embeddings.TryGetProperty("statistics", out var statistics) && statistics.ValueKind == JsonValueKind.Object
             && statistics.TryGetProperty("token_count", out var value) && value.ValueKind == JsonValueKind.Number
-            && value.TryGetDouble(out var tokens) && tokens is >= 0 and <= int.MaxValue ? (long)tokens : null;
+            && value.TryGetDecimal(out var tokens) && tokens is >= 0 and <= int.MaxValue && decimal.IsInteger(tokens) ? (long)tokens : null;
     }
 
     /// <summary>Body of a 2xx response; JSON is read through <see cref="ProviderHttp.ParseJson{T}"/>.</summary>

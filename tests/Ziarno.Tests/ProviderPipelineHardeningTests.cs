@@ -44,7 +44,11 @@ public sealed class ProviderPipelineHardeningTests
             var clock = new MutableClock(new DateTimeOffset(2026, 11, 27, 22, 0, 0, TimeSpan.Zero));
             var tokens = new GoogleAccessTokens(new StubHttpFactory(async (_, ct) =>
             {
-                Interlocked.Increment(ref oauthCalls);
+                if (Interlocked.Increment(ref oauthCalls) > 1)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                }
+
                 await Task.Delay(25, ct);
                 return JsonResponse(HttpStatusCode.OK, """{"access_token":"ya29.test-token-123","expires_in":3600}""");
             }), clock);
@@ -52,6 +56,20 @@ public sealed class ProviderPipelineHardeningTests
             var results = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => tokens.GetTokenAsync(tempFile, Ct)));
             Assert.Equal(1, oauthCalls);
             Assert.All(results, t => Assert.Equal("ya29.test-token-123", t));
+
+            // An early refresh can fail temporarily. Wait 30 seconds, but never reuse the last 30 seconds of validity.
+            clock.UtcNow += TimeSpan.FromMinutes(55);
+            Assert.Equal(results[0], await tokens.GetTokenAsync(tempFile, Ct));
+            clock.UtcNow += TimeSpan.FromSeconds(29);
+            Assert.Equal(results[0], await tokens.GetTokenAsync(tempFile, Ct));
+            Assert.Equal(2, oauthCalls);
+            clock.UtcNow += TimeSpan.FromSeconds(1);
+            Assert.Equal(results[0], await tokens.GetTokenAsync(tempFile, Ct));
+            Assert.Equal(3, oauthCalls);
+            clock.UtcNow += TimeSpan.FromMinutes(4);
+            var tooLate = await Assert.ThrowsAsync<LlmException>(() => tokens.GetTokenAsync(tempFile, Ct));
+            Assert.Equal(LlmErrorKind.Unavailable, tooLate.Kind);
+            Assert.Equal(4, oauthCalls);
 
             // 2. HTTP 429 with Retry-After -> RateLimited (not a hard Unauthorized).
             var rateLimitedTokens = new GoogleAccessTokens(new StubHttpFactory((_, _) =>
@@ -380,6 +398,68 @@ public sealed class ProviderPipelineHardeningTests
         var exCount = await Assert.ThrowsAsync<LlmException>(() =>
             predictGenerator.GenerateAsync(["pierwszy", "drugi"], cancellationToken: Ct));
         Assert.Equal(LlmErrorKind.ServerError, exCount.Kind);
+    }
+
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(1, 2)]
+    [InlineData(2, 1)]
+    public async Task Vertex_predict_count_is_incomplete_if_the_number_of_results_is_wrong(int returned, int requested)
+    {
+        var route = new EmbeddingRoute("emb", "vertex", GoogleProvider.VertexType, "text-embedding-005", null, 128, false, null);
+        var (reply, count) = RecordedPredictions(returned);
+        var generator = new VertexEmbeddingGenerator(VertexWithApplicationTokens(), route, ApplicationTokens(), new StubHttpFactory((_, _) =>
+            Task.FromResult(JsonResponse(HttpStatusCode.OK, reply.ToJsonString()))));
+
+        var error = await Assert.ThrowsAsync<LlmException>(() =>
+            generator.GenerateAsync(Enumerable.Repeat("text", requested), cancellationToken: Ct));
+
+        Assert.Equal(LlmErrorKind.ServerError, error.Kind);
+        var usage = Assert.Single(error.Data.Values.OfType<UsageDetails>());
+        Assert.Null(usage.InputTokenCount);
+        Assert.Null(usage.TotalTokenCount);
+        Assert.Equal(returned == 0 ? (long?)null : returned * count, usage.AdditionalCounts?[ZiarnoKeys.EmbeddingProviderInputTokens]);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(0.5)]
+    public async Task Vertex_predict_accepts_whole_token_counts_even_in_decimal_notation(double fraction)
+    {
+        var route = new EmbeddingRoute("emb", "vertex", GoogleProvider.VertexType, "text-embedding-005", null, 128, false, null);
+        var (reply, count) = RecordedPredictions(2);
+        reply["predictions"]![1]!["embeddings"]!["statistics"]!["token_count"] =
+            JsonNode.Parse((count + fraction).ToString("F1", System.Globalization.CultureInfo.InvariantCulture));
+        var generator = new VertexEmbeddingGenerator(VertexWithApplicationTokens(), route, ApplicationTokens(), new StubHttpFactory((_, _) =>
+            Task.FromResult(JsonResponse(HttpStatusCode.OK, reply.ToJsonString()))));
+
+        var result = await generator.GenerateAsync(["one", "two"], cancellationToken: Ct);
+
+        Assert.Equal(2, result.Count);
+        if (fraction == 0)
+        {
+            Assert.Equal(2 * count, result.Usage!.InputTokenCount);
+        }
+        else
+        {
+            Assert.Null(result.Usage!.InputTokenCount);
+            Assert.Equal(count, result.Usage.AdditionalCounts![ZiarnoKeys.EmbeddingProviderInputTokens]);
+        }
+    }
+
+    private static (JsonObject Reply, long Count) RecordedPredictions(int returned)
+    {
+        var recording = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "vertex-embed-content.json")))!;
+        var count = recording["usageMetadata"]!["promptTokenCount"]!.GetValue<long>();
+        var predictions = new JsonArray();
+        for (var i = 0; i < returned; i++)
+        {
+            var embedding = recording["embedding"]!.DeepClone();
+            embedding["statistics"] = new JsonObject { ["token_count"] = count };
+            predictions.Add(new JsonObject { ["embeddings"] = embedding });
+        }
+
+        return (new JsonObject { ["predictions"] = predictions }, count);
     }
 
     private static VertexSettings VertexWithApplicationTokens() => VertexSettings.From(new ProviderContext("vertex", new ProviderOptions
