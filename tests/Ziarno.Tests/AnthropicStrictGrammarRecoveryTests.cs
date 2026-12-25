@@ -23,6 +23,31 @@ public sealed class AnthropicStrictGrammarRecoveryTests
     [InlineData("any", false)]
     [InlineData("auto", true)]
     [InlineData("none", true)]
+    public void The_final_raw_tool_choice_controls_prefix_mismatch_recovery(string choice, bool automatic)
+    {
+        using var client = new AnthropicChatClient(Claude, null!);
+        var selected = new JsonObject { ["type"] = choice };
+        if (choice == "tool") selected["name"] = "lookup";
+        var options = new ChatOptions
+        {
+            ModelId = "claude-sonnet-5-5",
+            Tools = [Tool("lookup")],
+            ToolMode = automatic ? ChatToolMode.RequireAny : ChatToolMode.Auto,
+            RawRepresentationFactory = _ => new JsonObject { ["tool_choice"] = selected.DeepClone() },
+        };
+
+        var body = AnthropicRequest.Build([new ChatMessage(ChatRole.User, "Read.")], options, Claude, false, false, client, prefixMismatchBehavior: "error");
+
+        Assert.Equal(choice, (string?)body["tool_choice"]!["type"]);
+        Assert.Equal(automatic ? "error" : null, (string?)body["thinking"]?["block_binding"]?["prefix_mismatch_behavior"]);
+        Assert.Equal(automatic, body["thinking"] is not null);
+    }
+
+    [Theory]
+    [InlineData("tool", false)]
+    [InlineData("any", false)]
+    [InlineData("auto", true)]
+    [InlineData("none", true)]
     public void The_final_raw_tool_choice_controls_automatic_reasoning(string choice, bool expectedThinking)
     {
         using var client = new AnthropicChatClient(Claude, null!);
