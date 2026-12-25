@@ -15,6 +15,25 @@ namespace Ziarno.Tests;
 
 public sealed class HistoryTiersAndObserversTests
 {
+    [Fact]
+    public void Rewriting_saved_context_moves_it_off_a_completed_approval()
+    {
+        var request = new ToolApprovalRequestContent("r1", new FunctionCallContent("call-1", "read"));
+        var answer = request.CreateResponse(false);
+        var original = new AdditionalPropertiesDictionary { [TurnContext.Key] = """["old"]""", ["note"] = "keep" };
+        answer.AdditionalProperties = original;
+        var question = new ChatMessage(ChatRole.User, [answer, new TextContent("What is left?")]);
+
+        TurnContext.Set(question, ["new"]);
+
+        Assert.True(original.ContainsKey(TurnContext.Key));
+        Assert.False(answer.AdditionalProperties!.ContainsKey(TurnContext.Key));
+        Assert.Equal("keep", answer.AdditionalProperties["note"]);
+        question.Contents.RemoveAt(0);
+        Assert.True(TurnContext.TryGet(question, out var saved));
+        Assert.Equal(["new"], saved);
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     // ---------- a tool result saved together with other content ----------

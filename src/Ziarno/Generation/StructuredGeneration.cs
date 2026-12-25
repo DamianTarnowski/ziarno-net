@@ -311,6 +311,8 @@ public static class StructuredGeneration
         var costs = new GenerationCostGate(ai, options.MaxCost);
 
         var rounds = new List<GenerationRound<T>>();
+        var initialSyncCount = 0;
+        HashSet<int>? incompleteValidators = null;
         var stopReason = GenerationStopReason.GenerationFailed;
         int? raisedOutputLimit = null;
 
@@ -457,7 +459,17 @@ public static class StructuredGeneration
                 continue;
             }
 
-            var (validatorIssues, notChecked) = await RunValidatorsAsync(candidate, options, cancellationToken).ConfigureAwait(false);
+            var (validatorIssues, notChecked, syncCount) = await RunValidatorsAsync(candidate, options, cancellationToken).ConfigureAwait(false);
+            if (roundIndex == 0)
+            {
+                initialSyncCount = syncCount;
+            }
+
+            if (notChecked is not null)
+            {
+                (incompleteValidators ??= []).Add(roundIndex);
+            }
+
             var validatorsDemandRepair = needsRepair(validatorIssues);
 
             var critic = new CriticOutcome(notRunStatus, [], null, 0m, null, CostLimited: false);
@@ -564,8 +576,12 @@ public static class StructuredGeneration
 
         var finalIssues = bestRound.AllIssues;
         // An issue can only count as fixed after the relevant check has run again.
-        var recheckedIssues = bestRound.CriticStatus is CriticStatus.NotEvaluated or CriticStatus.Unavailable ? rounds[0].ValidatorIssues : initialIssues;
-        var fixedIssues = stopReason == GenerationStopReason.CriticUnavailable ? [] : ComputeFixedIssues(recheckedIssues, finalIssues);
+        var recheckedIssues = incompleteValidators?.Contains(bestRound.Round) == true
+            ? [.. rounds[0].ValidatorIssues.Take(initialSyncCount)]
+            : bestRound.CriticStatus is CriticStatus.NotEvaluated or CriticStatus.Unavailable
+                ? rounds[0].ValidatorIssues
+                : initialIssues;
+        var fixedIssues = ComputeFixedIssues(recheckedIssues, finalIssues);
 
         return new GenerationResult<T>(
             Value: bestRound.Value,
@@ -584,7 +600,7 @@ public static class StructuredGeneration
         ex.Kind is LlmErrorKind.BudgetExceeded or LlmErrorKind.Unauthorized || cancellationToken.IsCancellationRequested;
 
     /// <summary>Keep validation failures separate from actionable findings sent for repair.</summary>
-    private static async ValueTask<(IReadOnlyList<ExtractionIssue> Issues, ExtractionIssue? NotChecked)> RunValidatorsAsync<T>(
+    private static async ValueTask<(IReadOnlyList<ExtractionIssue> Issues, ExtractionIssue? NotChecked, int SyncCount)> RunValidatorsAsync<T>(
         T candidate,
         GenerationOptions<T> options,
         CancellationToken ct)
@@ -600,6 +616,7 @@ public static class StructuredGeneration
             }
         }
 
+        var syncCount = list.Count;
         if (options.ValidateAsync is not null)
         {
             try
@@ -616,11 +633,11 @@ public static class StructuredGeneration
                 var warning = ZiarnoTexts.Polish
                     ? $"[walidator] Nie udało się sprawdzić kandydata ({ex.Kind}: {ex.Message})."
                     : $"[validator] Could not validate the candidate ({ex.Kind}: {ex.Message}).";
-                return (list, new ExtractionIssue(field, warning, IssueLevel.Warning));
+                return (list, new ExtractionIssue(field, warning, IssueLevel.Warning), syncCount);
             }
         }
 
-        return (list, null);
+        return (list, null, syncCount);
     }
 
     private readonly record struct CriticOutcome(

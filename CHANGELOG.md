@@ -44,6 +44,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Polish matching separates company suffixes from one-letter prepositions, checks both consonants around a fleeting vowel and avoids partial matches within longer phone numbers and email addresses.
 
+- `FixedIssues` reports repairs confirmed by a local check even when a separate validator or reviewer is unavailable. Replacing saved turn context clears stale copies from completed approvals.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

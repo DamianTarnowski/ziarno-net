@@ -11,6 +11,20 @@ namespace Ziarno.Tests;
 /// <summary>A tool result that is too long loses whole items from the end, stays valid JSON and keeps the <c>&lt;/tool_data&gt;</c> tag.</summary>
 public sealed class ToolResultShorteningTests
 {
+    [Fact]
+    public void A_long_marked_result_keeps_its_wrapper_and_warning()
+    {
+        const string warning = "WARNING: check the source.\n";
+        var data = UntrustedData.Wrap(new string('x', 12_000), "search");
+
+        var line = Transcript(warning + data);
+
+        Assert.StartsWith(warning + "<tool_data", line, StringComparison.Ordinal);
+        Assert.EndsWith(Close, line, StringComparison.Ordinal);
+        Assert.Equal(2, line.Split("<tool_data", StringSplitOptions.None).Length);
+        Assert.InRange(line.Length, 5_900, 6_000);
+    }
+
     private const string Close = "\n</tool_data>";
     private const string Suffix = " …(truncated)";
     private const string Omitted = "omitted_items";

@@ -16,7 +16,7 @@ public sealed record TurnContextRequest(ChatMessage Question, IReadOnlyList<Chat
 /// <summary>
 /// Content that the application adds to a conversation turn: long-term memory, card events, the current date, account state, that is,
 /// everything the model should see that is not in the user's question itself. Ziarno saves it with the question of the turn (in
-/// <see cref="AIContent.AdditionalProperties"/> of the question's first content, under <see cref="Key"/>, as JSON text). On every
+/// <see cref="AIContent.AdditionalProperties"/> of the question's content, preferring content that survives approval removal, under <see cref="Key"/>, as JSON text). On every
 /// following turn, also after the thread has been saved and restored, Ziarno inserts it byte for byte in the same place of the history:
 /// as one user message right before the question. The history sent to the model is therefore append-only, so Claude reasoning blocks
 /// (bound to the whole preceding part of the conversation) stay valid in later turns, and the prompt cache covers the whole conversation.
@@ -85,13 +85,24 @@ public static class TurnContext
         // Text, not an object: it survives every way of saving the thread, including serializers that turn objects into JsonElement.
         var json = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
         // Keep the context with the user message when the application removes completed approvals.
-        var target = question.Contents.FirstOrDefault(static c => c.AdditionalProperties?.ContainsKey(Key) == true)
+        var target = question.Contents.FirstOrDefault(static c =>
+            c is not ToolApprovalResponseContent && c.AdditionalProperties?.ContainsKey(Key) == true)
             ?? question.Contents.FirstOrDefault(static c => c is not ToolApprovalResponseContent)
             ?? question.Contents.FirstOrDefault();
         if (target is not null)
         {
             // Another call may still be reading the old dictionary.
             target.AdditionalProperties = With(target.AdditionalProperties, json);
+            foreach (var content in question.Contents)
+            {
+                if (!ReferenceEquals(content, target) && content.AdditionalProperties?.ContainsKey(Key) == true)
+                {
+                    var copy = content.AdditionalProperties.Clone();
+                    copy.Remove(Key);
+                    content.AdditionalProperties = copy;
+                }
+            }
+
             if (question.AdditionalProperties?.ContainsKey(Key) == true)
             {
                 // A single entry: TryGet reads the contents first, but an old entry must not come back.

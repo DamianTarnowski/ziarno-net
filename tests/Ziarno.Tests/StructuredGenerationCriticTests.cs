@@ -20,6 +20,50 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class StructuredGenerationCriticTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_missing_critic_does_not_hide_a_rechecked_local_fix(bool accept)
+    {
+        await using var upstream = new FaultyProvider(RepairedCandidate(), FaultyReply.ServerError());
+        await using var sp = BuildHost(upstream);
+
+        var result = await Generate(sp, Options(BrokenStep) with { AcceptWhenCriticUnavailable = accept });
+
+        Assert.Equal(accept, result.Succeeded);
+        Assert.Equal(CriticStatus.Unavailable, result.CriticStatus);
+        Assert.Contains(result.FixedIssues, issue => issue.Field == "answerKey");
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task A_skipped_check_only_leaves_its_own_findings_unconfirmed(bool failFirst, bool remaining)
+    {
+        await using var upstream = new FaultyProvider(RepairedCandidate());
+        await using var sp = BuildHost(upstream);
+        var calls = 0;
+        var options = Options(BrokenStep) with
+        {
+            CriticTask = null,
+            CriticRubric = null,
+            MaxRepairRounds = 1,
+            Validate = step => step.AnswerKey != 7
+                ? [new ExtractionIssue("key", "Wrong answer."), new ExtractionIssue("hint", "Try again.")]
+                : remaining ? [new ExtractionIssue("hint", "Try again.")] : [],
+            ValidateAsync = (_, _) => ++calls == (failFirst ? 1 : 2)
+                ? throw new LlmException(LlmErrorKind.Unavailable, "Temporarily unavailable.")
+                : ValueTask.FromResult<IReadOnlyList<ExtractionIssue>>(failFirst ? [] : [new ExtractionIssue("picture", "Check the diagram.")]),
+        };
+
+        var result = await Generate(sp, options);
+
+        Assert.Equal(2, calls);
+        Assert.Equal(7, result.Value!.AnswerKey);
+        Assert.Equal(remaining ? new[] { "key" } : ["key", "hint"], result.FixedIssues.Select(issue => issue.Field));
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "Fixtures", name);
