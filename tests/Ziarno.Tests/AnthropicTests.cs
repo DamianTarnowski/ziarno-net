@@ -28,6 +28,17 @@ public sealed class AnthropicTests
         return AnthropicRequest.Build(messages, options, Settings, stream: false, useFallback: true);
     }
 
+    [Theory]
+    [InlineData("application/pdf")]
+    [InlineData("image/png")]
+    public void A_file_address_keeps_its_encoding(string mediaType)
+    {
+        const string address = "https://example.com/akta/Za%C5%82%C4%85cznik%201.pdf?sig=a%2Bb";
+        var body = Build([new ChatMessage(ChatRole.User, [new UriContent(address, mediaType), new TextContent("Opisz.")])]);
+
+        Assert.Equal(address, (string?)body["messages"]![0]!["content"]![0]!["source"]!["url"]);
+    }
+
     [Fact]
     public void Approvals_in_history_are_skipped()
     {

@@ -677,6 +677,7 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
     /// finds (a double click, a form sent twice), so only one answer stays, and a rejection wins. A request that the user passed over by
     /// writing something else counts as rejected; without an answer every later turn would throw. An approval that comes after the model has
     /// answered that message is too late: the model has been told, and has told the user, that the call did not run.
+    /// When a late answer is the only content, give the model a notice so the conversation still ends with a user message.
     /// </summary>
     private static IList<ChatMessage> OneAnswerPerApproval(IList<ChatMessage> history)
     {
@@ -688,7 +689,7 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
             {
                 foreach (var approval in all)
                 {
-                    approval.Closed |= approval.PassedOver && approval.Answers.Count == 0;
+                    approval.Closed |= approval.PassedOver || approval.Answers.Count > 0;
                 }
             }
 
@@ -726,6 +727,7 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
             return history;
         }
 
+        var lateMessages = changed.SelectMany(a => a.Late).Select(answer => answer.Message).ToHashSet();
         var dropped = new HashSet<(int Message, int Content)>();   // places, because the same object may be there twice
         foreach (var approval in changed)
         {
@@ -747,6 +749,11 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
             {
                 result.Add(message);
             }
+            // A rejection can supersede an approval before the model sees either answer.
+            else if (lateMessages.Contains(i) && result.Count > 0 && result[^1].Role == ChatRole.Assistant)
+            {
+                result.Add(new ChatMessage(ChatRole.User, ClosedRequestNotice) { AdditionalProperties = new() { [Assistant.TurnContext.GeneratedKey] = true } });
+            }
 
             AIContent[] rejections = [.. changed.Where(a => a.Message == i && a.Answers.Count == 0 && a.Request is not null).Select(static a => a.Request!.CreateResponse(false, PassedOverReason))];
             if (rejections.Length > 0)
@@ -762,6 +769,10 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
         ? "Użytkownik nie zatwierdził tego wywołania i napisał nową wiadomość."
         : "The user did not approve this call and wrote a new message instead.";
 
+    internal static string ClosedRequestNotice => ZiarnoTexts.Polish
+        ? "Użytkownik odpowiedział na prośbę o zgodę, która jest już zamknięta. Ta odpowiedź niczego nie wykonała ani nie cofnęła."
+        : "The user answered a request for approval that was already closed. This answer neither ran nor reversed an operation.";
+
     private sealed class Approval(ToolApprovalRequestContent? request, int message)
     {
         public ToolApprovalRequestContent? Request { get; } = request;
@@ -770,7 +781,7 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
 
         public List<(int Message, int Content, bool Approved)> Answers { get; } = [];
 
-        /// <summary>Answers that came after the model had been told that the user passed the request over.</summary>
+        /// <summary>Answers received after the model learned of an earlier answer or a skipped request.</summary>
         public List<(int Message, int Content, bool Approved)> Late { get; } = [];
 
         public bool PassedOver { get; set; }
@@ -835,6 +846,21 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
     /// </summary>
     protected override ValueTask<object?> InvokeFunctionAsync(FunctionInvocationContext context, CancellationToken cancellationToken) =>
         InvokeToolAsync(context, cancellationToken);
+
+    /// <summary>A failure flag keeps the provider history consistent after the original exception is lost in serialization.</summary>
+    protected override IList<ChatMessage> CreateResponseMessages(ReadOnlySpan<FunctionInvocationResult> results)
+    {
+        var messages = base.CreateResponseMessages(results);
+        foreach (var result in messages.SelectMany(static m => m.Contents).OfType<FunctionResultContent>())
+        {
+            if (result.Exception is not null)
+            {
+                (result.AdditionalProperties ??= [])[ZiarnoKeys.ToolFailed] = true;
+            }
+        }
+
+        return messages;
+    }
 
     internal async ValueTask<object?> InvokeToolAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
     {
@@ -930,10 +956,21 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
             return schemaRefusal;
         }
 
-        if (context.Function is ToolRoundChatClient.RefusedFunction && ToolArguments.BinderRefusal(context.Function, context.CallContent) is { } binderRefusal)
+        // Check arguments before consuming a required call or acquiring a permit. An exception raised by the callback
+        // may follow a write. Let the journal handle calls it can replay.
+        var checkBinding = (name == state.PendingRequiredFunction || AiSwitchScope.Current is not null)
+            && context.Function.GetService(typeof(Execution.JournaledAIFunction)) is null;
+        if ((context.Function is ToolRoundChatClient.RefusedFunction || checkBinding)
+            && ToolArguments.BinderRefusal(context.Function, context.CallContent) is { } binderRefusal)
         {
             LogSchemaRefusal(_logger, state.Settings.Task, name);
             return binderRefusal;
+        }
+
+        if (checkBinding && ToolArgumentValues.HasUnreadableNumber(context.Function, context.CallContent.Arguments))
+        {
+            LogSchemaRefusal(_logger, state.Settings.Task, name);
+            return UnreadableValueNotice;
         }
 
         if (ToolRoundChatClient.NeedsApproval(context.Function) && !state.Approved.Contains((context.CallContent.CallId, name)))
@@ -941,6 +978,11 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
             // The loop asks before it runs such a call. If it ever misses one, nothing may run without an approval.
             LogNotApproved(_logger, state.Settings.Task, name);
             return NotExecutedNotice;
+        }
+
+        if (name == state.PendingRequiredFunction)
+        {
+            state.PendingRequiredFunction = null;   // unreadable arguments have not satisfied the requirement
         }
 
         state.CountExecution();
@@ -987,14 +1029,29 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
             ct.ThrowIfCancellationRequested();
         }
 
-        // If the callback was interrupted after sending, the AI switch waits for the effect to be reconciled.
-        var result = await base.InvokeFunctionAsync(context, ct).ConfigureAwait(false);
-        try { await permit.DisposeAsync().ConfigureAwait(false); }
-        catch (Exception error) when (error is not OutOfMemoryException)
+        object? result;
+        try
         {
-            _logger.LogWarning(LoggedException.From(error), "The AI switch permit for tool {Tool} was not closed.", context.Function.Name);
+            result = await base.InvokeFunctionAsync(context, ct).ConfigureAwait(false);
         }
+        catch (Exception error) when (Execution.ToolStart.NeverRan(error, context.Function))
+        {
+            await CloseAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        // A callback interrupted after sending may still have effects to reconcile.
+        await CloseAsync().ConfigureAwait(false);
         return result;
+
+        async ValueTask CloseAsync()
+        {
+            try { await permit.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                _logger.LogWarning(LoggedException.From(error), "The AI switch permit for tool {Tool} was not closed.", context.Function.Name);
+            }
+        }
     }
 
     private object? Terminate(FunctionInvocationContext context, ToolTurnState state, ToolCallException failure)
@@ -1432,11 +1489,6 @@ internal sealed partial class ToolRoundChatClient(IChatClient innerClient, ILogg
 
         var required = (prepared.ToolMode as RequiredChatToolMode)?.RequiredFunctionName;
         var notRequired = required is not null && call.Name != required;
-        if (call.Name == state.PendingRequiredFunction)
-        {
-            state.PendingRequiredFunction = null;
-        }
-
         if (settings.Strict)
         {
             AIFunctionDeclaration? function = null;

@@ -591,6 +591,10 @@ public sealed partial class Toolbox
                 {
                     Execution.ToolStart.Missed(ex, this);   // for example cancelled during the check of the write policy
                 }
+                else
+                {
+                    Execution.ToolStart.Refused(ex, this);
+                }
 
                 throw;
             }

@@ -359,7 +359,7 @@ public sealed record AgentRunMessageSnapshot(
                     break;
                 case FunctionResultContent result:
                     results ??= [];
-                    var isError = result.Exception is not null;
+                    var isError = ZiarnoJson.IsFailedToolResult(result);
                     var resultText = isError
                         ? (ZiarnoTexts.Polish ? "Błąd wykonania narzędzia." : "Tool execution error.")
                         : FormatResultObject(result.Result);
@@ -671,7 +671,13 @@ public sealed record AgentRunRecord
     public bool HasUntrustedToolData { get; init; }
     public AgentRunGuardState? GuardState { get; init; }
     public AgentRunActiveToolCall? ActiveToolCall { get; init; }
+
+    /// <summary>The final answer can be incomplete when <see cref="ErrorCode"/> is <c>OutputTruncated</c>.</summary>
     public string? FinalText { get; init; }
+
+    /// <summary>
+    /// Reason for stopping. A completed run can report <c>OutputTruncated</c> for a partial answer.
+    /// </summary>
     public string? ErrorCode { get; init; }
     public string? ErrorMessage { get; init; }
     public AgentRunApproval? PendingApproval { get; init; }

@@ -25,6 +25,10 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Polish name matching recognizes vowel changes and company acronyms with legal suffixes. Email matching uses the whole address. Tax and phone numbers accept more separators and parenthesized area codes.
 
+- Tool results keep their representation and failure status when history is saved and reloaded. `ZiarnoKeys.ToolFailed` stores the failure flag and `ZiarnoJson.IsFailedToolResult` reads it. Approval-only messages no longer change the prompt prefix.
+- The loop reports late responses to closed approval requests. Invalid arguments can leave a specific tool required for the next round. Tool refusals before execution release their AI switch permit.
+- `DurableAgentRunner` keeps a partial final answer and marks it `OutputTruncated`. File URLs preserve their encoding across providers. Claude accepts tools with no input schema next to strict tools.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

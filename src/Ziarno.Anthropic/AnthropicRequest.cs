@@ -525,12 +525,12 @@ internal static partial class AnthropicRequest
         UriContent uri when uri.HasTopLevelMediaType("image") => new JsonObject
         {
             ["type"] = "image",
-            ["source"] = new JsonObject { ["type"] = "url", ["url"] = uri.Uri.ToString() },
+            ["source"] = new JsonObject { ["type"] = "url", ["url"] = uri.Uri.AbsoluteUri },
         },
         UriContent uri => new JsonObject
         {
             ["type"] = "document",
-            ["source"] = new JsonObject { ["type"] = "url", ["url"] = uri.Uri.ToString() },
+            ["source"] = new JsonObject { ["type"] = "url", ["url"] = uri.Uri.AbsoluteUri },
         },
         _ => throw new NotSupportedException($"Anthropic: content of type {content.GetType().Name} is not supported."),
     };
@@ -568,7 +568,7 @@ internal static partial class AnthropicRequest
             block["content"] = parts.Count > 0 ? parts : "";
         }
 
-        if (result.Exception is not null)
+        if (ZiarnoJson.IsFailedToolResult(result))
         {
             block["is_error"] = true;
         }
@@ -876,7 +876,9 @@ internal static partial class AnthropicRequest
         // Fingerprint: the candidates in priority order and the other tools of the request. Tools without strict also count toward the API
         // grammar (measured), so catalogs that differ only in them do not share a remembered budget.
         var others = tools.Where(t => t is not AIFunctionDeclaration f || strictSchemas[f] is null)
-            .Select(t => (t.Name, t is AIFunctionDeclaration f ? (JsonNode?)JsonValue.Create(f.JsonSchema.GetRawText()) : JsonValue.Create(t.GetType().Name)));
+            .Select(t => (t.Name, t is AIFunctionDeclaration f
+                ? f.JsonSchema.ValueKind == JsonValueKind.Undefined ? null : (JsonNode?)JsonValue.Create(f.JsonSchema.GetRawText())
+                : JsonValue.Create(t.GetType().Name)));
         var fingerprint = candidates.Count == 0 ? null
             : AnthropicStrictGrammar.Fingerprint(model, ranked.Select(f => (f.Name, strictSchemas[f])).Append(("|", null)).Concat(others), format, limit);
         var allowed = fingerprint is null ? null : weightBudget?.Invoke(fingerprint);

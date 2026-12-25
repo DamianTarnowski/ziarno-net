@@ -101,6 +101,15 @@ public sealed class ChatCompletionsRequestTests
     }
 
     [Fact]
+    public void An_image_address_keeps_its_encoding()
+    {
+        const string address = "https://example.com/akta/Za%C5%82%C4%85cznik%201.pdf?sig=a%2Bb";
+        var body = Build([new ChatMessage(ChatRole.User, [new UriContent(address, "image/png")])], new ChatOptions { ModelId = "qa" });
+
+        Assert.Equal(address, (string?)body["messages"]![0]!["content"]![0]!["image_url"]!["url"]);
+    }
+
+    [Fact]
     public void History_with_tools_an_image_and_an_instruction()
     {
         var call = new FunctionCallContent("call_1", "kurs", new Dictionary<string, object?> { ["waluta"] = "EUR" });

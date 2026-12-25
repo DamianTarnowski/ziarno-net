@@ -238,4 +238,14 @@ public sealed class AnthropicStrictComplexityTests
             new ChatOptions { ResponseFormat = ChatResponseFormat.ForJsonSchema(Nullable(3), "wynik") }, Ct));
         Assert.Single(provider.Requests);
     }
+
+    /// <summary>A tool with no schema gets an empty object schema next to a strict tool.</summary>
+    [Fact]
+    public void A_tool_without_a_schema_can_follow_a_strict_one()
+    {
+        var (body, _) = Build(new ChatOptions { Tools = [Tool("save", Nullable(1)), Tool("refresh", default)] });
+
+        Assert.Equal(true, body["tools"]![0]!["strict"]?.GetValue<bool>());
+        Assert.Equal("object", body["tools"]![1]!["input_schema"]!["type"]!.GetValue<string>());
+    }
 }

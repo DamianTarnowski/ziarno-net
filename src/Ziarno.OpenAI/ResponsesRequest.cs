@@ -433,10 +433,10 @@ internal static partial class ResponsesRequest
                     });
                     break;
                 case UriContent uri when uri.HasTopLevelMediaType("image"):
-                    parts.AddNode(ImagePart(uri.Uri.ToString(), uri));
+                    parts.AddNode(ImagePart(uri.Uri.AbsoluteUri, uri));
                     break;
                 case UriContent uri:
-                    parts.AddNode(new JsonObject { ["type"] = "input_file", ["file_url"] = uri.Uri.ToString() });
+                    parts.AddNode(new JsonObject { ["type"] = "input_file", ["file_url"] = uri.Uri.AbsoluteUri });
                     break;
                 case HostedFileContent file:
                     parts.AddNode(new JsonObject { ["type"] = "input_file", ["file_id"] = file.FileId });

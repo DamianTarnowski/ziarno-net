@@ -50,8 +50,25 @@ public sealed class DurableAgentRunModelTurnTests
         var (run, writes) = await RunAsync(client);
 
         Assert.Equal((AgentRunStatus.Completed, 0), (run.Status, writes));
+        Assert.Equal(cutOffAnswer ? nameof(LlmErrorKind.OutputTruncated) : null, run.ErrorCode);
         Assert.Equal(["user", "assistant", "tool", "assistant"], run.Messages.Select(m => m.Role));
         Assert.Equal(Assert.Single(run.Messages[1].ToolCalls!).CallId, Assert.Single(run.Messages[2].ToolResults!).CallId);
+    }
+
+    /// <summary>An answer cut off by the output limit ends the run, but the application can tell it from a full one.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Final_answer_cut_off_by_the_output_limit_is_marked(bool cutOff)
+    {
+        await using var provider = new FaultyProvider(cutOff ? Changed(FinalText, root => root["stop_reason"] = "max_tokens") : Recorded(FinalText));
+        using var host = Host(provider);
+
+        var run = (await new DurableAgentRunner(Client(host), new InMemoryAgentRunStore()).StartOrResumeAsync(Request(), Ct)).Run;
+
+        Assert.Equal((AgentRunStatus.Completed, cutOff ? nameof(LlmErrorKind.OutputTruncated) : null), (run.Status, run.ErrorCode));
+        Assert.False(string.IsNullOrWhiteSpace(run.FinalText));
+        Assert.Equal(cutOff, run.Steps[^1].Summary!.Contains("truncated", StringComparison.Ordinal));
     }
 
     [Fact]

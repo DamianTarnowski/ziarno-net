@@ -1516,6 +1516,9 @@ namespace Ziarno.Agents
             if (requestedCalls == 0)
             {
                 var finalText = response.Text ?? snapshots.LastOrDefault(s => s.Role == "assistant")?.Text ?? "";
+                // Return the partial answer but let the application distinguish it from a complete response.
+                var cutOff = response.FinishReason == ChatFinishReason.Length;
+                var ending = cutOff ? "The output limit truncated the final answer." : "The model returned the final answer.";
                 var completedCheckpoint = new AgentRunCheckpoint
                 {
                     ExpectedVersion = run.Version,
@@ -1525,7 +1528,7 @@ namespace Ziarno.Agents
                         0,
                         AgentRunStepKind.Completed,
                         now,
-                        Summary: "The model returned the final answer.",
+                        Summary: ending,
                         ModelAlias: modelAlias,
                         StepCost: stepCost,
                         Currency: effectiveCurrency,
@@ -1538,6 +1541,8 @@ namespace Ziarno.Agents
                     HasUntrustedToolData = run.HasUntrustedToolData,
                     GuardState = run.GuardState,
                     FinalText = finalText,
+                    ErrorCode = cutOff ? nameof(LlmErrorKind.OutputTruncated) : null,
+                    ErrorMessage = cutOff ? ending : null,
                     TotalCost = newTotalCost,
                     Currency = effectiveCurrency,
                     TotalInputTokens = newInTokens,

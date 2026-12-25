@@ -241,9 +241,14 @@ internal static class GeminiRequest
                     parts.AddNode(inline);
                     break;
                 case UriContent uri:
+                    // Nazwa obiektu Cloud Storage (gs://) nie jest kodowana procentowo.
                     parts.AddNode(new JsonObject
                     {
-                        ["fileData"] = new JsonObject { ["mimeType"] = uri.MediaType, ["fileUri"] = uri.Uri.ToString() },
+                        ["fileData"] = new JsonObject
+                        {
+                            ["mimeType"] = uri.MediaType,
+                            ["fileUri"] = uri.Uri is { IsAbsoluteUri: true, Scheme: "https" or "http" } ? uri.Uri.AbsoluteUri : uri.Uri.ToString(),
+                        },
                     });
                     break;
                 // Approvals from Suggest mode stay in the application history, and the tool loop turns them into a call and a result; the provider
@@ -344,7 +349,7 @@ internal static class GeminiRequest
                 break;
         }
 
-        response["response"] = new JsonObject { [result.Exception is null ? "output" : "error"] = output };
+        response["response"] = new JsonObject { [ZiarnoJson.IsFailedToolResult(result) ? "error" : "output"] = output };
         if (files.Count > 0)
         {
             response["parts"] = files;

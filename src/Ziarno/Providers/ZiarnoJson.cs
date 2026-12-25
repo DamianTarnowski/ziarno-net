@@ -228,6 +228,17 @@ public static class ZiarnoJson
     }
 
     /// <summary>
+    /// Check the exception on a live tool result or <see cref="ZiarnoKeys.ToolFailed"/> after reloading history.
+    /// </summary>
+    public static bool IsFailedToolResult(FunctionResultContent result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        return result.Exception is not null
+            || (result.AdditionalProperties?.TryGetValue(ZiarnoKeys.ToolFailed, out var failed) == true
+                && failed is true or JsonElement { ValueKind: JsonValueKind.True });
+    }
+
+    /// <summary>
     /// The parser could not read the arguments: <c>Exception</c> or, after history serialization, which loses <c>Exception</c>,
     /// the raw text under <see cref="ZiarnoKeys.RawToolArguments"/>.
     /// </summary>
@@ -367,47 +378,40 @@ public static class ZiarnoJson
         string text => text,
         JsonElement { ValueKind: JsonValueKind.String } element => Readable(element).GetString() ?? "",
         JsonElement element => Relaxed(Readable(element)),
-        JsonNode node => Relaxed(node),
         TextContent text => text.Text ?? "",
         DataContent data => FormatDataContent(data),
         UriContent or HostedFileContent or ErrorContent => FormatContentSequence([(AIContent)result]),
         IEnumerable<AIContent> contents => FormatContentSequence(contents),
-        _ => ObjectToText(result),
+        _ => WithoutMetadata(result),
     };
 
     /// <summary>
     /// Without reflection-based JSON (Native AOT) a type of the application has no metadata here. The tool has already done its work, so this must
     /// not look like a failed call: the model would repeat a write.
     /// </summary>
-    private static string ObjectToText(object result)
+    private static string WithoutMetadata(object result) => result switch
     {
-        try
-        {
-            return Relaxed(JsonSerializer.SerializeToElement(result, AIJsonUtilities.DefaultOptions.GetTypeInfo(result.GetType())));
-        }
-        catch (NotSupportedException)
-        {
-            return result switch
-            {
-                Enum name => name.ToString(),
-                DateTime or DateTimeOffset or DateOnly or TimeOnly => ((IFormattable)result).ToString("O", CultureInfo.InvariantCulture),
-                IFormattable value => value.ToString(null, CultureInfo.InvariantCulture),
-                IEnumerable<string?> texts => Relaxed(new JsonArray([.. texts.Select(static text => (JsonNode?)JsonValue.Create(text))])),
-                _ => ZiarnoTexts.Polish
-                    ? $"Narzędzie zakończyło pracę bez błędu. Wyniku typu {result.GetType().Name} nie da się pokazać, bo brakuje go w kontekście JSON aplikacji."
-                    : $"The tool completed without an error. Its result of type {result.GetType().Name} cannot be shown, because the type is missing from the JSON serializer context of the application.",
-            };
-        }
-    }
+        Enum name => name.ToString(),
+        DateTime or DateTimeOffset or DateOnly or TimeOnly => ((IFormattable)result).ToString("O", CultureInfo.InvariantCulture),
+        IFormattable value => value.ToString(null, CultureInfo.InvariantCulture),
+        IEnumerable<string?> texts => Relaxed(new JsonArray([.. texts.Select(static text => (JsonNode?)JsonValue.Create(text))])),
+        _ => ZiarnoTexts.Polish
+            ? $"Narzędzie zakończyło pracę bez błędu. Wyniku typu {result.GetType().Name} nie da się pokazać, bo brakuje go w kontekście JSON aplikacji."
+            : $"The tool completed without an error. Its result of type {result.GetType().Name} cannot be shown, because the type is missing from the JSON serializer context of the application.",
+    };
 
     /// <summary>
-    /// A tool result as the tool returned it. When a conversation is saved as JSON and loaded again, an image, a file or a list of contents comes
-    /// back as a <see cref="JsonElement"/>; without this the model would get the whole base64 text instead of the image. Any other result is
-    /// returned unchanged.
+    /// Restore saved images, files and lists as content. Normalize other serializable results to the same
+    /// <see cref="JsonElement"/> representation that the provider would see after reloading the conversation.
     /// </summary>
     public static object? RestoreToolResult(object? result)
     {
-        if (result is not JsonElement element || !IsSavedContent(element))
+        if (result is not JsonElement element)
+        {
+            return AsSaved(result);
+        }
+
+        if (!IsSavedContent(element))
         {
             return result;
         }
@@ -423,6 +427,30 @@ public static class ZiarnoJson
 
         static AIContent Read(JsonElement content) =>
             (AIContent)content.Deserialize(AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(AIContent)))!;
+    }
+
+    private static object? AsSaved(object? result)
+    {
+        switch (result)
+        {
+            case null or string or AIContent or IEnumerable<AIContent>:
+                return result;
+            case JsonNode node:
+                using (var document = JsonDocument.Parse(Relaxed(node)))
+                {
+                    return document.RootElement.Clone();
+                }
+
+            default:
+                try
+                {
+                    return JsonSerializer.SerializeToElement(result, AIJsonUtilities.DefaultOptions.GetTypeInfo(result.GetType()));
+                }
+                catch (NotSupportedException)
+                {
+                    return result;   // handled by WithoutMetadata
+                }
+        }
     }
 
     private static bool IsSavedContent(JsonElement element) => element.ValueKind switch

@@ -44,6 +44,17 @@ public sealed class ResponsesRequestTests
         return ResponsesRequest.Build(messages, options, Settings, stream: false);
     }
 
+    [Theory]
+    [InlineData("application/pdf", "file_url")]
+    [InlineData("image/png", "image_url")]
+    public void A_file_address_keeps_its_encoding(string mediaType, string field)
+    {
+        const string address = "https://example.com/akta/Za%C5%82%C4%85cznik%201.pdf?sig=a%2Bb";
+        var body = Build([new ChatMessage(ChatRole.User, [new UriContent(address, mediaType)])]);
+
+        Assert.Equal(address, (string?)body["input"]![0]!["content"]![0]![field]);
+    }
+
     [Fact]
     public void Store_false_asks_for_encrypted_reasoning()
     {

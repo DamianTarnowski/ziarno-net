@@ -51,6 +51,12 @@ public static class ZiarnoKeys
     public const string RawToolArguments = "ziarno.raw_tool_arguments";
 
     /// <summary>
+    /// Marks a failed tool result with <c>true</c> in its additional properties. Conversation JSON omits exceptions.
+    /// Read the flag with <see cref="Providers.ZiarnoJson.IsFailedToolResult"/>.
+    /// </summary>
+    public const string ToolFailed = "ziarno.tool_failed";
+
+    /// <summary>
     /// Details of the provider's content filter as JSON text (<see cref="ContentFilterDetails.ToJson"/>) in the <c>AdditionalProperties</c>
     /// of a message with <see cref="Microsoft.Extensions.AI.ChatFinishReason.ContentFilter"/>; read it with
     /// <see cref="ContentFilterDetails.From(Microsoft.Extensions.AI.ChatResponse)"/>.

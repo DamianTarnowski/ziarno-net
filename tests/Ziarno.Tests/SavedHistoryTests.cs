@@ -21,7 +21,7 @@ public sealed class SavedHistoryTests
     private static List<ChatMessage> Reload(List<ChatMessage> history) => JsonSerializer.Deserialize<List<ChatMessage>>(
         JsonSerializer.Serialize(history, AIJsonUtilities.DefaultOptions), AIJsonUtilities.DefaultOptions)!;
 
-    private static List<ChatMessage> WithResult(object result) =>
+    private static List<ChatMessage> WithResult(object? result) =>
     [
         new(ChatRole.User, "Show me the page"),
         new(ChatRole.Assistant, [new FunctionCallContent("call_1", "screenshot", new Dictionary<string, object?>())]),
@@ -29,14 +29,25 @@ public sealed class SavedHistoryTests
         new(ChatRole.User, "And now?"),
     ];
 
-    public static TheoryData<string> Results => ["image", "list", "text", "string", "address"];
+    public static TheoryData<string> Results => ["image", "list", "text", "string", "address", "number", "amount", "flag", "record", "node", "text node", "date", "names", "none"];
 
-    private static object Result(string kind) => kind switch
+    private sealed record Invoice(string Number, decimal Total);
+
+    private static object? Result(string kind) => kind switch
     {
         "image" => new DataContent(Png, "image/png"),
         "list" => new List<AIContent> { new TextContent("The page:"), new DataContent(Png, "image/png") },
         "text" => new TextContent("zażółć"),
         "address" => new UriContent("https://example.com/a.png", "image/png"),
+        "number" => 42,
+        "amount" => 1234.50m,
+        "flag" => true,
+        "record" => new Invoice("FV/1", 12.30m),
+        "node" => new JsonObject { ["b"] = 1, ["a"] = "zażółć" },
+        "text node" => JsonValue.Create("ok"),
+        "date" => new DateOnly(2026, 12, 25),
+        "names" => new List<string> { "Ola", "Jan" },
+        "none" => null,
         _ => "plain",
     };
 
@@ -49,15 +60,73 @@ public sealed class SavedHistoryTests
 
         Assert.Equal(OpenAI(live), OpenAI(saved));
         Assert.Equal(Claude(live), Claude(saved));
+        Assert.Equal(Gemini(live), Gemini(saved));
         Assert.Equal(CompactionTokens.Estimate(live), CompactionTokens.Estimate(saved));
         Assert.InRange(CompactionTokens.Estimate(saved), 1, 2_000);
-        Assert.Equal(PromptPrefixDriftKind.None, PromptPrefixTracker.Compare(PromptPrefixTracker.Fingerprint(live), PromptPrefixTracker.Fingerprint(saved)).Drift);
+        Assert.Equal(PromptPrefixDriftKind.None, Drift(live, saved));
+    }
 
-        static string OpenAI(List<ChatMessage> history) =>
-            ResponsesRequest.Build(history, new() { ModelId = "gpt-6-luna" }, ResponsesRequestTests.Settings, stream: false)["input"]!.ToJsonString();
-        static string Claude(List<ChatMessage> history) => AnthropicRequest.Build(history, new() { ModelId = "claude-haiku-5-5", MaxOutputTokens = 100 },
-            new AnthropicSettings("anthropic", new Uri("https://api.anthropic.com/"), "klucz", "2026-10-21", PromptCaching: true, RefusalFallback: true, StrictTools: true,
-                WebSearchMaxUses: 5, MaxPauseContinuations: 5, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5)), stream: false, useFallback: false)["messages"]!.ToJsonString();
+    private static string OpenAI(List<ChatMessage> history) =>
+        ResponsesRequest.Build(history, new() { ModelId = "gpt-6-luna" }, ResponsesRequestTests.Settings, stream: false)["input"]!.ToJsonString();
+
+    private static string Claude(List<ChatMessage> history) => AnthropicRequest.Build(history, new() { ModelId = "claude-haiku-5-5", MaxOutputTokens = 100 },
+        new AnthropicSettings("anthropic", new Uri("https://api.anthropic.com/"), "klucz", "2026-10-21", PromptCaching: true, RefusalFallback: true, StrictTools: true,
+            WebSearchMaxUses: 5, MaxPauseContinuations: 5, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5)), stream: false, useFallback: false)["messages"]!.ToJsonString();
+
+    private static string Gemini(List<ChatMessage> history) =>
+        Google.GeminiRequest.Build(history, new ChatOptions { ModelId = "gemini-3.8-flash" }, "vertex")["contents"]!.ToJsonString();
+
+    private static PromptPrefixDriftKind Drift(List<ChatMessage> before, List<ChatMessage> after) =>
+        PromptPrefixTracker.Compare(PromptPrefixTracker.Fingerprint(before), PromptPrefixTracker.Fingerprint(after)).Drift;
+
+    /// <summary>Keep the tool failure visible to the provider after reloading the same conversation.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_tool_is_sent_the_same_after_loading(bool streaming)
+    {
+        using var server = new ToolLoopTests.ScriptedServer(
+            [streaming ? ToolLoopTests.Reply.CallSse : ToolLoopTests.Reply.CallJson, streaming ? ToolLoopTests.Reply.TextSse : ToolLoopTests.Reply.TextJson]);
+        var services = new ServiceCollection();
+        services.AddZiarno(o =>
+        {
+            o.Providers["glowny"] = new() { Type = "OpenAI", Endpoint = server.Url, ApiKey = "nieistotny", TimeoutSeconds = 30 };
+            o.Models["glowny"] = new() { Provider = "glowny", Model = "gpt-6.1-sol-eu", Reasoning = "low" };
+            o.Tasks["default"] = new TaskOptions { Model = "glowny" };
+        }).AddOpenAI();
+        await using var host = services.BuildServiceProvider();
+        Func<string, string> open = static litera => throw new InvalidOperationException("skrzynka " + litera);
+        var options = new ChatOptions { Tools = [AIFunctionFactory.Create(open, "otworz_skrzynke", "Otwiera skrzynkę o podanej literze.")] };
+        var chat = host.GetRequiredService<IZiarno>().Chat();
+        var response = streaming
+            ? await chat.GetStreamingResponseAsync("Open the box.", options, Ct).ToChatResponseAsync(Ct)
+            : await chat.GetResponseAsync("Open the box.", options, Ct);
+
+        List<ChatMessage> live = [new(ChatRole.User, "Open the box."), .. response.Messages, new(ChatRole.User, "And now?")];
+        var saved = Reload(live);
+
+        Assert.NotNull(live.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single().Exception);
+        Assert.Contains("\"is_error\":true", Claude(live), StringComparison.Ordinal);
+        Assert.Equal(Claude(live), Claude(saved));
+        Assert.Contains("\"error\":", Gemini(live), StringComparison.Ordinal);
+        Assert.Equal(Gemini(live), Gemini(saved));
+        Assert.Equal(PromptPrefixDriftKind.None, Drift(live, saved));
+        Assert.DoesNotContain("tool_failed", OpenAI(live) + Claude(live) + Gemini(live), StringComparison.Ordinal);
+    }
+
+    /// <summary>Approval messages are omitted from the provider prefix.</summary>
+    [Fact]
+    public void Messages_with_approvals_only_are_not_part_of_the_prefix()
+    {
+        var call = new FunctionCallContent("call_1", "close", new Dictionary<string, object?>());
+        var request = new ToolApprovalRequestContent("r1", call);
+        ChatMessage first = new(ChatRole.User, "Close the ticket");
+        List<ChatMessage> asked = [first, new(ChatRole.Assistant, [request]), new(ChatRole.User, [request.CreateResponse(true)])];
+        List<ChatMessage> done = [first, new(ChatRole.Assistant, [call]), new(ChatRole.Tool, [new FunctionResultContent("call_1", "ok")]), new(ChatRole.Assistant, "Done")];
+
+        Assert.Equal(1, PromptPrefixTracker.Fingerprint(asked).MessageCount);
+        Assert.Equal(PromptPrefixDriftKind.None, Drift(asked, done));
+        Assert.Equal(PromptPrefixDriftKind.HistoryModified, Drift(done, [first, new(ChatRole.Assistant, [call]), new(ChatRole.Tool, [new FunctionResultContent("call_1", "no")]), new(ChatRole.Assistant, "Done")]));
     }
 
     [Fact]

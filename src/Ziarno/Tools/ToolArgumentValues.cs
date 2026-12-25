@@ -41,6 +41,41 @@ internal static class ToolArgumentValues
         return null;
     }
 
+    /// <summary>
+    /// Check JSON numbers against the parameter contract used by AIFunctionFactory. Leave custom converters
+    /// and non-JSON arguments to the function, so no application converter runs twice.
+    /// </summary>
+    internal static bool HasUnreadableNumber(AIFunction function, IDictionary<string, object?>? arguments)
+    {
+        if (arguments is not { Count: > 0 } || function.UnderlyingMethod is not { } method
+            || function.JsonSchema is not { ValueKind: JsonValueKind.Object } schema
+            || !schema.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Object)
+            return false;
+
+        foreach (var parameter in method.GetParameters())
+        {
+            var name = parameter.GetCustomAttribute<AIParameterNameAttribute>()?.Name ?? parameter.Name;
+            if (name is null || !properties.TryGetProperty(name, out _) || !arguments.TryGetValue(name, out var value)
+                || value is not JsonElement element)
+                continue;
+
+            var type = Nullable.GetUnderlyingType(parameter.ParameterType) ?? parameter.ParameterType;
+            if (type.IsEnum || Type.GetTypeCode(type) is not (TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 or TypeCode.UInt16
+                or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64 or TypeCode.Single or TypeCode.Double or TypeCode.Decimal))
+                continue;
+
+            var options = function.JsonSerializerOptions;
+            if (!options.TryGetTypeInfo(parameter.ParameterType, out var contract) || !IsStandard(contract.Converter.GetType())
+                || (type != parameter.ParameterType && (!options.TryGetTypeInfo(type, out var inner) || !IsStandard(inner.Converter.GetType()))))
+                continue;
+
+            try { _ = element.Deserialize(contract); }
+            catch (JsonException) { return true; }
+        }
+
+        return false;
+    }
+
     private static JsonElement? Element(object? value, JsonSerializerOptions options) => value switch
     {
         null => null,

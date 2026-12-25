@@ -211,7 +211,8 @@ public sealed class PromptPrefixTracker
         var messageHashes = new List<string>();
         foreach (var message in messages)
         {
-            if (message is null)
+            // Skip messages containing only approval or usage data that never reaches the provider.
+            if (message is null || (message.Contents.Count > 0 && message.Contents.All(static c => c is null || IsNotSent(c))))
             {
                 continue;
             }
@@ -520,6 +521,8 @@ public sealed class PromptPrefixTracker
         }
     }
 
+    private static bool IsNotSent(AIContent content) => content is UsageContent or ErrorContent or ToolApprovalRequestContent or ToolApprovalResponseContent;
+
     private static void AppendContent(IncrementalHash hasher, AIContent? content, Span<byte> digest, int depth)
     {
         if (content is null)
@@ -529,8 +532,8 @@ public sealed class PromptPrefixTracker
 
         switch (content)
         {
-            case UsageContent or ErrorContent or ToolApprovalRequestContent or ToolApprovalResponseContent:
-                // Diagnostic metadata and approvals are not sent over the wire to the provider, so they must not cause false drift.
+            case var _ when IsNotSent(content):
+                // Diagnostic metadata and approvals do not affect the provider prefix.
                 return;
             case TextContent text:
                 AppendToken(hasher, "text");
@@ -546,10 +549,9 @@ public sealed class PromptPrefixTracker
                 AppendToken(hasher, "result");
                 AppendToken(hasher, result.CallId);
                 AppendFunctionResultValue(hasher, result.Result, digest, depth);
-                if (result.Exception is not null)
+                if (ZiarnoJson.IsFailedToolResult(result))
                 {
-                    AppendToken(hasher, "err");
-                    AppendToken(hasher, result.Exception.GetType().Name);
+                    AppendToken(hasher, "err");   // only the failure marker reaches the provider
                 }
                 break;
             case DataContent data:
@@ -583,7 +585,7 @@ public sealed class PromptPrefixTracker
     {
         switch (ZiarnoJson.RestoreToolResult(value))
         {
-            case null:
+            case null or JsonElement { ValueKind: JsonValueKind.Null }:
                 AppendToken(hasher, "res_null");
                 break;
             case JsonElement { ValueKind: JsonValueKind.String } saved:   // a text result after the history was saved and loaded
@@ -601,10 +603,6 @@ public sealed class PromptPrefixTracker
             case JsonElement element:
                 AppendToken(hasher, "res_json");
                 AppendCanonicalJsonElement(hasher, element);
-                break;
-            case JsonNode node:
-                AppendToken(hasher, "res_json");
-                AppendCanonicalJsonNode(hasher, node);
                 break;
             case AIContent item:
                 if (depth >= MaxNestedContentDepth)
@@ -629,26 +627,8 @@ public sealed class PromptPrefixTracker
                     AppendContent(hasher, item, digest, depth + 1);
                 }
                 break;
-            case bool flag:
-                AppendToken(hasher, flag ? "res_bool:1" : "res_bool:0");
-                break;
-            case int number:
-                AppendToken(hasher, string.Create(CultureInfo.InvariantCulture, $"res_int:{number}"));
-                break;
-            case long number:
-                AppendToken(hasher, string.Create(CultureInfo.InvariantCulture, $"res_long:{number}"));
-                break;
-            case double number:
-                AppendToken(hasher, string.Create(CultureInfo.InvariantCulture, $"res_dbl:{number:R}"));
-                break;
-            case float number:
-                AppendToken(hasher, string.Create(CultureInfo.InvariantCulture, $"res_flt:{number:R}"));
-                break;
-            case decimal number:
-                AppendToken(hasher, string.Create(CultureInfo.InvariantCulture, $"res_dec:{number}"));
-                break;
             default:
-                AppendToken(hasher, "res_other");
+                AppendToken(hasher, "res_str");
                 AppendToken(hasher, ZiarnoJson.ToolResultToString(value));
                 break;
         }
@@ -678,17 +658,6 @@ public sealed class PromptPrefixTracker
         using (var writer = new Utf8JsonWriter(buffer))
         {
             WriteCanonicalElement(writer, element, depth: 0);
-        }
-
-        AppendBytes(hasher, buffer.WrittenSpan);
-    }
-
-    private static void AppendCanonicalJsonNode(IncrementalHash hasher, JsonNode? node)
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            WriteCanonicalNode(writer, node, depth: 0);
         }
 
         AppendBytes(hasher, buffer.WrittenSpan);
@@ -732,54 +701,6 @@ public sealed class PromptPrefixTracker
                 break;
             default:
                 element.WriteTo(writer);
-                break;
-        }
-    }
-
-    private static void WriteCanonicalNode(Utf8JsonWriter writer, JsonNode? node, int depth)
-    {
-        if (node is null)
-        {
-            writer.WriteNullValue();
-            return;
-        }
-
-        if (depth >= MaxCanonicalJsonDepth)
-        {
-            writer.WriteStringValue("__ziarno_max_depth__");
-            return;
-        }
-
-        switch (node)
-        {
-            case JsonObject obj:
-                var entries = new List<KeyValuePair<string, JsonNode?>>(obj.Count);
-                foreach (var kv in obj)
-                {
-                    entries.Add(kv);
-                }
-
-                entries.Sort(static (a, b) => string.CompareOrdinal(a.Key, b.Key));
-                writer.WriteStartObject();
-                for (var i = 0; i < entries.Count; i++)
-                {
-                    writer.WritePropertyName(entries[i].Key);
-                    WriteCanonicalNode(writer, entries[i].Value, depth + 1);
-                }
-
-                writer.WriteEndObject();
-                break;
-            case JsonArray arr:
-                writer.WriteStartArray();
-                for (var i = 0; i < arr.Count; i++)
-                {
-                    WriteCanonicalNode(writer, arr[i], depth + 1);
-                }
-
-                writer.WriteEndArray();
-                break;
-            default:
-                node.WriteTo(writer);
                 break;
         }
     }

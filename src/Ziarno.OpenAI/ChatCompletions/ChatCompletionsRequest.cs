@@ -287,7 +287,7 @@ internal static partial class ChatCompletionsRequest
                     onlyText = false;
                     break;
                 case UriContent uri when uri.HasTopLevelMediaType("image"):
-                    part = ImagePart(uri.Uri.ToString(), uri);
+                    part = ImagePart(uri.Uri.AbsoluteUri, uri);
                     onlyText = false;
                     break;
                 case FunctionResultContent or TextReasoningContent or UsageContent or ErrorContent or ToolApprovalRequestContent or ToolApprovalResponseContent:

@@ -331,19 +331,17 @@ internal static class GeminiLiveProtocol
     /// <summary>Function result: <c>{id, name, response:{output|error}}</c> (as in Gemini chat).</summary>
     public static JsonObject FunctionResponse(FunctionResultContent result, string name)
     {
-        JsonNode? output = result.Result switch
+        JsonNode? output = ZiarnoJson.RestoreToolResult(result.Result) switch
         {
             null => null,
-            string text => text,
             JsonElement element => JsonNode.Parse(element.GetRawText()),
-            JsonNode node => node.DeepClone(),
             var other => ZiarnoJson.ToolResultToString(other),
         };
         return new JsonObject
         {
             ["id"] = result.CallId,
             ["name"] = name,
-            ["response"] = new JsonObject { [result.Exception is null ? "output" : "error"] = output ?? result.Exception?.Message ?? "" },
+            ["response"] = new JsonObject { [ZiarnoJson.IsFailedToolResult(result) ? "error" : "output"] = output ?? result.Exception?.Message ?? "" },
         };
     }
 

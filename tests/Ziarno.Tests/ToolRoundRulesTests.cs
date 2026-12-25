@@ -675,7 +675,78 @@ public sealed class ToolRoundRulesTests
         Assert.Equal((1, 1), (gate.Entered, gate.Released));
     }
 
-    private sealed class CancellingGate(CancellationTokenSource stop) : IAiSwitchGate, IAsyncDisposable
+    /// <summary>A call refused before the tool started has no effect to reconcile. A tool that failed may have one, so its permit stays open.</summary>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task Refused_call_closes_the_permit_of_the_AI_switch_and_a_failed_one_does_not(bool allowed, int released)
+    {
+        var gate = new CancellingGate(null);
+        await using var services = new ServiceCollection().AddSingleton<IAiSwitchGate>(gate).BuildServiceProvider();
+        using var payer = new ZiarnoContext("company", "user") { Scope = "case" }.Use();
+        using var actor = new Ziarno.Audit.AiAuditContext("company", "user", "case") { Role = "buyer", Team = "purchasing" }.Use();
+        using var operation = AiOperationScope.Begin("analysis");
+        using var scope = new AiSwitchScope("company", "offers", "analysis", Role: "buyer", Team: "purchasing", Category: "file").Use();
+        var box = new Toolbox().Read(Tool("registry", () => throw new InvalidOperationException("no connection")));
+        box.SealCatalog(new Dictionary<string, Uri> { ["registry"] = new("https://registry.example/") }, (_, _, _, _) => ValueTask.FromResult(allowed));
+        var tools = box.For(new ToolContext("company", "user"), new Audit());
+
+        var settings = new ToolLoopSettings("task", MaxRounds: 4, MaxCalls: null, Strict: false);
+        using var loop = new ToolLoopChatClient(new Ziarno.Pipeline.NotConfiguredChatClient("unused", "unused", "callback only"), settings, null, services);
+        var function = Assert.Single(tools.OfType<AIFunction>());
+        var context = new FunctionInvocationContext
+        {
+            Function = function,
+            Arguments = new AIFunctionArguments(),
+            CallContent = new FunctionCallContent("c1", function.Name),
+            Options = new ToolTurnState(settings, [function]).Attach(new ChatOptions { Tools = [function] }),
+            Messages = [new ChatMessage(ChatRole.User, "Read the register.")],
+        };
+
+        await Assert.ThrowsAnyAsync<Exception>(() => loop.InvokeToolAsync(context, Ct).AsTask());
+        Assert.Equal(allowed ? 1 : 0, _ran.Count);
+        Assert.Equal((1, released), (gate.Entered, gate.Released));
+    }
+
+    [Theory]
+    [InlineData("42", true)]
+    [InlineData("B", false)]
+    [InlineData("2147483648", false)]
+    [InlineData("13.5", false)]
+    public async Task Required_integer_is_checked_before_the_switch_permit(string text, bool valid)
+    {
+        var gate = new CancellingGate(null);
+        await using var services = new ServiceCollection().AddSingleton<IAiSwitchGate>(gate).BuildServiceProvider();
+        using var payer = new ZiarnoContext("company", "user") { Scope = "case" }.Use();
+        using var actor = new Ziarno.Audit.AiAuditContext("company", "user", "case") { Role = "buyer", Team = "purchasing" }.Use();
+        using var operation = AiOperationScope.Begin("analysis");
+        using var scope = new AiSwitchScope("company", "offers", "analysis", Role: "buyer", Team: "purchasing", Category: "file").Use();
+        var serializer = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+        };
+        var function = AIFunctionFactory.Create((int number) => { _ran.Add("read"); return number; }, "read", serializerOptions: serializer);
+        var settings = new ToolLoopSettings("task", MaxRounds: 4, MaxCalls: 1, Strict: false);
+        using var loop = new ToolLoopChatClient(new Ziarno.Pipeline.NotConfiguredChatClient("unused", "unused", "callback only"), settings, null, services);
+        var arguments = new AIFunctionArguments { ["number"] = JsonSerializer.SerializeToElement(text) };
+        var state = new ToolTurnState(settings, [function]) { PendingRequiredFunction = function.Name };
+        var context = new FunctionInvocationContext
+        {
+            Function = function,
+            Arguments = arguments,
+            CallContent = new FunctionCallContent("c1", function.Name, arguments),
+            Options = state.Attach(new ChatOptions { Tools = [function] }),
+            Messages = [new ChatMessage(ChatRole.User, "Read the register.")],
+        };
+
+        _ = await loop.InvokeToolAsync(context, Ct);
+
+        var expected = valid ? 1 : 0;
+        Assert.Equal((expected, expected, expected, expected), (gate.Entered, gate.Released, state.Executed, _ran.Count));
+        Assert.Equal(valid ? null : function.Name, state.PendingRequiredFunction);
+    }
+
+    private sealed class CancellingGate(CancellationTokenSource? stop) : IAiSwitchGate, IAsyncDisposable
     {
         public int Entered { get; private set; }
 
@@ -684,7 +755,7 @@ public sealed class ToolRoundRulesTests
         public ValueTask<IAsyncDisposable?> TryEnterAsync(AiSwitchScope target, CancellationToken cancellationToken = default)
         {
             Entered++;
-            stop.Cancel();
+            stop?.Cancel();
             return ValueTask.FromResult<IAsyncDisposable?>(new Permit(this));
         }
 
