@@ -15,6 +15,8 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class GeminiApiTests
 {
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
     private static string Fixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
 
     /// <summary>
@@ -236,6 +238,60 @@ public sealed class GeminiApiTests
         Assert.Equal("Warszawa, Kraków, Wrocław", response.Text);
         Assert.Equal((14L, 273L, 268L), (response.Usage!.InputTokenCount!.Value, response.Usage.OutputTokenCount!.Value, response.Usage.ReasoningTokenCount!.Value));
         Assert.Equal("gemini-3.6-flash", response.ModelId);
+    }
+
+    [Fact]
+    public async Task A_deleted_context_cache_is_dropped_and_the_question_goes_without_it()
+    {
+        await using var server = new FaultyProvider(
+            FaultyReply.Body("{\"name\":\"cachedContents/1\"}"),
+            FaultyReply.Status(403, "{\"error\":{\"code\":403,\"message\":\"CachedContent not found (or permission denied)\",\"status\":\"PERMISSION_DENIED\"}}"),
+            FaultyReply.Body(Fixture("gemini-api/text.json")),
+            FaultyReply.Body("{\"name\":\"cachedContents/2\"}"),
+            FaultyReply.Body(Fixture("gemini-api/text.json")));
+        using var host = CachingHost(server.Url);
+        var chat = host.GetRequiredService<IZiarno>().Chat("t");
+        var options = new ChatOptions { Instructions = new string('I', 500) };
+
+        await chat.GetResponseAsync("First question", options, Ct);
+        await chat.GetResponseAsync("Second question", options, Ct);
+
+        Assert.Equal([null, "cachedContents/1", null, null, "cachedContents/2"],
+            server.Requests.Select(request => (string?)JsonNode.Parse(request.Body)!["cachedContent"]));
+        Assert.NotNull(JsonNode.Parse(server.Requests[2].Body)!["systemInstruction"]);
+    }
+
+    [Fact]
+    public async Task A_context_cache_given_by_the_application_is_not_replaced()
+    {
+        await using var server = new FaultyProvider(FaultyReply.Body(Fixture("gemini-api/text.json")));
+        using var host = CachingHost(server.Url);
+
+        await host.GetRequiredService<IZiarno>().Chat("t").GetResponseAsync("Question about a document", new ChatOptions
+        {
+            Instructions = new string('I', 500), AdditionalProperties = new() { ["cachedContent"] = "cachedContents/akta" },
+        }, Ct);
+
+        var body = JsonNode.Parse(Assert.Single(server.Requests).Body)!;
+        Assert.Equal("cachedContents/akta", (string?)body["cachedContent"]);
+        Assert.NotNull(body["systemInstruction"]);
+    }
+
+    private static ServiceProvider CachingHost(string url) => Host(o =>
+    {
+        GeminiApi(o, "gemini", url);
+        o.Providers["gemini"].Settings["CacheInstructionsAboveChars"] = "100";
+        o.Tasks["t"] = new() { Model = "gemini", MaxRetries = 0 };
+    });
+
+    [Theory]
+    [InlineData("https://example.com/akta/Za%C5%82%C4%85cznik%201.pdf?sig=a%2Bb")]
+    [InlineData("gs://kubel/akta/Załącznik 1.pdf")]
+    public void A_file_address_reaches_Gemini_as_given(string address)
+    {
+        var body = GeminiRequest.Build([new ChatMessage(ChatRole.User, [new UriContent(address, "application/pdf")])], new ChatOptions { ModelId = "gemini-3.6-flash" }, "vertex");
+
+        Assert.Equal(address, (string?)body["contents"]![0]!["parts"]![0]!["fileData"]!["fileUri"]);
     }
 
     [Fact]

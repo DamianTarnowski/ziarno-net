@@ -1,9 +1,7 @@
 using System.Collections.Concurrent;
-using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Ziarno.Pipeline;
@@ -166,7 +164,7 @@ internal sealed partial class GeminiChatClient(VertexSettings settings, GoogleAc
         {
             return await SendAsync(body.ToJsonString(), model, method, headersTimeout, cancellationToken).ConfigureAwait(false);
         }
-        catch (LlmException ex) when (cacheName is not null && ex.Kind is LlmErrorKind.InvalidRequest
+        catch (LlmException ex) when (cacheName is not null && (ex.Kind is LlmErrorKind.InvalidRequest || CacheIsGone(ex))
             && !string.Equals(ex.ProviderCode, LlmException.PrivateNetworkBlockedCode, StringComparison.Ordinal))
         {
             _cache.Invalidate(cacheName);
@@ -174,12 +172,16 @@ internal sealed partial class GeminiChatClient(VertexSettings settings, GoogleAc
         }
     }
 
+    /// <summary>Gemini reports a missing cache as 403 with "CachedContent not found (or permission denied)".</summary>
+    private static bool CacheIsGone(LlmException error) =>
+        error.StatusCode == 403 && error.ProviderMessage?.Contains("CachedContent", StringComparison.OrdinalIgnoreCase) == true;
+
     private async Task<HttpResponseMessage> SendAsync(
         string body, string model, string method, TimeSpan headersTimeout, CancellationToken cancellationToken)
     {
         var http = httpClientFactory.CreateClient(ProviderContext.HttpClientNameFor(settings.ProviderName));
         http.Timeout = Timeout.InfiniteTimeSpan;
-        var response = await SendRequestAsync(http, body, model, method, headersTimeout, cancellationToken)
+        var response = await GoogleHttp.SendAsync(http, settings, tokens, settings.ModelUri(model, method), body, model, headersTimeout, cancellationToken)
             .ConfigureAwait(false);
         if (response.IsSuccessStatusCode)
         {
@@ -202,54 +204,6 @@ internal sealed partial class GeminiChatClient(VertexSettings settings, GoogleAc
             throw GoogleErrors.FromHttp((int)response.StatusCode, response.Headers, error, settings.ProviderName, model);
         }
     }
-
-    private async Task<HttpResponseMessage> SendRequestAsync(HttpClient http, string body, string model, string method, TimeSpan headersTimeout,
-        CancellationToken cancellationToken)
-    {
-        var uri = settings.ModelUri(model, method);
-        using var request = await settings.CreateRequestAsync(tokens, uri, body, cancellationToken).ConfigureAwait(false);
-        var response = await ProviderHttp.SendAsync(http, request, headersTimeout, settings.ProviderName, model, cancellationToken)
-            .ConfigureAwait(false);
-        if (!settings.UseApplicationTokens || !RejectsBearerToken(response))
-            return response;
-
-        try
-        {
-            // Vertex reports a rejected token. The application's token source may already have a renewed value.
-            using var refreshed = await settings.CreateRequestAsync(tokens, uri, body, cancellationToken).ConfigureAwait(false);
-            if (string.Equals(request.Headers.Authorization?.Parameter, refreshed.Headers.Authorization?.Parameter, StringComparison.Ordinal))
-                return response;
-
-            response.Dispose();
-            return await ProviderHttp.SendAsync(http, refreshed, headersTimeout, settings.ProviderName, model, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch
-        {
-            response.Dispose();
-            throw;
-        }
-    }
-
-    private static bool RejectsBearerToken(HttpResponseMessage response)
-    {
-        if (response.StatusCode != HttpStatusCode.Unauthorized) return false;
-        foreach (var challenge in response.Headers.WwwAuthenticate)
-        {
-            if (!string.Equals(challenge.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) || challenge.Parameter is null)
-                continue;
-            foreach (Match parameter in BearerParameters().Matches(challenge.Parameter))
-            {
-                if (string.Equals(parameter.Groups["name"].Value, "error", StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(parameter.Groups["value"].Value.Trim().Trim('"'), "invalid_token", StringComparison.Ordinal))
-                    return true;
-            }
-        }
-        return false;
-    }
-
-    [GeneratedRegex("""(?:^|,)\s*(?<name>[\w-]+)\s*=\s*(?<value>"(?:[^"\\]|\\.)*"|[^,"]*)(?=\s*(?:,|$))""", RegexOptions.CultureInvariant)]
-    private static partial Regex BearerParameters();
 
     /// <summary>
     /// The <c>gemini-4-*</c> family (currently carbon, argon and hydrogen on Vertex) gets a request without <c>temperature</c>/<c>topP</c>/<c>topK</c>

@@ -377,32 +377,27 @@ internal sealed class GeminiSpeechEndpoint
     /// <param name="method">Model method: <c>generateContent</c> or <c>countTokens</c> (free check of image models).</param>
     public async Task<string> PostAsync(IHttpClientFactory factory, string model, string body, CancellationToken cancellationToken, string method = "generateContent")
     {
-        HttpRequestMessage request;
-        if (_vertex is not null)
+        var http = factory.CreateClient(ProviderContext.HttpClientNameFor(ProviderName));
+        http.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
+        using var response = _vertex is not null
+            ? await GoogleHttp.SendAsync(http, _vertex, _tokens!, _vertex.ModelUri(model, method), body, model, Timeout, cancellationToken).ConfigureAwait(false)
+            : await SendWithKeyAsync(http, model, body, method, cancellationToken).ConfigureAwait(false);
+        var payload = await ProviderHttp.ReadStringAsync(response, Timeout, ProviderName, model, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
         {
-            request = await _vertex.CreateRequestAsync(_tokens!, _vertex.ModelUri(model, method), body, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            request = new HttpRequestMessage(HttpMethod.Post, new Uri(_apiBase!, $"models/{Uri.EscapeDataString(model)}:{method}"))
-            {
-                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
-            };
-            request.Headers.Add("x-goog-api-key", _apiKey);
+            throw GoogleErrors.FromHttp((int)response.StatusCode, response.Headers, payload, ProviderName, model);
         }
 
-        using (request)
-        {
-            var http = factory.CreateClient(ProviderContext.HttpClientNameFor(ProviderName));
-            http.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
-            using var response = await ProviderHttp.SendAsync(http, request, Timeout, ProviderName, model, cancellationToken).ConfigureAwait(false);
-            var payload = await ProviderHttp.ReadStringAsync(response, Timeout, ProviderName, model, cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                throw GoogleErrors.FromHttp((int)response.StatusCode, response.Headers, payload, ProviderName, model);
-            }
+        return payload;
+    }
 
-            return payload;
-        }
+    private async Task<HttpResponseMessage> SendWithKeyAsync(HttpClient http, string model, string body, string method, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_apiBase!, $"models/{Uri.EscapeDataString(model)}:{method}"))
+        {
+            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("x-goog-api-key", _apiKey);
+        return await ProviderHttp.SendAsync(http, request, Timeout, ProviderName, model, cancellationToken).ConfigureAwait(false);
     }
 }

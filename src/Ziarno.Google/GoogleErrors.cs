@@ -32,8 +32,9 @@ internal static class GoogleErrors
         var retryAfter = headers is null ? null : ProviderHttp.RetryAfter(headers, time);
         DateTimeOffset? resetAt = null;
         var code = error.Reasons.FirstOrDefault() ?? error.RpcStatus;
-        if (error.Reasons.Contains("BILLING_DISABLED") || error.Message?.Contains("billing to be enabled", StringComparison.OrdinalIgnoreCase) == true
-            || (status == 429 && IsOutOfMoney(error.Message)))
+        var billing = IsBillingFailure(status, error);
+        if (billing || error.Reasons.Contains("BILLING_DISABLED")
+            || error.Message?.Contains("billing to be enabled", StringComparison.OrdinalIgnoreCase) == true)
         {
             kind = LlmErrorKind.QuotaExhausted;
         }
@@ -84,7 +85,7 @@ internal static class GoogleErrors
             ProviderMessage = error.Message,
             ProviderStatus = error.RpcStatus,
             ProviderReasons = error.Reasons,
-            IsProviderBillingFailure = IsBillingFailure(status, error),
+            IsProviderBillingFailure = billing,
         };
     }
 

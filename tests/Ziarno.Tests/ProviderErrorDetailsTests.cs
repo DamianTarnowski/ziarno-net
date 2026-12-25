@@ -68,6 +68,23 @@ public sealed class ProviderErrorDetailsTests
         Assert.False(GoogleErrors.FromHttp(429, null, Fixture("google-errors/" + fixture), "gemini", "gemini-3.8-flash").IsProviderBillingFailure);
     }
 
+    [Theory]
+    [InlineData(403, "PERMISSION_DENIED", "BILLING_DISABLED", "billingDisabled")]
+    [InlineData(403, "PERMISSION_DENIED", "requires billing to be enabled", "requires that billing is not enabled")]
+    [InlineData(429, "RESOURCE_EXHAUSTED", "requires billing to be enabled", "- billing is not enabled")]
+    public void A_billing_refusal_has_one_kind_however_Google_words_it(int status, string rpcStatus, string recorded, string worded)
+    {
+        var body = Fixture("images/vertex-count-tokens-billing-disabled.json");
+        Assert.Contains(recorded, body, StringComparison.Ordinal);
+        body = body.Replace(recorded, worded, StringComparison.Ordinal).Replace("PERMISSION_DENIED", rpcStatus, StringComparison.Ordinal);
+        if (worded != "billingDisabled") body = body.Replace("BILLING_DISABLED", "OTHER", StringComparison.Ordinal);
+        else body = body.Replace("requires billing to be enabled", "is off", StringComparison.Ordinal);
+
+        var error = GoogleErrors.FromHttp(status, null, body, "vertex", "gemini-3.8-flash");
+
+        Assert.Equal((LlmErrorKind.QuotaExhausted, true), (error.Kind, error.IsProviderBillingFailure));
+    }
+
     [Fact]
     public void Google_402_means_a_billing_refusal_even_without_a_body()
     {

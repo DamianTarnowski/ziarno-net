@@ -49,7 +49,8 @@ internal sealed partial class GeminiContextCache(VertexSettings settings, Google
     /// </summary>
     public async Task<string?> ApplyAsync(string model, JsonObject body, CancellationToken cancellationToken)
     {
-        if (!SupportsExplicitCache(model) || settings.CacheInstructionsAboveChars is not { } threshold || body["systemInstruction"] is not { } system)
+        if (!SupportsExplicitCache(model) || settings.CacheInstructionsAboveChars is not { } threshold || body["systemInstruction"] is not { } system
+            || body["cachedContent"] is not null)   // the application supplied a cache
         {
             return null;
         }
@@ -315,11 +316,10 @@ internal sealed partial class GeminiContextCache(VertexSettings settings, Google
             request["toolConfig"] = toolConfig.DeepClone();
         }
 
-        var uri = settings.CachedContentsUri;
         var http = httpClientFactory.CreateClient(ProviderContext.HttpClientNameFor(settings.ProviderName));
-        using var message = await settings.CreateRequestAsync(tokens, uri, request.ToJsonString(), CancellationToken.None).ConfigureAwait(false);
-        using var response = await ProviderHttp.SendAsync(http, message, settings.HeadersTimeout, settings.ProviderName, model, CancellationToken.None)
-            .ConfigureAwait(false);
+        http.Timeout = Timeout.InfiniteTimeSpan;
+        using var response = await GoogleHttp.SendAsync(
+            http, settings, tokens, settings.CachedContentsUri, request.ToJsonString(), model, settings.HeadersTimeout, CancellationToken.None).ConfigureAwait(false);
         var payload = await ProviderHttp.ReadStringAsync(response, settings.HeadersTimeout, settings.ProviderName, model, CancellationToken.None)
             .ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)

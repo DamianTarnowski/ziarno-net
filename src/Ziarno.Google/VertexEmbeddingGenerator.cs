@@ -45,21 +45,17 @@ internal sealed class VertexEmbeddingGenerator(
         long tokensUsed = 0;
         var missing = 0;   // responses without a token count: the sum is then not the complete usage reported by the provider
 
-        // Called before the vectors are checked: the provider charges for a rejected answer too.
-        var reported = false;   // at least one answer said how many tokens it used, possibly zero
-        void Count(long? known)
+        // Record usage before checking vectors. In a partially counted batch the known portion is a lower bound.
+        var reported = false;   // at least one answer supplied a count, possibly zero
+        void Count(long? known, bool complete)
         {
             if (known is { } tokens)
             {
                 Interlocked.Add(ref tokensUsed, tokens);
                 Volatile.Write(ref reported, true);
             }
-        }
 
-        // The known part stays a lower bound also in a batch where not every text had a count.
-        void Accepted(bool countComplete)
-        {
-            if (!countComplete)
+            if (!complete)
             {
                 Interlocked.Increment(ref missing);
             }
@@ -95,14 +91,12 @@ internal sealed class VertexEmbeddingGenerator(
                     new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = cancellationToken },
                     async (batch, ct) =>
                     {
-                        var (batchVectors, counted) = await BatchEmbedAsync(http, model, [.. batch.Select(b => b.text)], task, dimensions, Count, ct)
+                        var batchVectors = await BatchEmbedAsync(http, model, [.. batch.Select(b => b.text)], task, dimensions, Count, ct)
                             .ConfigureAwait(false);
                         for (var i = 0; i < batch.Length; i++)
                         {
                             vectors[batch[i].index] = batchVectors[i];
                         }
-
-                        Accepted(counted);
                     }).ConfigureAwait(false);
             }
             else if (UsesPredict(model))
@@ -137,9 +131,8 @@ internal sealed class VertexEmbeddingGenerator(
                     new ParallelOptions { MaxDegreeOfParallelism = single ? Parallelism : 1, CancellationToken = cancellationToken },
                     async (i, ct) =>
                     {
-                        var (batchVectors, counted) = await PredictAsync(http, model, batches[i], task, dimensions, Count, ct).ConfigureAwait(false);
+                        var batchVectors = await PredictAsync(http, model, batches[i], task, dimensions, Count, ct).ConfigureAwait(false);
                         batchVectors.CopyTo(vectors, offsets[i]);
-                        Accepted(counted);
                     }).ConfigureAwait(false);
             }
             else
@@ -173,11 +166,8 @@ internal sealed class VertexEmbeddingGenerator(
                     Enumerable.Range(0, inputList.Count),
                     new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = cancellationToken },
                     async (index, ct) =>
-                    {
-                        var (vector, counted) = await EmbedContentAsync(http, model, inputList[index], task, dimensions, Count, ct).ConfigureAwait(false);
-                        vectors[index] = vector;
-                        Accepted(counted);
-                    }).ConfigureAwait(false);
+                        vectors[index] = await EmbedContentAsync(http, model, inputList[index], task, dimensions, Count, ct).ConfigureAwait(false))
+                    .ConfigureAwait(false);
             }
 
             if (!OneWidth())
@@ -252,8 +242,8 @@ internal sealed class VertexEmbeddingGenerator(
             }
             : null;
 
-    private async Task<(float[] Vector, bool Counted)> EmbedContentAsync(
-        HttpClient http, string model, string text, string? task, int? dimensions, Action<long?> count, CancellationToken cancellationToken)
+    private async Task<float[]> EmbedContentAsync(
+        HttpClient http, string model, string text, string? task, int? dimensions, Action<long?, bool> count, CancellationToken cancellationToken)
     {
         var body = new JsonObject
         {
@@ -273,9 +263,9 @@ internal sealed class VertexEmbeddingGenerator(
         return ProviderHttp.ParseJson(payload, settings.ProviderName, model, root =>
         {
             var used = PromptTokens(root);
-            count(used);
-            // Empty text: zero tokens, and JSON from protobuf omits fields equal to zero.
-            return (Vector: Vector(root.GetProperty("embedding"), model, dimensions), Counted: used is not null || string.IsNullOrWhiteSpace(text));
+            // Protobuf JSON omits zero counts for empty input.
+            count(used, used is not null || string.IsNullOrWhiteSpace(text));
+            return Vector(root.GetProperty("embedding"), model, dimensions);
         });
     }
 
@@ -306,15 +296,15 @@ internal sealed class VertexEmbeddingGenerator(
         return new JsonObject { ["requests"] = requests };
     }
 
-    private async Task<(float[][] Vectors, bool Counted)> BatchEmbedAsync(
-        HttpClient http, string model, string[] texts, string? task, int? dimensions, Action<long?> count, CancellationToken cancellationToken)
+    private async Task<float[][]> BatchEmbedAsync(
+        HttpClient http, string model, string[] texts, string? task, int? dimensions, Action<long?, bool> count, CancellationToken cancellationToken)
     {
         var payload = await PostAsync(http, model, "batchEmbedContents", BatchBody(settings.ModelResource(model), texts, task, dimensions), cancellationToken)
             .ConfigureAwait(false);
         return ProviderHttp.ParseJson(payload, settings.ProviderName, model, root =>
         {
             var used = PromptTokens(root);
-            count(used);
+            count(used, used is not null || texts.All(string.IsNullOrWhiteSpace));
             var vectors = root.GetProperty("embeddings").EnumerateArray()
                 .Select(e => Vector(e, model, dimensions)).ToArray();
             if (vectors.Length != texts.Length)
@@ -323,7 +313,7 @@ internal sealed class VertexEmbeddingGenerator(
                     $"{settings.ProviderName} ({model}): batchEmbedContents returned {vectors.Length} vectors for {texts.Length} texts.", settings.ProviderName, model);
             }
 
-            return (vectors, used is not null || texts.All(string.IsNullOrWhiteSpace));
+            return vectors;
         });
     }
 
@@ -344,8 +334,8 @@ internal sealed class VertexEmbeddingGenerator(
             : 0;
     }
 
-    private async Task<(float[][] Vectors, bool Counted)> PredictAsync(
-        HttpClient http, string model, string[] batch, string? task, int? dimensions, Action<long?> count, CancellationToken cancellationToken)
+    private async Task<float[][]> PredictAsync(
+        HttpClient http, string model, string[] batch, string? task, int? dimensions, Action<long?, bool> count, CancellationToken cancellationToken)
     {
         var instances = new JsonArray();
         foreach (var text in batch)
@@ -372,7 +362,7 @@ internal sealed class VertexEmbeddingGenerator(
             var predictions = root.GetProperty("predictions").EnumerateArray().ToArray();
             // Text without statistics.token_count: the batch has no complete token count.
             var counts = predictions.Select(TokenCount).ToArray();
-            count(counts.Any(value => value is not null) ? counts.Sum() : null);
+            count(counts.Any(value => value is not null) ? counts.Sum() : null, counts.All(value => value is not null));
             var vectors = predictions.Select(prediction => Vector(prediction.GetProperty("embeddings"), model, dimensions)).ToArray();
             if (vectors.Length != batch.Length)
             {
@@ -380,7 +370,7 @@ internal sealed class VertexEmbeddingGenerator(
                     $"{settings.ProviderName} ({model}): predict returned {vectors.Length} vectors for {batch.Length} texts.", settings.ProviderName, model);
             }
 
-            return (vectors, counts.All(value => value is not null));
+            return vectors;
         });
 
         // The number is sometimes written as 6.0, so it is read as floating point too.
@@ -395,10 +385,8 @@ internal sealed class VertexEmbeddingGenerator(
     /// <summary>Body of a 2xx response; JSON is read through <see cref="ProviderHttp.ParseJson{T}"/>.</summary>
     private async Task<string> PostAsync(HttpClient http, string model, string method, JsonObject body, CancellationToken cancellationToken)
     {
-        using var request = await settings.CreateRequestAsync(tokens, settings.ModelUri(model, method), body.ToJsonString(), cancellationToken)
-            .ConfigureAwait(false);
-        using var response = await ProviderHttp.SendAsync(http, request, settings.RequestTimeout, settings.ProviderName, model, cancellationToken)
-            .ConfigureAwait(false);
+        using var response = await GoogleHttp.SendAsync(
+            http, settings, tokens, settings.ModelUri(model, method), body.ToJsonString(), model, settings.RequestTimeout, cancellationToken).ConfigureAwait(false);
         var payload = await ProviderHttp.ReadStringAsync(response, settings.RequestTimeout, settings.ProviderName, model, cancellationToken)
             .ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)

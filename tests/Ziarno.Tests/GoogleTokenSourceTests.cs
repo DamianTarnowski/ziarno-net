@@ -309,6 +309,49 @@ public sealed class GoogleTokenSourceTests
     }
 
     [Theory]
+    [InlineData("embeddings", "vertex-embed-content.json")]
+    [InlineData("cache", null)]
+    [InlineData("tokens", null)]
+    [InlineData("speech", "gemini-function-call.json")]
+    public async Task Vertex_bearer_rejection_is_retried_outside_chat_too(string kind, string? fixture)
+    {
+        var reads = 0;
+        var source = new Source((_, _) => ValueTask.FromResult(++reads == 1 ? "first-token" : "second-token"));
+        using var handler = new VertexBearerFault(HttpStatusCode.Unauthorized, announcesInvalidToken: true)
+        {
+            Reply = fixture is null ? "{\"name\":\"cachedContents/1\",\"totalTokens\":7}" : File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", fixture)),
+        };
+        await using var host = Host(source, configureServices: services => services
+            .AddHttpClient(ProviderContext.HttpClientNameFor("vertex"))
+            .ConfigurePrimaryHttpMessageHandler(() => handler));
+        var http = host.GetRequiredService<IHttpClientFactory>();
+        var tokens = new GoogleAccessTokens(http, time: null, source);
+        var settings = Settings("vertex") with { CacheInstructionsAboveChars = 100 };
+        var options = new ChatOptions { ModelId = "gemini-3.8-flash", Instructions = new string('I', 500) };
+
+        switch (kind)
+        {
+            case "embeddings":
+                var route = new EmbeddingRoute("e", "vertex", GoogleProvider.VertexType, "gemini-embedding-2", null, 128, false, null);
+                Assert.Single(await new VertexEmbeddingGenerator(settings, route, tokens, http).GenerateAsync(["tekst"], cancellationToken: Ct));
+                break;
+            case "cache":
+                var body = GeminiRequest.Build([new ChatMessage(ChatRole.User, "Pytanie")], options, "vertex");
+                Assert.Equal("cachedContents/1", await new GeminiContextCache(settings, tokens, http).ApplyAsync("gemini-3.8-flash", body, Ct));
+                break;
+            case "tokens":
+                Assert.Equal(7, (await new GeminiTokenCountProvider(settings, tokens, http, null)
+                    .CountInputTokensAsync([new ChatMessage(ChatRole.User, "Pytanie")], options, Ct)).Tokens);
+                break;
+            default:
+                Assert.NotEmpty(await GeminiSpeechEndpoint.Vertex(settings, tokens).PostAsync(http, "gemini-3.8-flash", "{}", Ct));
+                break;
+        }
+
+        Assert.Equal(["first-token", "second-token"], handler.SentTokens);
+    }
+
+    [Theory]
     [InlineData(HttpStatusCode.Unauthorized, true, 2)]
     [InlineData(HttpStatusCode.Unauthorized, false, 1)]
     [InlineData(HttpStatusCode.Forbidden, true, 1)]
@@ -335,9 +378,16 @@ public sealed class GoogleTokenSourceTests
     {
         public List<string?> SentTokens { get; } = [];
 
+        public string? Reply { get; init; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             SentTokens.Add(request.Headers.Authorization?.Parameter);
+            if (SentTokens.Count > 1 && Reply is not null)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Reply) });
+            }
+
             if (SentTokens.Count > 1)
             {
                 var recorded = Path.Combine(AppContext.BaseDirectory, "Fixtures", "gemini-function-call.json");

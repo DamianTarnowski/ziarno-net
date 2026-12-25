@@ -41,10 +41,8 @@ internal sealed class GeminiTokenCountProvider(VertexSettings settings, GoogleAc
             : Body(messages, options, settings.ProviderName, chatClient, out _);
         var http = httpClientFactory.CreateClient(ProviderContext.HttpClientNameFor(settings.ProviderName));
         http.Timeout = Timeout.InfiniteTimeSpan;
-        using var request = await settings.CreateRequestAsync(tokens, settings.ModelUri(model, "countTokens"), body.ToJsonString(), cancellationToken)
-            .ConfigureAwait(false);
-        using var response = await ProviderHttp.SendAsync(http, request, settings.HeadersTimeout, settings.ProviderName, model, cancellationToken)
-            .ConfigureAwait(false);
+        using var response = await GoogleHttp.SendAsync(
+            http, settings, tokens, settings.ModelUri(model, "countTokens"), body.ToJsonString(), model, settings.HeadersTimeout, cancellationToken).ConfigureAwait(false);
         string payload;
         try
         {

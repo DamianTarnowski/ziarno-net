@@ -428,6 +428,27 @@ public sealed class ProviderPipelineHardeningTests
         Assert.Equal(5, Billed(error).InputTokenCount);
     }
 
+    /// <summary>Corrupt a second copy of the recorded Vertex reply and remove its usage.</summary>
+    [Fact]
+    public async Task Vertex_answer_with_a_bad_vector_and_no_token_count_leaves_the_usage_incomplete()
+    {
+        var recording = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "vertex-embed-content.json"));
+        var damaged = JsonNode.Parse(recording)!.AsObject();
+        var count = damaged["usageMetadata"]!["promptTokenCount"]!.GetValue<long>();
+        damaged.Remove("usageMetadata");
+        damaged["embedding"]!["values"] = new JsonArray();
+        var sent = 0;
+        var route = new EmbeddingRoute("emb", "vertex", GoogleProvider.VertexType, "gemini-embedding-2", null, 1, false, null);
+        var generator = new VertexEmbeddingGenerator(VertexWithApplicationTokens(), route, ApplicationTokens(), new StubHttpFactory((_, _) =>
+            Task.FromResult(JsonResponse(HttpStatusCode.OK, Interlocked.Increment(ref sent) == 1 ? recording : damaged.ToJsonString()))));
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => WithRetryLayer(generator).GenerateAsync(["one", "two"], cancellationToken: Ct));
+
+        var usage = Billed(error);
+        Assert.Null(usage.InputTokenCount);
+        Assert.Equal(count, usage.AdditionalCounts![ZiarnoKeys.EmbeddingProviderInputTokens]);
+    }
+
     /// <summary>The layer that turns the progress of a failed call into the usage for the cost layer; no retries.</summary>
     private static RetryingEmbeddingGenerator WithRetryLayer(IEmbeddingGenerator<string, Embedding<float>> generator) => new(generator, new RetryOptions { MaxRetries = 0 });
 
