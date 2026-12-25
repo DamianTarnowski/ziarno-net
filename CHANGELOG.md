@@ -4,101 +4,75 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 ## 0.2.2 (unreleased)
 
-- Conversation summaries distinguish user messages from application context, files and tool results. The summary keeps completed chunks when a later chunk fails, and a rejected chunk can be retried in smaller steps.
-- Per-turn context stays with the user's message when the application removes an approval response.
-
-- A temporary failure in `ValidateAsync` preserves the candidate and reports that validation could not finish. An issue raised by a critic counts as fixed only after a new review. Critic and repair requests keep the selected union case.
+### Before upgrading
 
 - Generated tools keep single precision for `float` values and defaults. `GeneratedAIFunction.NumberResult(float)` is the new overload used by generated code. Update the generator and runtime together.
-- Tool schemas handle memory buffers, list converters, nullable content and optional context or service parameters. A struct member that would silently lose its value on deserialization now gives a diagnostic.
-
-- `WaitAsync` accepts `Timeout.InfiniteTimeSpan` for an unlimited batch wait. A pinned LiteLLM Responses route rejects unsupported batch submissions before sending them.
-
-- A completed video keeps its handle if settlement is interrupted. Retrieving the video after a restart charges a budget that has no durable reservations.
-- Narration keeps mathematical notation, measures WAV duration from the audio format and times subtitles against the text actually spoken. A later speech chunk that fails is recorded as a failure with usage for the completed work.
-
-- Restored reservations settle against the original reserved amount and reject a different payer. Expired reservations disappear from spending totals and a blank scope is treated as absent.
-- If the gateway loses the response to an embedding request that may have been billed, the budget retains an estimate.
-
-- Answer verification keeps negative signs in JSON, checks small negative numbers and decimal prices, and respects currency prefixes and table units. It also distinguishes inch marks from closing quotes.
-- Verifying a located quote again accepts the same quote and page labels. Highlights keep dashes, punctuation and superscripts with their line.
-
-- Polish name matching recognizes vowel changes and company acronyms with legal suffixes. Email matching uses the whole address. Tax and phone numbers accept more separators and parenthesized area codes.
-
-- Tool results keep their representation and failure status when history is saved and reloaded. `ZiarnoKeys.ToolFailed` stores the failure flag and `ZiarnoJson.IsFailedToolResult` reads it. Approval-only messages no longer change the prompt prefix.
-- The loop reports late responses to closed approval requests. Invalid arguments can leave a specific tool required for the next round. Tool refusals before execution release their AI switch permit.
-- `DurableAgentRunner` keeps a partial final answer and marks it `OutputTruncated`. File URLs preserve their encoding across providers. Claude accepts tools with no input schema next to strict tools.
-
-- Cancelled OpenAI responses retain reported usage and surface an error. Reordering properties in a repeated tool event does not create another call. Claude errors before a response begins carry no generation cost when no usage is reported.
-
-- Vertex can refresh an application token on embeddings, caching, token counting and speech requests as well as chat. Gemini drops a missing managed cache and respects a cache supplied by the application.
-- More Google billing refusals report `QuotaExhausted`. An incomplete embedding count stays marked as partial even when vector validation fails.
-
-- Voice handoffs respect turn and cost limits reached while closing the previous connection. Per-model voices and output limits match aliases regardless of case.
-
-- The tool generator accepts computed properties and collections that JSON populates in place. It detects values assigned through a differently named struct constructor parameter and respects constructor nullability. An explicit non-nullable service with a suppressed null default remains required.
-
-- A price in parentheses after a quoted name keeps its positive sign. Small negative amounts and temperatures are checked even after a word. Opening a new English quote no longer extends a Polish quotation. A tall heading does not merge adjacent text rows into one highlight.
-
-- While the in-memory budget still holds an expired reservation, it checks the payer on restoration. Anonymization retains the tenant association without restoring user counters.
-
-- Polish matching separates company suffixes from one-letter prepositions, checks both consonants around a fleeting vowel and avoids partial matches within longer phone numbers and email addresses.
-
-- `FixedIssues` reports repairs confirmed by a local check even when a separate validator or reviewer is unavailable. Replacing saved turn context clears stale copies from completed approvals.
-
-- A tool journal claim can wait at most two minutes before timing out. Cancellation and shorter deadlines still apply. The runner returns unused grants and reconciles unconfirmed start markers. A new claim blocked by a pending grant reports `InProgress` and can be retried.
-
-- Claude streaming errors retain reported token counts. A refusal with zero usage before the first response block has no estimated charge.
-
-- A voice conversation that already reached its time, turn or cost limit ends before connecting to another provider. Its final event and counters are available even without a fallback model.
-
-- Vertex `predict` usage is incomplete when the number of predictions differs from the number of texts or a token count has a fractional part. Known counts are retained.
-
-- Cancelling setup at the confirmation step no longer returns a voice session. Gemini keeps committed audio during a switch to speech detection, keeps rejected tool results pending and starts a fresh transcript on reconnect. OpenAI usage received while attaching a side channel is counted on close even when the stream was never read.
-
-- During a Gemini Live reconnect, queued settings apply before later messages and a planned switch waits for the text that belongs to an image. Stopping a response also silences its queued audio. The last usage report on the old connection is retained.
-
-- Voice usage retains the payer and operation captured when the session opened, including an absent payer. `RealtimeSessionInfo.Cost` covers its `Currency`, with a `CostByCurrency` snapshot for conversations whose transcription is priced in another currency.
-
-- An in-memory reservation held at zero for an unknown price is charged on the response date. `AlreadyIncurred` bypasses an exhausted limit but still checks a known or unpriced charge against the counter currency. A monitoring tier reports `LlmException.BudgetCurrencyMismatchCode` without blocking the call.
-
-- If the session time limit cuts off an answer before the provider reports usage, the usage record has `Success = false`, `Error = Timeout` and no cost amount. An idle session creates no such record. Open charges also survive a clock adjustment across midnight.
-
-- Cancelling an external tool call stops the wait for authorization, even if the application has not responded. A pending audit can still finish without starting the tool.
-
 - New draft proposals have a `ToolDraft.ProposalId` that distinguishes their approvals even within one millisecond. Persist it alongside the draft. Existing drafts without this field keep their approval hashes. The execution identifier is unchanged.
-
-- Widget validation follows `$ref: "#"` to the root. Strict tool selection checks optional fields through long chains of references and combinations of constraints before allowing explicit `null`.
-
-- Gemini `IMAGE_RECITATION` is reported as a content filter. Ollama returns the separate `thinking` field with an assistant tool call only to the same provider and model.
-
-- `InMemoryToolDraftStore.Save` refuses to replace an executed draft, including a write recorded with `SaveExecuted` or `MarkExecuted`.
-
-- Claude grammar recovery and usage reports follow the actual `tools` array supplied through `RawRepresentationFactory`. With raw request options and no configured tools, calls return to the application in one round.
-
-- A separate discount, including a percentage, no longer excuses a changed sign on a later result when there is no comma between them.
-
-- Strict tool checks recognize a field forbidden by a boolean schema and retry unresolved recursive references in another field.
-
-- Claude adapts reasoning to the final `tool_choice`. Hosted search alone does not run an application tool loop for raw declarations.
-
-- Reading long runs of incomplete Markdown links uses less memory. Line spacing is normalized without a regular expression timeout.
-
-- A durable agent with an external client loop uses the whole turn cost once, even if the client returns only the final price. A mixed or incomplete total remains unknown.
-
-- A malformed Responses item, Chat Completions choice or Claude content block now reports an error with the usage the provider supplied. The rejected answer is charged once.
-
-- Ollama keeps usage on server errors and incomplete replies. A missing message or an unusable list of calls without any other content is a server error.
-
-- A refund can include a percentage and an equivalent amount. Its label stays intact when checking a sign, while a separately labeled result in parentheses is checked on its own.
-
+- Voice usage retains the payer and operation captured when the session opened, including an absent payer. `RealtimeSessionInfo.Cost` covers its `Currency`, with a `CostByCurrency` snapshot for conversations whose transcription is priced in another currency.
+- An in-memory reservation held at zero for an unknown price is charged on the response date. `AlreadyIncurred` bypasses an exhausted limit but still checks a known or unpriced charge against the counter currency. A monitoring tier reports `LlmException.BudgetCurrencyMismatchCode` without blocking the call.
 - Claude responses with a `fallback_message` breakdown account for billed attempts, including partial refusals. `ChatResponse.Usage` still describes the returned message. See [provider pricing](docs/providers.md) for rate selection and limits. Provider adapters can report the breakdown with the experimental `ProviderUsageProgress.Request.UpdateBilledAttempts` method.
 
+### Tool calls, drafts and agents
+
+- Tool schemas handle memory buffers, list converters, nullable content and optional context or service parameters. A struct member that would silently lose its value on deserialization now gives a diagnostic.
+- The tool generator accepts computed properties and collections that JSON populates in place. It detects values assigned through a differently named struct constructor parameter and respects constructor nullability. An explicit non-nullable service with a suppressed null default remains required.
+- Widget validation follows `$ref: "#"` to the root. Strict tool selection checks optional fields through long chains of references and combinations of constraints before allowing explicit `null`.
+- Strict tool checks recognize a field forbidden by a boolean schema and retry unresolved recursive references in another field.
+- Tool results keep their representation and failure status when history is saved and reloaded. `ZiarnoKeys.ToolFailed` stores the failure flag and `ZiarnoJson.IsFailedToolResult` reads it. Approval-only messages no longer change the prompt prefix.
+- The loop reports late responses to closed approval requests. Invalid arguments can leave a specific tool required for the next round. Tool refusals before execution release their AI switch permit.
+- Cancelling an external tool call stops the wait for authorization, even if the application has not responded. A pending audit can still finish without starting the tool.
+- `InMemoryToolDraftStore.Save` refuses to replace an executed draft, including a write recorded with `SaveExecuted` or `MarkExecuted`.
+- A tool journal claim can wait at most two minutes before timing out. Cancellation and shorter deadlines still apply. The runner returns unused grants and reconciles unconfirmed start markers. A new claim blocked by a pending grant reports `InProgress` and can be retried.
+- `DurableAgentRunner` keeps a partial final answer and marks it `OutputTruncated`. File URLs preserve their encoding across providers. Claude accepts tools with no input schema next to strict tools.
+- A durable agent with an external client loop uses the whole turn cost once, even if the client returns only the final price. A mixed or incomplete total remains unknown.
 - A client that prepares embeddings and asks the model once in the same agent turn includes both charges in the cost limit. Chat token counts still describe the chat.
 
+### Answers, summaries and matching
+
+- Conversation summaries distinguish user messages from application context, files and tool results. The summary keeps completed chunks when a later chunk fails, and a rejected chunk can be retried in smaller steps.
+- Per-turn context stays with the user's message when the application removes an approval response.
+- A temporary failure in `ValidateAsync` preserves the candidate and reports that validation could not finish. An issue raised by a critic counts as fixed only after a new review. Critic and repair requests keep the selected union case.
+- `FixedIssues` reports repairs confirmed by a local check even when a separate validator or reviewer is unavailable. Replacing saved turn context clears stale copies from completed approvals.
+- Answer verification keeps negative signs in JSON, checks small negative numbers and decimal prices, and respects currency prefixes and table units. It also distinguishes inch marks from closing quotes.
+- A separate discount, including a percentage, no longer excuses a changed sign on a later result when there is no comma between them.
+- A refund can include a percentage and an equivalent amount. Its label stays intact when checking a sign, while a separately labeled result in parentheses is checked on its own.
+- Verifying a located quote again accepts the same quote and page labels. Highlights keep dashes, punctuation and superscripts with their line.
+- A price in parentheses after a quoted name keeps its positive sign. Small negative amounts and temperatures are checked even after a word. Opening a new English quote no longer extends a Polish quotation. A tall heading does not merge adjacent text rows into one highlight.
+- Polish name matching recognizes vowel changes and company acronyms with legal suffixes. Email matching uses the whole address. Tax and phone numbers accept more separators and parenthesized area codes.
+- Polish matching separates company suffixes from one-letter prepositions, checks both consonants around a fleeting vowel and avoids partial matches within longer phone numbers and email addresses.
+
+### Providers and usage
+
+- Cancelled OpenAI responses retain reported usage and surface an error. Reordering properties in a repeated tool event does not create another call. Claude errors before a response begins carry no generation cost when no usage is reported.
+- Claude streaming errors retain reported token counts. A refusal with zero usage before the first response block has no estimated charge.
+- Claude grammar recovery and usage reports follow the actual `tools` array supplied through `RawRepresentationFactory`. With raw request options and no configured tools, calls return to the application in one round.
+- Claude adapts reasoning to the final `tool_choice`. Hosted search alone does not run an application tool loop for raw declarations.
+- A final Claude refusal without output uses the same billing categories as the preceding attempts, even if the answer is malformed. Duplicate aliases can supply the fallback price when their charges agree in the requested currency.
+- Vertex can refresh an application token on embeddings, caching, token counting and speech requests as well as chat. Gemini drops a missing managed cache and respects a cache supplied by the application.
+- More Google billing refusals report `QuotaExhausted`. An incomplete embedding count stays marked as partial even when vector validation fails.
+- Vertex `predict` usage is incomplete when the number of predictions differs from the number of texts or a token count has a fractional part. Known counts are retained.
+- Gemini `IMAGE_RECITATION` is reported as a content filter. Ollama returns the separate `thinking` field with an assistant tool call only to the same provider and model.
+- A malformed Responses item, Chat Completions choice or Claude content block now reports an error with the usage the provider supplied. The rejected answer is charged once.
+- Ollama keeps usage on server errors and incomplete replies. A missing message or an unusable list of calls without any other content is a server error.
 - A nonempty Ollama call list with no readable calls is an error even alongside text. Empty entries can still accompany a valid call.
 
-- A final Claude refusal without output uses the same billing categories as the preceding attempts, even if the answer is malformed. Duplicate aliases can supply the fallback price when their charges agree in the requested currency.
+### Budgets and batches
+
+- Restored reservations settle against the original reserved amount and reject a different payer. Expired reservations disappear from spending totals and a blank scope is treated as absent.
+- While the in-memory budget still holds an expired reservation, it checks the payer on restoration. Anonymization retains the tenant association without restoring user counters.
+- If the gateway loses the response to an embedding request that may have been billed, the budget retains an estimate.
+- `WaitAsync` accepts `Timeout.InfiniteTimeSpan` for an unlimited batch wait. A pinned LiteLLM Responses route rejects unsupported batch submissions before sending them.
+
+### Voice, speech and video
+
+- Voice handoffs respect turn and cost limits reached while closing the previous connection. Per-model voices and output limits match aliases regardless of case.
+- A voice conversation that already reached its time, turn or cost limit ends before connecting to another provider. Its final event and counters are available even without a fallback model.
+- Cancelling setup at the confirmation step no longer returns a voice session. Gemini keeps committed audio during a switch to speech detection, keeps rejected tool results pending and starts a fresh transcript on reconnect. OpenAI usage received while attaching a side channel is counted on close even when the stream was never read.
+- During a Gemini Live reconnect, queued settings apply before later messages and a planned switch waits for the text that belongs to an image. Stopping a response also silences its queued audio. The last usage report on the old connection is retained.
+- If the session time limit cuts off an answer before the provider reports usage, the usage record has `Success = false`, `Error = Timeout` and no cost amount. An idle session creates no such record. Open charges also survive a clock adjustment across midnight.
+- Reading long runs of incomplete Markdown links uses less memory. Line spacing is normalized without a regular expression timeout.
+- Narration keeps mathematical notation, measures WAV duration from the audio format and times subtitles against the text actually spoken. A later speech chunk that fails is recorded as a failure with usage for the completed work.
+- A completed video keeps its handle if settlement is interrupted. Retrieving the video after a restart charges a budget that has no durable reservations.
 
 ## 0.2.1 (candidate, 2026-12-25)
 
