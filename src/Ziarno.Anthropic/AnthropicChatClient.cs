@@ -136,13 +136,14 @@ internal sealed partial class AnthropicChatClient(
                     }
                     deltas = ProviderHttp.ParseStreamEvent(events.Current, settings.ProviderName, model, state.Apply);
                 }
-                catch (LlmException e) when (liteLlm && e.ChatRecovery != ChatRecoveryMode.Stop)
+                catch (LlmException e)
                 {
-                    throw e.WithoutRecovery();
-                }
-                catch (LlmException) when (state.RefusedAtStart)
-                {
-                    received.Progress?.Reject();
+                    if (state.ErrorReceived)
+                    {
+                        SettleFailure(e, received.Progress, state.RefusedAtStart);
+                    }
+
+                    if (liteLlm && e.ChatRecovery != ChatRecoveryMode.Stop) throw e.WithoutRecovery();
                     throw;
                 }
                 received.Progress?.Update(SegmentUsage(state.Segment), state.Segment.Model, completed: false);
@@ -214,20 +215,7 @@ internal sealed partial class AnthropicChatClient(
         }
         catch (LlmException e)
         {
-            // This request is settled from the progress; usage left on the error as well would be charged next to the estimate of the same request.
-            if (progress is not null && BilledUsage.TakeAll(e) is { Answered: true } answer)
-            {
-                if (answer.Billed is { } billed)
-                {
-                    progress.Update(billed, null, completed: true);
-                }
-                else if (refused && !liteLlm)
-                {
-                    progress.Reject();   // an error instead of an answer, and no usage: nothing was generated
-                }
-
-                BilledUsage.Attach(e, null);
-            }
+            SettleFailure(e, progress, refused && !liteLlm);
 
             if (liteLlm && e.ChatRecovery != ChatRecoveryMode.Stop)
             {
@@ -235,6 +223,24 @@ internal sealed partial class AnthropicChatClient(
             }
 
             throw;
+        }
+    }
+
+    private static void SettleFailure(LlmException e, ProviderUsageProgress.Request? progress, bool refused)
+    {
+        // This request is settled from the progress; usage left on the error as well would be charged next to the estimate of the same request.
+        if (progress is not null && BilledUsage.TakeAll(e) is { Answered: true } answer)
+        {
+            if (answer.Billed is { } billed)
+            {
+                progress.Update(billed, null, completed: true);
+            }
+            else if (refused)
+            {
+                progress.Reject();   // an error instead of an answer, and no usage: nothing was generated
+            }
+
+            BilledUsage.Attach(e, null);
         }
     }
 

@@ -196,7 +196,8 @@ public sealed class ProviderReplyEdgeCaseTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task An_unusable_Claude_answer_is_charged_for_the_usage_it_reports(bool streaming, bool errorObject)
+    [InlineData(true, true, true)]
+    public async Task An_unusable_Claude_answer_is_charged_for_the_usage_it_reports(bool streaming, bool errorObject, bool asEvent = false)
     {
         var message = JsonNode.Parse(Fixture("anthropic-thinking-tool.json"))!.AsObject();
         message.Remove("content");
@@ -205,7 +206,10 @@ public sealed class ProviderReplyEdgeCaseTests
             message["error"] = new JsonObject { ["type"] = "api_error", ["message"] = "Failed" };
         }
 
-        await using var upstream = new FaultyProvider(FaultyReply.Body(message.ToJsonString()));
+        if (asEvent) message["type"] = "error";
+        await using var upstream = new FaultyProvider(asEvent
+            ? FaultyReply.Body("event: error\ndata: " + message.ToJsonString() + "\n\n", "text/event-stream")
+            : FaultyReply.Body(message.ToJsonString()));
         var sink = new Records();
         var services = new ServiceCollection();
         services.AddSingleton<ILlmUsageSink>(sink);
@@ -234,6 +238,7 @@ public sealed class ProviderReplyEdgeCaseTests
     [InlineData(true, "", false)]
     [InlineData(true, "", true)]
     [InlineData(false, ",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}", false)]
+    [InlineData(true, ",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}", true)]
     public async Task A_refusal_in_a_successful_Claude_response_costs_nothing(bool streaming, string usage, bool asEvent)
     {
         var refusal = "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}" + usage + "}";

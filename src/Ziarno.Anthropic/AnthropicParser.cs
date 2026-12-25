@@ -506,6 +506,8 @@ internal sealed class AnthropicStreamState(string provider, string model, Func<s
     /// <summary>An error before the response starts and without reported usage has no generation cost.</summary>
     public bool RefusedAtStart { get; private set; }
 
+    public bool ErrorReceived { get; private set; }
+
     public IEnumerable<ChatResponseUpdate> Apply(string data)
     {
         if (data.Length == 0 || data[0] != '{')
@@ -603,14 +605,22 @@ internal sealed class AnthropicStreamState(string provider, string model, Func<s
                 return calls;
 
             case "error":
-                if (liteLlm && AnthropicLiteLlm.Map(null, null, data, provider, model) is { } refusal)
+                var failure = (liteLlm ? AnthropicLiteLlm.Map(null, null, data, provider, model) : null)
+                    ?? AnthropicErrors.FromStreamError(AnthropicParser.Str(obj["error"]?["type"]),
+                        AnthropicParser.Str(obj["error"]?["message"]), provider, model);
+                var reported = new AnthropicSegment();
+                reported.ReadUsage(obj["usage"]);
+                UsageDetails? billed = null;
+                if (reported.KnownInput > 0 || reported.KnownOutput > 0)
                 {
-                    throw BilledUsage.Attach(refusal, null);
+                    // An error may report just the final counters. Keep earlier input and cache counts.
+                    Segment.ReadUsage(obj["usage"]);
+                    billed = AnthropicChatClient.SegmentUsage(Segment);
                 }
 
-                RefusedAtStart = !liteLlm && !_started && obj["usage"] is null;
-                throw BilledUsage.Attach(AnthropicErrors.FromStreamError(
-                    AnthropicParser.Str(obj["error"]?["type"]), AnthropicParser.Str(obj["error"]?["message"]), provider, model), null);
+                ErrorReceived = true;
+                RefusedAtStart = !liteLlm && !_started && billed is null && Segment.KnownInput == 0 && Segment.KnownOutput == 0;
+                throw BilledUsage.Attach(failure, billed);
 
             default:
                 return [];
