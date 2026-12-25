@@ -1492,7 +1492,7 @@ namespace Ziarno.Agents
             // Use one total for the whole turn in both cases. Keep an invalid negative price for the check below.
             var charges = usage.Records;
             if (stepCost is not < 0m && (usage.CostIncomplete || charges.Any(static r => r.Operation == "abandoned")
-                || charges.Count(static r => r is { Operation: "chat", Success: true }) > 1))
+                || (charges.Any(static r => r is { Operation: "chat", Success: true }) && charges.Count(static r => r.Success) > 1)))
             {
                 var total = Pipeline.CallCostChatClient.Total(usage);
                 stepCost = total?.Cost;

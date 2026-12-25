@@ -94,6 +94,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Claude responses with a `fallback_message` breakdown account for billed attempts, including partial refusals. `ChatResponse.Usage` still describes the returned message. See [provider pricing](docs/providers.md) for rate selection and limits. Provider adapters can report the breakdown with the experimental `ProviderUsageProgress.Request.UpdateBilledAttempts` method.
 
+- A client that prepares embeddings and asks the model once in the same agent turn includes both charges in the cost limit. Chat token counts still describe the chat.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

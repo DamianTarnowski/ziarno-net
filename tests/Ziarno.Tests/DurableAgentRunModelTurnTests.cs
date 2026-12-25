@@ -22,6 +22,55 @@ namespace Ziarno.Tests;
 public sealed class DurableAgentRunModelTurnTests
 {
     [Theory]
+    [InlineData("USD", false)]
+    [InlineData("USD", true)]
+    [InlineData("PLN", false)]
+    [InlineData(null, false)]
+    public async Task An_embedding_in_the_clients_loop_counts_towards_the_same_cost_limit(string? currency, bool alreadyCombined)
+    {
+        await using var text = new FaultyProvider(Recorded(OpenAIAnswer));
+        await using var vectors = new FaultyProvider(FaultyReply.Body(EmbeddingUsageFixture.Response().ToJsonString()));
+        using var host = OpenAIHost(text, "USD");
+        var services = new ServiceCollection();
+        services.AddZiarno(o =>
+        {
+            o.Retry.MaxRetries = 0;
+            o.Providers["capture"] = new() { Type = "OpenAI", Endpoint = vectors.Url + "v1", ApiKey = "offline-fixture" };
+            o.Embeddings["default"] = new()
+            {
+                Provider = "capture", Model = "text-embedding-3-large", Dimensions = 1024,
+                Pricing = currency is null ? null : new() { Currency = currency, InputPerMillion = 1m },
+            };
+        }).AddOpenAI();
+        using var embeddingHost = services.BuildServiceProvider();
+        using var usage = UsageScope.Begin();
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            _ = await embeddingHost.GetRequiredService<IZiarno>().Embeddings().GenerateAsync(EmbeddingUsageFixture.Inputs(), cancellationToken: Ct);
+            var last = await ask(history);
+            if (alreadyCombined) last.AdditionalProperties![ZiarnoKeys.Cost] = usage.TotalCost;
+            return last;
+        });
+
+        var run = (await new DurableAgentRunner(client, new InMemoryAgentRunStore()).StartOrResumeAsync(Budgeted("10"), Ct)).Run;
+
+        Assert.Equal((1, 1), (vectors.Requests.Count, text.Requests.Count));
+        Assert.Equal(2, usage.Records.Count);
+        Assert.Equal(Assert.Single(usage.Records, r => r.Operation == "chat").InputTokens, run.TotalInputTokens);
+        if (currency == "USD")
+        {
+            Assert.Equal(AgentRunStatus.Completed, run.Status);
+            Assert.Equal(usage.TotalCost, run.TotalCost);
+            Assert.Equal(usage.TotalCost, run.Steps[^1].StepCost);
+        }
+        else
+        {
+            Assert.Equal((AgentRunStatus.LimitExceeded, AgentRunLimitReason.UnknownStepCost), (run.Status, run.LimitReason));
+            Assert.Null(run.Steps[^1].StepCost);
+        }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
