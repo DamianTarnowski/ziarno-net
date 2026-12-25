@@ -138,6 +138,7 @@ internal static partial class AnthropicRequest
         }
 
         body["messages"] = turns;
+        var forcedTool = false;
         if (options is not null)
         {
             if (!replacesTools)
@@ -149,7 +150,9 @@ internal static partial class AnthropicRequest
                 ApplyToolChoice(options, body, model);
             }
             // Thinking works only with tool_choice "auto" or "none", and the forced tool matters more than the summary.
-            if (options.Reasoning?.Output is ReasoningOutput.Summary or ReasoningOutput.Full && Str(body["tool_choice"]?["type"]) is not ("any" or "tool"))
+            var finalChoice = overrides?.TryGetPropertyValue("tool_choice", out var rawChoice) == true ? rawChoice : body["tool_choice"];
+            forcedTool = Str((finalChoice as JsonObject)?["type"]) is "any" or "tool";
+            if (options.Reasoning?.Output is ReasoningOutput.Summary or ReasoningOutput.Full && !forcedTool)
             {
                 body["thinking"] = new JsonObject { ["type"] = "adaptive", ["display"] = "summarized" };
             }
@@ -210,7 +213,6 @@ internal static partial class AnthropicRequest
             // type changes nothing but the field (Anthropic documentation). RawRepresentationFactory below still takes precedence.
             // A forced tool (tool_choice any/tool) without explicit thinking is left as is: the API may reject explicit thinking next to a forced
             // tool, and the field is not worth that risk there.
-            var forcedTool = Str(body["tool_choice"]?["type"]) is "any" or "tool";
             if (body["thinking"] is not JsonObject thinking && !forcedTool)
             {
                 thinking = new JsonObject { ["type"] = "adaptive" };

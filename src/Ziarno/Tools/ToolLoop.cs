@@ -612,8 +612,7 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
         var extraNonFunctions = onDemand?.ExtractExtraNonFunctionTools(options?.Tools);
         var effectiveTools = onDemand is not null ? onDemand.AllTools : options?.Tools;
         // Raw requests can supply their own tool declarations. With no executable catalog the application handles the call.
-        var declarationsOnly = DeclarationsOnly(effectiveTools) || (options?.RawRepresentationFactory is not null
-            && effectiveTools is not { Count: > 0 } && AdditionalTools?.Any(static tool => tool is AIFunction) != true);
+        var declarationsOnly = DeclarationsOnly(effectiveTools, options?.RawRepresentationFactory is not null);
         var done = history.SelectMany(static m => m.Contents).OfType<FunctionResultContent>().Select(static r => r.CallId).ToHashSet(StringComparer.Ordinal);
         var state = new ToolTurnState(
             SettingsFor(options),
@@ -668,10 +667,9 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
     /// With at least one executable application tool the MEAI loop is unchanged. The discovery tool of <see cref="OnDemandToolSession"/>
     /// does not turn a declarations-only catalog into an executable loop.
     /// </summary>
-    private bool DeclarationsOnly(IList<AITool>? tools) =>
-        tools is { Count: > 0 }
-        && tools.Any(t => t is AIFunctionDeclaration && !OnDemandToolSession.IsDiscoveryTool(t))
-        && !tools.Any(t => t is AIFunction && !OnDemandToolSession.IsDiscoveryTool(t))
+    private bool DeclarationsOnly(IList<AITool>? tools, bool hasRawRequest) =>
+        (hasRawRequest || tools?.Any(static t => t is AIFunctionDeclaration && !OnDemandToolSession.IsDiscoveryTool(t)) == true)
+        && tools?.Any(static t => t is AIFunction && !OnDemandToolSession.IsDiscoveryTool(t)) != true
         && AdditionalTools?.Any(t => t is AIFunction) != true;
 
     /// <summary>

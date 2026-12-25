@@ -80,6 +80,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Strict tool checks recognize a field forbidden by a boolean schema and retry unresolved recursive references in another field.
 
+- Claude adapts reasoning to the final `tool_choice`. Hosted search alone does not run an application tool loop for raw declarations.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

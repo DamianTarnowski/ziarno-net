@@ -19,11 +19,63 @@ namespace Ziarno.Tests;
 public sealed class AnthropicStrictGrammarRecoveryTests
 {
     [Theory]
+    [InlineData("tool", false)]
+    [InlineData("any", false)]
+    [InlineData("auto", true)]
+    [InlineData("none", true)]
+    public void The_final_raw_tool_choice_controls_automatic_reasoning(string choice, bool expectedThinking)
+    {
+        using var client = new AnthropicChatClient(Claude, null!);
+        var selected = new JsonObject { ["type"] = choice };
+        if (choice == "tool") selected["name"] = "lookup";
+        var options = new ChatOptions
+        {
+            ModelId = Model,
+            Tools = [Tool("lookup")],
+            ToolMode = expectedThinking ? ChatToolMode.RequireAny : ChatToolMode.Auto,
+            Reasoning = new ReasoningOptions { Output = ReasoningOutput.Summary },
+            RawRepresentationFactory = _ => new JsonObject
+            {
+                ["tool_choice"] = selected.DeepClone(),
+                ["tools"] = new JsonArray(new JsonObject { ["name"] = "lookup", ["input_schema"] = JsonNode.Parse(Strings("x").GetRawText()) }),
+            },
+        };
+
+        var body = AnthropicRequest.Build([new ChatMessage(ChatRole.User, "Read.")], options, Claude, false, false, client);
+
+        Assert.Equal(choice, (string?)body["tool_choice"]!["type"]);
+        Assert.Equal(expectedThinking, body["thinking"] is not null);
+    }
+
+    [Fact]
+    public async Task Raw_strict_tools_in_fail_mode_do_not_retry()
+    {
+        await using var server = new FaultyProvider(TooLarge());
+        await using var host = Services(server, mode: "Fail");
+        var options = new ChatOptions
+        {
+            RawRepresentationFactory = _ => new JsonObject
+            {
+                ["tools"] = new JsonArray(new JsonObject { ["name"] = "invoice", ["strict"] = true,
+                    ["input_schema"] = JsonNode.Parse(Strings("number").GetRawText()) }),
+            },
+        };
+
+        var failure = await Assert.ThrowsAsync<LlmException>(() =>
+            host.GetRequiredService<IZiarno>().Chat().GetResponseAsync("Read.", options, Ct));
+
+        Assert.Contains("invoice", failure.Message, StringComparison.Ordinal);
+        Assert.Single(server.Requests);
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(false, false)]
-    public async Task Raw_strict_tools_take_part_in_recovery_and_keep_the_application_catalog(bool withTypedTools, bool streaming)
+    [InlineData(false, true, true)]
+    [InlineData(false, false, true)]
+    public async Task Raw_strict_tools_take_part_in_recovery_and_keep_the_application_catalog(bool withTypedTools, bool streaming, bool withHosted = false)
     {
         var request = new JsonObject
         {
@@ -35,7 +87,7 @@ public sealed class AnthropicStrictGrammarRecoveryTests
         var original = request.ToJsonString();
         var options = new ChatOptions
         {
-            Tools = withTypedTools ? [Tool("replaced")] : null,
+            Tools = withTypedTools ? [Tool("replaced")] : withHosted ? [new HostedWebSearchTool()] : null,
             RawRepresentationFactory = _ => request,
             AdditionalProperties = new() { [ZiarnoKeys.StrictToolPriority] = new[] { Writes[0] } },
         };
