@@ -12,6 +12,36 @@ namespace Ziarno.Tests;
 /// <summary>What the providers' strict modes do not accept (OpenAI: checked with real requests on 2026-12-24) and what the model should still know about it.</summary>
 public sealed class StrictSchemaLimitsTests
 {
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(19, false)]
+    [InlineData(64, false)]
+    [InlineData(64, true)]
+    public void Strict_mode_checks_optional_fields_at_the_end_of_a_reference_chain(int length, bool nullable)
+    {
+        var schema = JsonNode.Parse("""{"type":"object","properties":{"filter":{"$ref":"#/$defs/f0"}},"$defs":{}}""")!;
+        var definitions = schema["$defs"]!.AsObject();
+        for (var index = 0; index < length; index++)
+            definitions["f" + index] = new JsonObject { ["$ref"] = "#/$defs/f" + (index + 1) };
+        definitions["f" + length] = JsonNode.Parse(nullable ? """{"type":["string","null"]}""" : """{"type":"string"}""");
+
+        Assert.Equal(!nullable, StrictSchema.HasParameterThatCanOnlyBeOmitted(Json(schema.ToJsonString())));
+    }
+
+    [Theory]
+    [InlineData("""{"allOf":[{"type":["string","null"]},{"enum":["one"]}]}""", true)]
+    [InlineData("""{"allOf":[{"type":["string","null"]},{"enum":["one",null]}]}""", false)]
+    [InlineData("""{"oneOf":[{"type":["string","null"]},{"type":"null"}]}""", true)]
+    [InlineData("""{"anyOf":[{"$ref":"#/$defs/number"},{"$ref":"#/$defs/number"}]}""", true)]
+    [InlineData("""{"type":["string","null"],"not":{"type":"null"}}""", true)]
+    public void Strict_mode_checks_the_complete_condition_on_an_optional_null(string condition, bool omitOnly)
+    {
+        var schema = Json("""{"type":"object","properties":{"filter":CONDITION},"$defs":{"number":{"type":"number"}}}"""
+            .Replace("CONDITION", condition, StringComparison.Ordinal));
+
+        Assert.Equal(omitOnly, StrictSchema.HasParameterThatCanOnlyBeOmitted(schema));
+    }
+
     private static readonly AnthropicSettings Settings = new(
         "anthropic", new Uri("https://api.anthropic.com/"), "klucz", "2026-10-21",
         PromptCaching: true, RefusalFallback: true, StrictTools: true, WebSearchMaxUses: 5, MaxPauseContinuations: 5,

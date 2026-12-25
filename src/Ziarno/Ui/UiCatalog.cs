@@ -1220,11 +1220,13 @@ public sealed class UiCatalog
     private static JsonElement? LocalReference(JsonElement schema, JsonElement root)
     {
         if (!schema.TryGetProperty("$ref", out var reference) || reference.ValueKind != JsonValueKind.String
-            || reference.GetString() is not { } pointer || !pointer.StartsWith("#/", StringComparison.Ordinal))
+            || reference.GetString() is not { } pointer)
         {
             return null;
         }
 
+        if (pointer == "#") return root;
+        if (!pointer.StartsWith("#/", StringComparison.Ordinal)) return null;
         var target = root;
         foreach (var rawSegment in pointer[2..].Split('/'))
         {

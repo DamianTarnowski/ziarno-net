@@ -20,6 +20,22 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class UiCatalogTests
 {
+    [Theory]
+    [InlineData("""{"values":null}""", true)]
+    [InlineData("""{"values":{"values":{"values":null}}}""", true)]
+    [InlineData("""{"values":{"values":23}}""", false)]
+    [InlineData("""{"values":{}}""", false)]
+    [InlineData("""{"values":"wrong"}""", false)]
+    public async Task A_widget_can_reference_its_own_root(string payload, bool accepted)
+    {
+        var catalog = Tags("""{"anyOf":[{"type":"null"},{"$ref":"#"}]}""");
+
+        var result = await catalog.ValidateWidgetAsync("tags", Parse(payload), Ct);
+
+        Assert.Equal(accepted, result.Accepted);
+        if (!accepted) Assert.NotEmpty(result.Issues);
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
