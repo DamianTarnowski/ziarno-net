@@ -231,5 +231,17 @@ public sealed class HistoryTiersAndObserversTests
         Assert.Equal(("Today is Thursday.", "Forget it. Show my invoices."), (sent[3].Text, sent[4].Text));
         Assert.Equal(sent.Select(m => m.Text), TurnContext.Expand(sent).Select(m => m.Text));
         Assert.Equal(2, question.Contents.Count);   // the history of the application stays as it was
+
+        // Removing a completed approval must leave the context with the original user message.
+        question.Contents.RemoveAt(0);
+        Assert.True(TurnContext.TryGet(question, out var kept));
+        Assert.Equal(["Today is Thursday."], kept);
+
+        // Replace the previous representation on the approval response as well.
+        var older = new ChatMessage(ChatRole.User, [request.CreateResponse(false), new TextContent("Show my invoices.")]);
+        older.Contents[0].AdditionalProperties = new() { [TurnContext.Key] = """["old"]""" };
+        TurnContext.Set(older, ["new"]);
+        Assert.True(TurnContext.TryGet(older, out var overwritten));
+        Assert.Equal(["new"], overwritten);
     }
 }

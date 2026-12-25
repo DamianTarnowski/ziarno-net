@@ -117,9 +117,9 @@ public sealed class ToolResultShorteningTests
         Assert.Equal(small, DurableAgentRunner.FormatToolResult(small, 64_000));
 
         var plain = new string('x', 7_000);
-        Assert.Equal(plain[..6_000] + Suffix, Transcript(plain));
+        Assert.Equal(UntrustedData.Wrap(plain[..6_000] + Suffix), Transcript(plain));
         Assert.Equal(plain[..6_000] + "…", DurableAgentRunner.FormatToolResult(plain, 6_000));
-        Assert.Equal("[note] " + plain[..5_993] + Suffix, Transcript("[note] " + plain));   // starts like JSON but is not JSON
+        Assert.Equal(UntrustedData.Wrap("[note] " + plain[..5_993] + Suffix), Transcript("[note] " + plain));   // starts like JSON but is not JSON
 
         var wrapped = Transcript(UntrustedData.Wrap(plain));
         Assert.Equal(6_000, wrapped.Length);

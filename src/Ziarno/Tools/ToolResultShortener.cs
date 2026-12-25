@@ -32,6 +32,22 @@ internal static class ToolResultShortener
     // Zero or a larger number was not written by an earlier shortening: it is a field of the tool.
     private const long MaxOmitted = 1_000_000_000_000;
 
+    /// <summary>Whether one data block holds all text after an optional guard warning.</summary>
+    internal static bool IsMarked(string text)
+    {
+        var warning = text.StartsWith(EnglishWarningStart, StringComparison.Ordinal) || text.StartsWith(PolishWarningStart, StringComparison.Ordinal)
+            ? text.IndexOf('\n', StringComparison.Ordinal) + 1 : 0;
+        var header = text.IndexOf('\n', warning) + 1;
+        if (header == 0 || header > text.Length - Footer.Length
+            || !text.AsSpan(warning).StartsWith(OpenTag, StringComparison.Ordinal) || !text.EndsWith(Footer, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var inner = text[header..^Footer.Length];
+        return inner == UntrustedData.Neutralize(inner);
+    }
+
     public static string OmittedName => ZiarnoTexts.Polish ? PolishOmittedName : EnglishOmittedName;
 
     public static string Suffix => ZiarnoTexts.Polish ? " …(ucięte)" : " …(truncated)";

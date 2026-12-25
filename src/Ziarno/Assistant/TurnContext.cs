@@ -84,10 +84,14 @@ public static class TurnContext
 
         // Text, not an object: it survives every way of saving the thread, including serializers that turn objects into JsonElement.
         var json = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
-        if (question.Contents.Count > 0)
+        // Keep the context with the user message when the application removes completed approvals.
+        var target = question.Contents.FirstOrDefault(static c => c.AdditionalProperties?.ContainsKey(Key) == true)
+            ?? question.Contents.FirstOrDefault(static c => c is not ToolApprovalResponseContent)
+            ?? question.Contents.FirstOrDefault();
+        if (target is not null)
         {
-            // A new dictionary: another call with the same question may be reading this one.
-            question.Contents[0].AdditionalProperties = With(question.Contents[0].AdditionalProperties, json);
+            // Another call may still be reading the old dictionary.
+            target.AdditionalProperties = With(target.AdditionalProperties, json);
             if (question.AdditionalProperties?.ContainsKey(Key) == true)
             {
                 // A single entry: TryGet reads the contents first, but an old entry must not come back.
