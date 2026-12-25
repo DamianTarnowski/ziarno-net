@@ -9,6 +9,152 @@ namespace Ziarno.Tests;
 public sealed class MaskingBoundariesTests
 {
     [Theory]
+    [InlineData("ul. Polna 12 (22) 123-45-67 602 345 678", "ul. Polna 12 # #")]
+    [InlineData("pok. 5 (022) 123-45-67 602 345 678", "pok. 5 # #")]
+    [InlineData("ul. Polna 12 601-234-567 602 345 678", "ul. Polna 12 # #")]
+    [InlineData("lokal 17 22-123-45-67 602 345 678", "lokal 17 # #")]
+    [InlineData("00-950 (22) 123-45-67 602 345 678", "00-950 # #")]
+    [InlineData("pok. 5\u00A0(022)123 45 67 22 234 56 78", "pok. 5\u00A0# #")]
+    [InlineData("Saldo 12 601 234 567 602 345 678 PLN", "Saldo 12 601 234 567 602 345 678 PLN")]
+    [InlineData("Ref. 123-456-789PL", "Ref. 123-456-789PL")]
+    [InlineData("Ref.: 22-123-45-67A1", "Ref.: 22-123-45-67A1")]
+    [InlineData("123-456-789PL", "#PL")]
+    [InlineData("22-123-45-67PL", "#PL")]
+    [InlineData("(22) 123-45-67 602 345 678", "# #")]
+    [InlineData("(022) 123-45-67 602 345 678", "# #")]
+    [InlineData("(22) 123-45-67 22 234 56 78", "# #")]
+    [InlineData("(22) 123 45 67 601 234 567", "# #")]
+    [InlineData("601 234 567 (022)123 45 67", "# #")]
+    [InlineData("22 123 45 67 (22) 123 45 67 602 345 678", "# # #")]
+    [InlineData("Kod 123-456-789A", "Kod 123-456-789A")]
+    [InlineData("Kod 123-456-789PL", "Kod 123-456-789PL")]
+    [InlineData("Kod 22-123-45-67A", "Kod 22-123-45-67A")]
+    [InlineData("Kod: 22-123-45-67A1", "Kod: 22-123-45-67A1")]
+    [InlineData("SKU 123-456-789PL", "SKU 123-456-789PL")]
+    [InlineData("Tel. 601-234-567PL", "Tel. #PL")]
+    [InlineData("Tel. 601 234 567 2026-12-25T14:30", "Tel. # 2026-12-25T14:30")]
+    [InlineData("Tel. 22 123 45 67 2026-12-25T14:30:57Z", "Tel. # 2026-12-25T14:30:57Z")]
+    [InlineData("601 234 567 602 345 678 2026-12-25T14:30:57+01:00", "# # 2026-12-25T14:30:57+01:00")]
+    [InlineData("Tel. 601 234 567 2026-12-25T", "Tel. 601 234 567 2026-12-25T")]
+    [InlineData("601 234 567 602 345 678", "# #")]
+    [InlineData("601 234 567\u00a0602 345 678", "#\u00a0#")]
+    [InlineData("22 123 45 67 22 123 45 67", "# #")]
+    [InlineData("22 123 45 67\u00a022 123 45 67", "#\u00a0#")]
+    [InlineData("22 123 45 67 601 234 567", "# #")]
+    [InlineData("601 234 567 22 123 45 67", "# #")]
+    [InlineData("601 234 567 22-123-45-67", "# #")]
+    [InlineData("601 234 567 602 345 678 603 456 789", "# # #")]
+    [InlineData("Tel. 601 234 567 2026-12-25", "Tel. # 2026-12-25")]
+    [InlineData("Tel. 601 234 567 12/28", "Tel. # 12/28")]
+    [InlineData("Tel. 22 123 45 67 12.02.2026", "Tel. # 12.02.2026")]
+    [InlineData("Saldo 12 601 234 567 zł", "Saldo 12 601 234 567 zł")]
+    [InlineData("Saldo 601 234 567 602 345 678 zł", "Saldo 601 234 567 602 345 678 zł")]
+    [InlineData("Obrót 601 234 567 602 345 678 910", "Obrót 601 234 567 602 345 678 910")]
+    [InlineData("Saldo 601 234 567 890,00 EUR", "Saldo 601 234 567 890,00 EUR")]
+    [InlineData("Seria 123-456-789-123-456-789", "Seria 123-456-789-123-456-789")]
+    [InlineData("Numer 601-234-567-05/1234", "Numer 601-234-567-05/1234")]
+    [InlineData("Numer 601-234-567-01/28-03", "Numer 601-234-567-01/28-03")]
+    [InlineData("Numer 601-234-567-01/28/03", "Numer 601-234-567-01/28/03")]
+    [InlineData("601 234 567złotych", "601 234 567złotych")]
+    [InlineData("601 234 567PLNbrutto", "601 234 567PLNbrutto")]
+    [InlineData("Stan 125 000 500szt.", "Stan 125 000 500szt.")]
+    [InlineData("22 123 45 67PLN", "22 123 45 67PLN")]
+    [InlineData("Kod 00123456789PL", "Kod 00123456789PL")]
+    [InlineData("Kod 001-234-567-890A", "Kod 001-234-567-890A")]
+    [InlineData("601 234 567tel602 345 678", "#tel#")]
+    [InlineData("601 234 567fax22 123 45 67", "#fax#")]
+    [InlineData("22 123 45 67tel601 234 567", "#tel#")]
+    [InlineData("TELEFON601 234 567", "TELEFON#")]
+    [InlineData("GSM601-234-567", "GSM#")]
+    [InlineData("hotel601 234 567", "hotel601 234 567")]
+    [InlineData("NR(22) 123 45 67-12/28", "NR#-12/28")]
+    [InlineData("tel+48 601 234 567", "tel#")]
+    [InlineData("22 123 45 67-123", "22 123 45 67-123")]
+    public void Adjacent_grouped_phones_do_not_hide_each_other(string text, string expected)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+
+        var masked = PiiMasker.Mask(text, PiiMaskOptions.PersonalData);
+        var safe = session.Protect("contact", text);
+
+        Assert.Equal(expected, masked.RedactedText.Replace(PiiMasker.PhonePlaceholder, "#", StringComparison.Ordinal));
+        Assert.Equal(expected.Count(ch => ch == '#'), PiiMasker.Audit(text, PiiMaskOptions.PersonalData).TotalMatches);
+        if (expected.Contains('#'))
+        {
+            Assert.Throws<LlmException>(() => session.CacheInput(text));
+            Assert.Throws<LlmException>(() => session.CacheInput(JsonSerializer.Serialize(new { value = text })));
+        }
+        Assert.Equal(expected, Regex.Replace(safe, @"\[\[ZP_[a-z]{20}\]\]", "#"));
+        Assert.Equal(text, session.RestoreText(safe));
+        Assert.NotEmpty(session.CacheInput(safe).Hash);
+        var json = JsonSerializer.Serialize(new { value = text });
+        var protectedJson = session.Protect("contact", json);
+        Assert.NotEmpty(session.CacheInput(protectedJson).Hash);
+        Assert.Equal(expected, Regex.Replace(JsonElement.Parse(protectedJson).GetProperty("value").GetString()!, @"\[\[ZP_[a-z]{20}\]\]", "#"));
+        Assert.Equal(text, JsonElement.Parse(session.RestoreText(protectedJson)).GetProperty("value").GetString());
+    }
+
+    [Theory]
+    [InlineData("601 234 567: 601 234 567-12/28", "#: #-12/28")]
+    [InlineData("601 234 567-12/28", "#-12/28")]
+    [InlineData("601 234 567nr", "#nr")]
+    [InlineData("Tel. 601 234 567nr sprawy", "Tel. #nr sprawy")]
+    [InlineData("Tel. 601-234-567wew. 54", "Tel. #wew. 54")]
+    [InlineData("Tel. +48 601 234 567nr 8", "Tel. #nr 8")]
+    [InlineData("Tel. (22) 123-45-67wew. 55", "Tel. #wew. 55")]
+    [InlineData("Tel. 601 234 567kontakt", "Tel. #kontakt")]
+    [InlineData("601 234 567Jan", "#Jan")]
+    [InlineData("nr601 234 567", "nr#")]
+    [InlineData("tel601-234-567", "tel#")]
+    [InlineData("601 234 567zł", "601 234 567zł")]
+    [InlineData("601 234 567PLN", "601 234 567PLN")]
+    [InlineData("601 234 567,00 zł", "601 234 567,00 zł")]
+    [InlineData("601 234 567 890", "601 234 567 890")]
+    [InlineData("601 234 567-123", "601 234 567-123")]
+    [InlineData("601 234 567-12/2026", "#-12/2026")]
+    [InlineData("Tel. +48601234567nr", "Tel. #nr")]
+    [InlineData("Tel. 0048 601 234 567kontakt", "Tel. #kontakt")]
+    [InlineData("Tel. +48 (22) 123-45-67biuro", "Tel. #biuro")]
+    [InlineData("Tel. 601 234 567zadzwoń", "Tel. #zadzwoń")]
+    [InlineData("Tel. 601-234-567-12/28", "Tel. #-12/28")]
+    [InlineData("Tel. 601 234 567-01/27", "Tel. #-01/27")]
+    [InlineData("Numer 601 234 567-23/28", "Numer 601 234 567-23/28")]
+    [InlineData("Obrót 601 234 567 EUR", "Obrót 601 234 567 EUR")]
+    [InlineData("Stan 100 000 000szt.", "Stan 100 000 000szt.")]
+    [InlineData("Kod ABC601234567X", "Kod ABC601234567X")]
+    [InlineData("Numer 601-234-567-822", "Numer 601-234-567-822")]
+    [InlineData("601 234 567,89 PLN", "601 234 567,89 PLN")]
+    [InlineData("PLN601 234 567", "PLN601 234 567")]
+    [InlineData("2026-12-25", "2026-12-25")]
+    [InlineData("Tel. 601\u00A0234\u00A0567nr", "Tel. #nr")]
+    [InlineData("601 234 567\u00a0zł", "601 234 567\u00a0zł")]
+    [InlineData("601 234 567\u202fPLN", "601 234 567\u202fPLN")]
+    [InlineData("601 234 567\tPLN", "601 234 567\tPLN")]
+    [InlineData("Tel. (22) 123-45-67 zł", "Tel. # zł")]
+    public void Grouped_phones_next_to_a_word_or_month_are_kept_separate(string text, string expected)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+
+        var safe = session.Protect("contact", text);
+
+        Assert.NotEmpty(session.CacheInput(safe).Hash);
+        Assert.Equal(expected, Regex.Replace(safe, @"\[\[ZP_[a-z]{20}\]\]", "#"));
+        Assert.Equal(text, session.RestoreText(safe));
+        var json = JsonSerializer.Serialize(new { value = text });
+        var protectedJson = session.Protect("contact", json);
+        Assert.NotEmpty(session.CacheInput(protectedJson).Hash);
+        Assert.Equal(expected, Regex.Replace(JsonElement.Parse(protectedJson).GetProperty("value").GetString()!, @"\[\[ZP_[a-z]{20}\]\]", "#"));
+        Assert.Equal(text, JsonElement.Parse(session.RestoreText(protectedJson)).GetProperty("value").GetString());
+        if (expected.Contains('#'))
+        {
+            Assert.True(PiiMasker.Audit(text, PiiMaskOptions.PersonalData).HasMatches);
+            Assert.Throws<LlmException>(() => session.CacheInput(text));
+        }
+    }
+
+    [Theory]
     [InlineData("18,50 PLN")]
     [InlineData("18:30")]
     [InlineData("609 234 567")]
