@@ -1488,6 +1488,17 @@ namespace Ziarno.Agents
             var limits = run.Limits;
             var stepCost = response.GetCost();
             var stepCurrency = NormalizeCurrency(response.GetCurrency());
+            // An application loop can return the price of just the final answer or an already combined price.
+            // Use one total for the whole turn in both cases. Keep an invalid negative price for the check below.
+            var charges = usage.Records;
+            if (stepCost is not < 0m && (usage.CostIncomplete || charges.Any(static r => r.Operation == "abandoned")
+                || charges.Count(static r => r is { Operation: "chat", Success: true }) > 1))
+            {
+                var total = Pipeline.CallCostChatClient.Total(usage);
+                stepCost = total?.Cost;
+                stepCurrency = NormalizeCurrency(total?.Currency);
+            }
+
             var limitCurrency = NormalizeCurrency(limits.Currency);
             var runCurrency = NormalizeCurrency(run.Currency);
             var modelAlias = response.GetModelAlias();

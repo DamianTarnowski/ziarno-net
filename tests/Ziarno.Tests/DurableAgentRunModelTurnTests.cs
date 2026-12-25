@@ -21,6 +21,67 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class DurableAgentRunModelTurnTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task The_turn_cost_matches_the_tokens_of_all_calls_in_the_clients_loop(bool combined, bool capped)
+    {
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        decimal expected = 0;
+        var client = new LoopClient(Client(host).Chat("default"), async (history, ask) =>
+        {
+            var first = await ask(history);
+            var call = Assert.Single(Calls(first));
+            var result = Result(call.CallId);
+            var last = await ask([.. history, .. first.Messages, result]);
+            expected = first.GetCost()!.Value + last.GetCost()!.Value;
+            if (combined) last.AdditionalProperties![ZiarnoKeys.Cost] = expected;
+            return Joined(last, [.. first.Messages, result, .. last.Messages], last.FinishReason);
+        });
+        var writes = 0;
+        var toolbox = new Toolbox().Write(WriteFunction(() => writes++), trusted: true);
+        using var usage = UsageScope.Begin();
+
+        var run = (await new DurableAgentRunner(client, new InMemoryAgentRunStore(), toolbox)
+            .StartOrResumeAsync(capped ? Budgeted("0.000001") : Request(), Ct)).Run;
+
+        Assert.Equal(0, writes);
+        Assert.Equal(2, provider.Requests.Count);
+        Assert.Equal(2, usage.Records.Count(r => r.Operation == "chat" && r.Success));
+        Assert.Equal(usage.Records.Sum(r => r.InputTokens), run.TotalInputTokens);
+        Assert.Equal(usage.Records.Sum(r => r.OutputTokens), run.TotalOutputTokens);
+        Assert.True(expected > 0);
+        Assert.Equal(expected, run.TotalCost);
+        Assert.Equal(expected, run.Steps[^1].StepCost);
+        Assert.Equal(capped ? AgentRunStatus.LimitExceeded : AgentRunStatus.Completed, run.Status);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("PLN")]
+    public async Task A_last_price_does_not_replace_an_unknown_or_mixed_turn_total(string? currency)
+    {
+        await using var first = new FaultyProvider(Recorded(OpenAIAnswer));
+        await using var last = new FaultyProvider(Recorded(OpenAIAnswer));
+        using var before = OpenAIHost(first, currency);
+        using var after = OpenAIHost(last, "USD");
+        var client = new LoopClient(Client(after).Chat("default"), async (history, ask) =>
+        {
+            var prior = await Client(before).Chat("default").GetResponseAsync(history, cancellationToken: Ct);
+            return await ask([.. history, .. prior.Messages, new ChatMessage(ChatRole.User, "Continue.")]);
+        });
+
+        var run = (await new DurableAgentRunner(client, new InMemoryAgentRunStore()).StartOrResumeAsync(Budgeted("10"), Ct)).Run;
+
+        Assert.Equal((1, 1), (first.Connections, last.Connections));
+        Assert.Equal(AgentRunStatus.LimitExceeded, run.Status);
+        Assert.Equal(AgentRunLimitReason.UnknownStepCost, run.LimitReason);
+        Assert.Null(run.Steps[^1].StepCost);
+        Assert.True(run.TotalInputTokens > 0);
+    }
+
     private const string OpenAIAnswer = "responses-commentary-json.json";
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
