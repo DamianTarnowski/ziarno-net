@@ -244,6 +244,18 @@ public sealed class AiSwitchPermitLifetimeTests
         Assert.Equal((0m, 0m), (record.Cost, budget.SettledCost));
     }
 
+    /// <summary>The connection broke after the texts were sent, so the gateway may charge for them. The record says that the cost is unknown.</summary>
+    [Fact]
+    public async Task An_embedding_request_without_an_answer_counts_in_the_budget_as_an_estimate()
+    {
+        await using var server = new FaultyProvider(FaultyReply.Drop());
+
+        var (record, budget) = await FailedEmbeddingAsync(server);
+
+        Assert.Equal(("abandoned", (decimal?)null, true), (record.Operation, record.Cost, Assert.Single(record.LiteLlmCalls!).OutcomeUnknown));
+        Assert.True(budget.SettledCost > 0, $"{budget.SettledCost}");
+    }
+
     /// <summary>A stream that broke before a successful retry: the first request may still run at the provider, whatever the second one returned.</summary>
     [Fact]
     public async Task A_successful_retry_leaves_the_admission_of_the_broken_attempt_open()

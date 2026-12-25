@@ -536,6 +536,71 @@ public sealed class BudgetTests
         Assert.Equal(1m, ((InMemoryLlmBudget)budget).Spent("a").Today);
     }
 
+    /// <summary>Settling through a handle removes what was reserved, whatever estimate the restored request carries.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.9)]
+    public async Task Restored_reservation_replaces_its_own_estimate(double estimate)
+    {
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m));
+        ILlmBudget budget = memory;
+        var request = Request(0.40m);
+        var state = budget.ExportDurableState(await budget.ReserveAsync(request, Ct))!;
+
+        var restored = budget.RestoreDurableReservation(request with { EstimatedCost = (decimal)estimate }, state)!;
+        Assert.Equal(BudgetSettlement.Settled, await budget.SettleDurableAsync(restored, 0.30m, Ct));
+
+        Assert.Equal((0.30m, 0.30m), memory.Spent("firma-a"));
+    }
+
+    /// <summary>A handle used with another payer does not touch the reservation it belongs to.</summary>
+    [Theory]
+    [InlineData("firma-b", "user:1")]
+    [InlineData("firma-a", "user:2")]
+    [InlineData("firma-a", null)]
+    public async Task Handle_of_another_payer_is_refused(string tenant, string? user)
+    {
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m));
+        ILlmBudget budget = memory;
+        var state = budget.ExportDurableState(await budget.ReserveAsync(Request(0.40m), Ct))!;
+
+        Assert.Null(budget.RestoreDurableReservation(Request(0.40m, tenant, user), state));
+
+        memory.AnonymizeUser("firma-a", "user:1");
+        Assert.Equal(BudgetSettlement.Settled, await budget.SettleDurableAsync(budget.RestoreDurableReservation(Request(0.40m), state)!, 0.10m, Ct));
+        Assert.Equal((0.10m, 0m), (memory.Spent("firma-a").Today, memory.Spent("firma-b").Today));
+    }
+
+    /// <summary>An abandoned operation stops counting when its time is up, also when nobody calls a model afterwards.</summary>
+    [Fact]
+    public async Task Spending_shown_after_the_reservation_expired_is_without_it()
+    {
+        var time = new Clock(new DateTimeOffset(2026, 5, 4, 8, 0, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m), time);
+        ILlmBudget budget = memory;
+        budget.ExportDurableState(await budget.ReserveAsync(Request(1.50m) with { TimeToLive = TimeSpan.FromMinutes(15) }, Ct));
+        Assert.Equal(1.50m, memory.Spent("firma-a").Today);
+
+        time.Now += TimeSpan.FromHours(3);
+
+        Assert.Equal((0m, 0m), memory.Spent("firma-a"));
+        Assert.Equal((0m, 0m), memory.Spent("firma-a", "user:1"));
+        Assert.Equal((0m, 0m), memory.Spent("firma-a", null, "USD"));
+    }
+
+    /// <summary>A blank scope means no scope, like a blank user: a handle written with "" is read with null.</summary>
+    [Fact]
+    public async Task Blank_scope_is_no_scope()
+    {
+        Assert.Null((new BudgetSubject("a") { Scope = " " }).Scope);
+        Assert.Equal("sprawa-1", (new BudgetSubject("a") { Scope = "sprawa-1" }).Scope);
+        ILlmBudget budget = new CompositeLlmBudget([new BudgetTier("firma", new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m)))]);
+        var request = new BudgetRequest(new BudgetSubject("a", "jan") { Scope = "" }, "klip", "omni", 0.30m, "USD");
+        var state = budget.ExportDurableState(await budget.ReserveAsync(request, Ct))!;
+
+        Assert.NotNull(budget.RestoreDurableReservation(request with { Subject = new BudgetSubject("a", "jan") }, state));
+    }
+
     /// <summary>A blank user means a call without a user everywhere, also in a copy of the payer.</summary>
     [Fact]
     public void Blank_user_is_no_user()

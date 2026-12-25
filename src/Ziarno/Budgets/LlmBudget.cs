@@ -20,7 +20,7 @@ public sealed record BudgetSubject(string Tenant, string? User = null)
     /// and can feed a <see cref="BudgetTier.ForScope"/> tier.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Scope { get; init; }
+    public string? Scope { get; init => field = NullIfBlank(value); }
 
     private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 }
@@ -603,7 +603,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
 
             var durableCrossings = Apply(
                 state,
-                normalizedActual - (pending ? Math.Max(0, reservation.Request.EstimatedCost) : 0m),
+                normalizedActual - (pending ? Math.Max(0, reserved.Reservation.Request.EstimatedCost) : 0m),
                 normalizedActual,
                 reservation.Request.Subject,
                 reservation.Request.Currency,
@@ -771,6 +771,17 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             return null;
         }
 
+        lock (_lock)
+        {
+            // A mismatched payer would release one tenant's reservation and charge another.
+            if (_activeReservations.TryGetValue(id, out var active)
+                && active.Reservation.Request.Subject is var owner
+                && (owner.Tenant != request.Subject.Tenant || owner.User != request.Subject.User))
+            {
+                return null;
+            }
+        }
+
         var day = parts[1];
         var month = parts[2];
         var entries = request.Subject.User is { } user
@@ -833,6 +844,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
     {
         lock (_lock)
         {
+            ReleaseExpired();
             var (day, month) = Periods();
             return (_spent.GetValueOrDefault(("tenant", tenant, "", day))?.Total ?? 0m, _spent.GetValueOrDefault(("tenant", tenant, "", month))?.Total ?? 0m);
         }
@@ -848,6 +860,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
         ArgumentException.ThrowIfNullOrEmpty(user);
         lock (_lock)
         {
+            ReleaseExpired();
             var (day, month) = Periods();
             return (_spent.GetValueOrDefault(("user", tenant, user, day))?.Total ?? 0m, _spent.GetValueOrDefault(("user", tenant, user, month))?.Total ?? 0m);
         }
@@ -863,6 +876,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
         ArgumentException.ThrowIfNullOrEmpty(currency);
         lock (_lock)
         {
+            ReleaseExpired();
             var (day, month) = Periods();
             var scope = user is null ? "tenant" : "user";
             return (_spent.GetValueOrDefault((scope, tenant, user ?? "", day))?.Spent(currency) ?? 0m,

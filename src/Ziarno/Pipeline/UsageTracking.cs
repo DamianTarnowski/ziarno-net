@@ -252,13 +252,15 @@ internal sealed class UsageTrackingEmbeddingGenerator(
             }
             else if (transport.HasLiteLlm)
             {
+                // The gateway may have charged before disconnecting. Retain the estimate, as for chat.
                 var accepted = transport.HasAcceptedLiteLlm;
-                var failed = reporter.Embeddings(route, null, Stopwatch.GetElapsedTime(started), estimate, accepted ? inputs.Length : 0);
-                actual = accepted ? gatewayCost ?? failed.Cost : 0m;
+                var charged = accepted || transport.HasUnknownLiteLlm;
+                var failed = reporter.Embeddings(route, null, Stopwatch.GetElapsedTime(started), estimate, charged ? inputs.Length : 0);
+                actual = charged ? gatewayCost ?? failed.Cost : 0m;
                 await reporter.ReportAsync(transport.Attribute(failed with
                 {
                     // A request the gateway refused cost nothing, so it does not count as an abandoned paid call with an unknown cost.
-                    Operation = accepted || transport.HasUnknownLiteLlm ? "abandoned" : failed.Operation, Success = false, Error = (error as LlmException)?.Kind,
+                    Operation = charged ? "abandoned" : failed.Operation, Success = false, Error = (error as LlmException)?.Kind,
                     Cost = accepted ? actual : null, Currency = gatewayCost is not null ? "USD" : failed.Currency,
                 }), CancellationToken.None).ConfigureAwait(false);
             }
