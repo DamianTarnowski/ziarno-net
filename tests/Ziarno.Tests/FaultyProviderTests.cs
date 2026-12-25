@@ -18,6 +18,32 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class FaultyProviderTests
 {
+    [Fact]
+    public async Task One_request_notifies_every_current_waiter()
+    {
+        await using var server = new FaultyProvider(FaultyReply.Status(204));
+        using var http = new HttpClient();
+        var first = server.WaitForRequestsAsync(timeout: TimeSpan.FromMinutes(1), cancellationToken: Ct);
+        var second = server.WaitForRequestsAsync(timeout: TimeSpan.FromMinutes(1), cancellationToken: Ct);
+
+        using var response = await http.GetAsync(server.Url, Ct);
+
+        var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(15), Ct);
+        Assert.Same(Assert.Single(results[0]), Assert.Single(results[1]));
+        Assert.Single(server.Requests);
+    }
+
+    [Fact]
+    public async Task Disposing_the_server_cancels_waiters_for_future_requests()
+    {
+        using var server = new FaultyProvider(FaultyReply.Status(204));
+        var pending = server.WaitForRequestsAsync(timeout: TimeSpan.FromMinutes(1), cancellationToken: Ct);
+
+        server.Dispose();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(15), Ct));
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "Fixtures", name);

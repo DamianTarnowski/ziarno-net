@@ -327,7 +327,7 @@ public sealed class FaultyProvider : IAsyncDisposable, IDisposable
     private readonly FaultyReply[] _script;
     private static readonly FaultyReply ExhaustedReply = FaultyReply.BadRequest(
         """{"error":{"message":"FaultyProvider script exhausted.","type":"faulty_provider_error","code":"faulty_script_exhausted"}}""");
-    private readonly SemaphoreSlim _received = new(0);
+    private TaskCompletionSource? _received;
     private int _connections;
     private int _disposed;
 
@@ -427,17 +427,18 @@ public sealed class FaultyProvider : IAsyncDisposable, IDisposable
     /// <summary>Waits until the server has received at least <paramref name="count"/> requests (by default at most 10 s).</summary>
     public async Task<IReadOnlyList<FaultyRequest>> WaitForRequestsAsync(int count = 1, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         limit.CancelAfter(timeout ?? TimeSpan.FromSeconds(10));
         while (true)
         {
-            var requests = Requests;
-            if (requests.Count >= count)
+            Task next;
+            lock (_requests)
             {
-                return requests;
+                if (_requests.Count >= count) return [.. _requests];
+                next = (_received ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             }
 
-            await _received.WaitAsync(limit.Token).ConfigureAwait(false);
+            await next.WaitAsync(limit.Token).ConfigureAwait(false);
         }
     }
 
@@ -483,9 +484,10 @@ public sealed class FaultyProvider : IAsyncDisposable, IDisposable
             lock (_requests)
             {
                 _requests.Add(request);
+                // All observers can now see the request. Each checks its own target count.
+                _received?.SetResult();
+                _received = null;
             }
-
-            _received.Release();
             if (reply.Delay > TimeSpan.Zero)
             {
                 await Task.Delay(reply.Delay, _stop.Token).ConfigureAwait(false);
@@ -634,7 +636,6 @@ public sealed class FaultyProvider : IAsyncDisposable, IDisposable
                 }
 
                 message.SetLength(0);
-                _received.Release();
             }
         }
         catch (Exception ex) when (ex is WebSocketException or IOException or ObjectDisposedException or OperationCanceledException)
@@ -720,7 +721,7 @@ public sealed class FaultyProvider : IAsyncDisposable, IDisposable
             _held.Clear();
         }
 
-        // _stop and _received are deliberately not disposed: connection handlers still in progress may reach for the token or the semaphore.
+        // Connection handlers still in progress may need the stop token.
     }
 
     public ValueTask DisposeAsync()
