@@ -331,7 +331,7 @@ public sealed class InMemoryToolDraftStore : IRejectableToolDraftStore, IStartab
                     throw new ToolDraftException(ToolDraftFailure.Invalid);
                 }
 
-                if (existing.Rejected || existing.StartedAt is not null || existing.Draft.Guard.Held || draft.Guard.Held)
+                if (existing.Rejected || (existing.ExecutedAt ?? existing.StartedAt) is not null || existing.Draft.Guard.Held || draft.Guard.Held)
                 {
                     return false;
                 }

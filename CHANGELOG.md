@@ -72,6 +72,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Gemini `IMAGE_RECITATION` is reported as a content filter. Ollama returns the separate `thinking` field with an assistant tool call only to the same provider and model.
 
+- `InMemoryToolDraftStore.Save` refuses to replace an executed draft, including a write recorded with `SaveExecuted` or `MarkExecuted`.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

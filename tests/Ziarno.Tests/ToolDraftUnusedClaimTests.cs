@@ -9,6 +9,35 @@ namespace Ziarno.Tests;
 /// <summary>Claims that end without a write, renewed proposals, and what an approval no longer decides once a write has started.</summary>
 public sealed partial class ToolExecutionTests
 {
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Saving_a_new_proposal_cannot_replace_the_draft_of_a_completed_write(bool automatic, bool later)
+    {
+        var clock = new DraftClock();
+        var store = new InMemoryToolDraftStore(clock);
+        var box = WriteBox(new InMemoryToolExecutionJournal(clock), () => { });
+        var completed = await CaptureDraftAsync(box, clock);
+        if (automatic)
+        {
+            store.SaveExecuted(completed);
+        }
+        else
+        {
+            Assert.True(store.Save(completed));
+            Assert.True(store.MarkExecuted(Caller.Tenant, Caller.User!, DraftResource, completed.Id));
+        }
+        if (later) clock.Now = clock.Now.AddMinutes(1);
+        var next = await CaptureDraftAsync(box, clock);
+
+        Assert.False(store.Save(next));
+
+        Assert.Equal(completed, await store.LoadAsync(Caller.Tenant, Caller.User!, DraftResource, completed.Id, Ct));
+        Assert.False(store.Replace(next));
+    }
+
     [Fact]
     public async Task Earlier_drafts_without_a_proposal_id_remain_usable_after_serialization()
     {
