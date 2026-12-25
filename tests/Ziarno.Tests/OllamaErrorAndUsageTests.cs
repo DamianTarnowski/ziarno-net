@@ -9,6 +9,40 @@ namespace Ziarno.Tests;
 /// <summary>Ollama errors carry what the server reported: usage of a rejected response, <c>Retry-After</c>, the size of the vectors.</summary>
 public sealed class OllamaErrorAndUsageTests
 {
+    [Theory]
+    [InlineData("error")]
+    [InlineData("incomplete")]
+    [InlineData("message")]
+    [InlineData("tool")]
+    public async Task Rejected_ollama_messages_keep_the_reported_usage(string field)
+    {
+        var fixture = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ollama-tool-call.json"),
+            TestContext.Current.CancellationToken);
+        var root = JsonNode.Parse(fixture)!;
+        switch (field)
+        {
+            case "error": root["error"] = "server busy"; break;
+            case "incomplete": root["done"] = false; break;
+            case "message": root["message"] = null; break;
+            case "tool": root["message"]!["tool_calls"]![0] = null; break;
+        }
+        await using var server = new FaultyProvider(FaultyReply.Body(root.ToJsonString()));
+        var budget = new ChatUsageBudget();
+        await using var host = Host(server.Url, budget);
+        using var payer = LlmBudget.For(new("company-a"));
+        using var scope = UsageScope.Begin();
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => ChatUsageFixture.Call(host, streaming: false));
+
+        if (field == "incomplete") Assert.Equal(LlmErrorKind.Unavailable, error.Kind);
+        if (field is "message" or "tool") Assert.Equal(LlmErrorKind.ServerError, error.Kind);
+        Assert.Single(server.Requests);
+        var record = Assert.Single(scope.Records, r => r.Operation == "abandoned");
+        Assert.Equal((215L, 18L, UsageTokenSource.Provider), (record.InputTokens, record.OutputTokens, record.TokenSource));
+        Assert.Equal(ChatUsageFixture.Pricing().Calculate(215, 0, 18), record.Cost);
+        Assert.Equal(record.Cost, Assert.Single(budget.Settled));
+    }
+
     private static ServiceProvider Host(string url, ILlmBudget? budget = null, int? dimensions = null)
     {
         var services = new ServiceCollection();

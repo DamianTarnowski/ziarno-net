@@ -32,13 +32,20 @@ internal sealed class OllamaChatClient(OllamaSettings settings, IHttpClientFacto
         // ({"model":"","done":false}, observed in November 2026): this is a server failure, not an empty model response.
         if (!root.TryGetProperty("done", out var done) || done.ValueKind != JsonValueKind.True)
         {
-            throw new LlmException(
+            throw BilledUsage.Attach(new LlmException(
                 LlmErrorKind.Unavailable,
                 $"{provider} ({model}): Ollama returned an incomplete response (done=false) — the server may have evicted the model from memory.",
                 provider,
-                model);
+                model), Usage(root));
         }
         var contents = Contents(root, provider, model, out var hasCalls);
+        if (!root.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object
+            || (contents.Count == 0 && message.TryGetProperty("tool_calls", out var calls)
+                && calls.ValueKind == JsonValueKind.Array && calls.GetArrayLength() > 0))
+        {
+            throw BilledUsage.Attach(new LlmException(LlmErrorKind.ServerError,
+                $"{provider} ({model}): invalid message or tool call.", provider, model), Usage(root));
+        }
         var id = "ollama-" + Guid.NewGuid().ToString("N");
         return new ChatResponse(new ChatMessage(ChatRole.Assistant, contents) { MessageId = id })
         {
@@ -214,7 +221,7 @@ internal sealed class OllamaChatClient(OllamaSettings settings, IHttpClientFacto
     {
         if (ExtractErrorMessage(root) is { } error)
         {
-            throw BilledUsage.Attach(OllamaErrors.FromMessage(error, provider, model), null);
+            throw BilledUsage.Attach(OllamaErrors.FromMessage(error, provider, model), Usage(root));
         }
     }
 
