@@ -320,9 +320,10 @@ public static partial class PiiMasker
         // 4. International phones (+CC..., (+CC)..., 00CC...) BEFORE national numbers, so that PESEL/NIP/REGON/card patterns do not split +48...
         if (options.Phone)
         {
-            result = InternationalE164PhonePattern().ReplaceWithRetry(result, m =>
+            var original = result;
+            result = InternationalE164PhonePattern().ReplaceWithRetry(original, m =>
             {
-                if (!IsPlausibleInternationalPhone(m.Value))
+                if (!IsPlausibleInternationalPhone(m.Value) || IsCodeWithLetters(original, m.Index, m.Value))
                 {
                     return m.Value;
                 }
@@ -339,7 +340,8 @@ public static partial class PiiMasker
             while (InternationalGroupedPhonePattern().MatchWithRetry(source, position) is { Success: true } match)
             {
                 var phone = TrimToInternationalPhone(match.Value);
-                var plausible = IsPlausibleInternationalPhone(phone) && !StartsWithSignedAmount(source, match.Index);
+                var plausible = IsPlausibleInternationalPhone(phone) && !StartsWithSignedAmount(source, match.Index)
+                    && !IsCodeWithLetters(source, match.Index, phone);
                 masked.Append(source, position, match.Index - position);
                 if (plausible)
                 {
@@ -421,6 +423,35 @@ public static partial class PiiMasker
 
                 Increment(counts, PiiKind.Pesel);
                 return substitute?.Invoke(PiiKind.Pesel, m.Value) ?? PeselPlaceholder;
+            });
+        }
+
+        // Check complete phone pairs first. The middle groups of a landline and mobile can look like a NIP.
+        if (options.Phone)
+        {
+            // Complete adjacent numbers are separate phones. Keep the original space between them.
+            result = AdjacentPhonePattern().ReplaceWithRetry(result, match =>
+            {
+                var phones = match.Groups["phone"].Captures;
+                var joined = new StringBuilder(match.Length);
+                var from = 0;
+                foreach (Capture part in phones)
+                {
+                    var offset = part.Index - match.Index;
+                    joined.Append(match.ValueSpan[from..offset]);
+                    var number = part.Value;
+                    if (number[0] != '(' && char.IsAsciiDigit(number[2]) && !IsPlausiblePolishGroupedPhone(number))
+                    {
+                        joined.Append(number);
+                    }
+                    else
+                    {
+                        Increment(counts, PiiKind.Phone);
+                        joined.Append(substitute?.Invoke(PiiKind.Phone, number) ?? PhonePlaceholder);
+                    }
+                    from = offset + part.Length;
+                }
+                return joined.ToString();
             });
         }
 
@@ -1234,6 +1265,14 @@ public static partial class PiiMasker
     private static bool StartsWithSignedAmount(string text, int start) =>
         text[start] == '+' && SignedAmountPattern().MatchWithRetry(text.Substring(start, Math.Min(64, text.Length - start))).Success;
 
+    // A 00 prefix in an alphanumeric code is ambiguous. Recognize 0048 followed by nine national digits.
+    private static bool IsCodeWithLetters(string source, int start, string value)
+    {
+        var end = start + value.Length;
+        return value.StartsWith("00", StringComparison.Ordinal) && end < source.Length && char.IsAsciiLetter(source[end])
+            && !(value.StartsWith("0048", StringComparison.Ordinal) && value.Count(char.IsAsciiDigit) == 13);
+    }
+
     private static bool IsPlausibleInternationalPhone(string raw)
     {
         var digits = 0;
@@ -1317,10 +1356,31 @@ public static partial class PiiMasker
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex StrictTokenPattern();
 
+    // A grouped phone may touch the next word. An attached currency or another digit group still belongs to the number.
+    private const string AttachedPhoneLabel = @"(?<=(?<!\p{L})(?:tel|telefon|nr|gsm|fax))";
+    private const string MonthYear = @"(?:0[1-9]|1[0-2])/(?:\d{2}|(?:19|20)\d{2})(?![\d/\-])";
+    private const string ExcludeLabeledCode = @"(?!(?<=\b(?:kod|code|sku|id|ref|seria|symbol)[ .:#\t\u00A0\u202F]{1,6})"
+        + @"\d{2,3}-\d{3}-(?:\d{3}|\d{2}-\d{2})(?-i:[A-Z]{1,3})\d{0,3}\b)";
+    private const string PhoneEnd = @"(?!\d|-(?!" + MonthYear + "))";
+    private const string PhoneCurrency = @"(?:z(?:ł|\\+u014[12])(?:oty|ote|otego|otych)?|PLN|EUR|USD|GBP|CHF)(?:netto|brutto)?\b";
+    private const string AmountEnd = @"(?![,.]\d|(?:[ \t\u00A0\u202F]|\\+u(?:0020|00A0|202F)|\\+t)*(?:" + PhoneCurrency
+        + @"|(?:szt(?:uk[ai]?)?|kg|kWh|MWh|km|cm|mm|mg|ml|pcs)\b))";
+    private const string BeforeNextGroup = @"(?![ \u00A0\u202F](?!(?:\d{2}-\d{3}\b|" + MonthYear
+        + @"|(?:19|20)\d{2}-\d{2}-\d{2}(?=\b|T\d{2}:\d{2})|\d{1,2}\.\d{1,2}\.(?:19|20)\d{2}\b))\d)";
+
+    private const string DomesticPhone = @"(?<phone>[1-9]\d{2}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{3}"
+        + @"|(?:\(0?[1-9]\d\)[ \u00A0\u202F\-]?|[1-9]\d[ \u00A0\u202F\-])\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2})";
+
+    [GeneratedRegex(@"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")"
+        + @"(?:(?<!\d[ \u00A0\u202F])|(?=\(|[1-9]\d{2}-\d{3}-|[1-9]\d-\d{3}-\d{2}-))"
+        + DomesticPhone + @"(?:[ \u00A0\u202F]" + DomesticPhone + ")+" + BeforeNextGroup + PhoneEnd + AmountEnd,
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex AdjacentPhonePattern();
+
     // Contiguous international E.164 phone (+48601234567 or 0048601234567), no backtracking.
     [GeneratedRegex(
-        @"(?<![\dA-Za-z+])(?:\+[1-9]\d{8,14}|00[1-9]\d{8,14})(?![\dA-Za-z])",
-        RegexOptions.CultureInvariant,
+        @"(?:(?<![\dA-Za-z+])|" + AttachedPhoneLabel + @")(?:\+[1-9]\d{8,14}|00[1-9]\d{8,14})(?!\d|" + PhoneCurrency + ")",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex InternationalE164PhonePattern();
 
@@ -1328,8 +1388,8 @@ public static partial class PiiMasker
     // also with a long last group (+49 30 12345678, +49 (0)30 12345678, +48 22 6210000), but only after "+", because "00..." can be
     // a bank account number: required separator, balanced parentheses, no ReDoS. Last branch: a country code joined with the first group (+48601 234 567).
     [GeneratedRegex(
-        @"(?<![\dA-Za-z+])(?:\(\+[1-9]\d{0,2}\)|(?:\+|00)[1-9]\d{0,2})(?:[ \u00A0\u202F.\-]+\d{6,14}|(?<=\+[\d)]{1,4})[ \u00A0\u202F.\-]*(?:\(0\)[ \u00A0\u202F.\-]*)?(?:\(\d{1,5}\)|\d{1,5})[ \u00A0\u202F.\-]+\d{5,8}|(?:[ \u00A0\u202F.\-]+(?:\(\d{1,4}\)|\d{1,4})){2,5}|(?<=\+[\d)]{1,4})\d{2,4}(?:[ \u00A0\u202F.\-]+\d{2,4}){2,4})(?![\dA-Za-z])",
-        RegexOptions.CultureInvariant,
+        @"(?:(?<![\dA-Za-z+])|" + AttachedPhoneLabel + @")(?:\(\+[1-9]\d{0,2}\)|(?:\+|00)[1-9]\d{0,2})(?:[ \u00A0\u202F.\-]+\d{6,14}|(?<=\+[\d)]{1,4})[ \u00A0\u202F.\-]*(?:\(0\)[ \u00A0\u202F.\-]*)?(?:\(\d{1,5}\)|\d{1,5})[ \u00A0\u202F.\-]+\d{5,8}|(?:[ \u00A0\u202F.\-]+(?:\(\d{1,4}\)|\d{1,4})){2,5}|(?<=\+[\d)]{1,4})\d{2,4}(?:[ \u00A0\u202F.\-]+\d{2,4}){2,4})(?!\d|" + PhoneCurrency + ")",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex InternationalGroupedPhonePattern();
 
@@ -1368,15 +1428,15 @@ public static partial class PiiMasker
     // Polish landline phone: (22) 123-45-67, (022) 123-45-67 or 22 123 45 67 / 22-123-45-67. A digit next to a number written with
     // spaces may belong to a larger number; not next to parentheses, and not when it starts a postal code (00-950).
     [GeneratedRegex(
-        @"(?<![\dA-Za-z+\-])(?:\(0?[1-9]\d\)[ \u00A0\u202F\-]?|(?<!\d[ \u00A0\u202F])[1-9]\d[ \u00A0\u202F\-])\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2}(?![\dA-Za-z\-]|[ \u00A0\u202F]\d(?!\d-\d{3}\b))",
-        RegexOptions.CultureInvariant,
+        ExcludeLabeledCode + @"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")(?:\(0?[1-9]\d\)[ \u00A0\u202F\-]?|(?<!\d[ \u00A0\u202F])[1-9]\d[ \u00A0\u202F\-])\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2}" + BeforeNextGroup + PhoneEnd + @"(?!" + PhoneCurrency + ")",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex PolishLandlinePattern();
 
     // Polish phone grouped 3-3-3 (for example 601 234 567 or 601-234-567); excludes amounts with a fraction, a currency or an adjacent digit group
     // (a number written only with hyphens is not an amount, so a house number before it does not matter).
     [GeneratedRegex(
-        @"(?<![\dA-Za-z+\-])(?:[1-9]\d{2}-\d{3}-\d{3}|(?<!\d[ \u00A0\u202F])[1-9]\d{2}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{3}(?![ \u00A0\u202F]\d(?!\d-\d{3}\b)))(?![\dA-Za-z\-]|[,.]\d|[ \u00A0\u202F]+(?:zł|PLN|EUR|USD|GBP|CHF)\b)",
+        ExcludeLabeledCode + @"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")(?:[1-9]\d{2}-\d{3}-\d{3}|(?<!\d[ \u00A0\u202F])[1-9]\d{2}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{3}" + BeforeNextGroup + ")" + PhoneEnd + AmountEnd,
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex PolishGroupedPhonePattern();
