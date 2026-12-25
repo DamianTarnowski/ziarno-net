@@ -460,7 +460,7 @@ public static partial class AnswerVerifier
         if (expectedText is not null)
         {
             var matched = normalizedTextComparison
-                ? NormalizedTextsMatch(actual, expectedText)
+                ? QuoteTextsMatch(actual, expectedText)
                 : string.Equals(actual, expectedText, StringComparison.Ordinal);
 
             if (!matched)
@@ -511,6 +511,19 @@ public static partial class AnswerVerifier
         }
 
         return VerifySpan(found.Text ?? "", pageStart, length, expectedText, expectedPageHash, normalizedTextComparison) with { Page = pageNumber };
+    }
+
+    // Follow LocateQuoteCore by trying the literal quote, then stripping quote marks and inserted page labels.
+    private static bool QuoteTextsMatch(string actual, string quote)
+    {
+        if (NormalizedTextsMatch(actual, quote))
+        {
+            return true;
+        }
+
+        var unmarked = WithoutBlockquoteMarkers(quote);
+        return (unmarked is not null && NormalizedTextsMatch(actual, unmarked))
+            || (TryStripInjectedPageMarkers(unmarked ?? quote, out var cleaned) && NormalizedTextsMatch(actual, cleaned));
     }
 
     private static bool NormalizedTextsMatch(string actual, string expected)

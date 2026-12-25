@@ -640,7 +640,8 @@ public static partial class AnswerVerifier
                 var verticalOverlap = Math.Min(line.Bottom, box.Bottom) - Math.Max(line.Top, box.Top);
                 var distance = Math.Abs(boxMidY - lineMidY);
 
-                if (distance <= minHeight * lineToleranceRatio || verticalOverlap >= maxHeight * 0.5)
+                // Measure overlap against the shorter box so dashes, commas and superscripts stay on their line.
+                if (distance <= minHeight * lineToleranceRatio || verticalOverlap >= minHeight * 0.5)
                 {
                     if (distance < bestDistance)
                     {

@@ -79,6 +79,7 @@ public sealed record AnswerVerifierOptions
     /// <summary>
     /// Skip the integers 0–10: sources often write them as words („trzech dni”), and enumerations and point numbers would cause
     /// false alarms.
+    /// Always check signed negative numbers and decimal amounts even when their absolute value is small.
     /// </summary>
     public bool IgnoreSmallIntegers { get; init; } = true;
 
@@ -530,8 +531,14 @@ public static partial class AnswerVerifier
             HashSet<int>? listNumbers = null;
             foreach (var number in Numbers(masked, dates: dates))
             {
+                var year = IsYearLike(masked, number);
+                var minus = number.Value == 0 ? -1 : MinusBefore(masked, number, year, listDashes);
+                var negative = minus >= 0;
+
+                // Check x = -5 and 10,00 zł as amounts even with small integers disabled.
                 if (options.IgnoreSmallIntegers && number.Value is >= 0 and <= 10 && decimal.Truncate(number.Value) == number.Value && !number.Percent
-                    && number.Alternative is not > 10 && !days.Contains(number.Start))
+                    && number.Alternative is not > 10 && !days.Contains(number.Start)
+                    && (number.Value == 0 || number.DecimalPlaces == 0) && !(negative && !IsDashAfterWord(masked, minus, amount: false)))
                 {
                     continue;
                 }
@@ -543,9 +550,6 @@ public static partial class AnswerVerifier
 
                 var scope = Scope(number.Start, number.Start + number.Text.Length);
                 var fragments = Fragments(number.Start, number.Start + number.Text.Length);
-                var year = IsYearLike(masked, number);
-                var minus = number.Value == 0 ? -1 : MinusBefore(masked, number, year, listDashes);
-                var negative = minus >= 0;
 
                 // Read only when the source has this number with a minus sign: whether the answer gives it as positive.
                 bool? positive = null;
@@ -688,10 +692,11 @@ public static partial class AnswerVerifier
     /// <summary>
     /// The text for reading numbers, with the same positions: a comma that separates values of compact JSON or CSV is replaced, because
     /// „[200,345,412]” would be one number with thousands commas, and a number right after a comma would not count at all.
+    /// Treat escaped line breaks and tabs in JSON as spaces so the next number retains its minus sign.
     /// </summary>
     private static string SeparateValues(string text)
     {
-        if (!text.Contains(','))
+        if (!text.Contains(',') && !text.Contains('\\'))
         {
             return text;
         }
@@ -705,14 +710,18 @@ public static partial class AnswerVerifier
                 if (quoted && copy[i] == '\\')
                 {
                     i++;
+                    if (copy[i] is 'n' or 'r' or 't')
+                    {
+                        (copy[i - 1], copy[i]) = (' ', copy[i] == 't' ? '\t' : '\n');
+                    }
                 }
                 else if (copy[i] == '"')
                 {
                     quoted = !quoted;
                 }
-                else if (!quoted && copy[i] == ',')
+                else if (!quoted && copy[i] is ',' or '\r' or '\n')
                 {
-                    copy[i] = '\n';
+                    copy[i] = copy[i] == ',' ? '|' : ' ';   // consecutive negative array elements must not look like a list
                 }
             }
 
@@ -1004,11 +1013,12 @@ public static partial class AnswerVerifier
         /// <summary>
         /// A source with the decoded texts of its escaped JSON strings at the end. The values are separated in each text on its own, because
         /// the joined text is no longer JSON; a decoded string may be JSON too.
+        /// Separate texts with a bar to keep negative amounts from looking like a single list.
         /// </summary>
         public static SourceText CreateWithDecodedStrings(string text)
         {
             string[] parts = [text, .. DecodedStrings(text)];
-            return new(string.Join('\n', parts), null, null, values: string.Join('\n', parts.Select(SeparateValues)));
+            return new(string.Join("\n\n\n", parts), null, null, values: string.Join("\n|\n", parts.Select(SeparateValues)));
         }
 
         public static SourceText CreateForQuotes(string text) => new(text, null, null, parseValues: false);
@@ -1154,7 +1164,7 @@ public static partial class AnswerVerifier
                     return span;
                 }
 
-                foreach (var scale in ScalesAt(token.Start))
+                foreach (var scale in ScalesOf(token))
                 {
                     if (((Scaled(token.Value, scale) is { } scaled && match(scaled))
                         || (token.Alternative is { } a && Scaled(a, scale) is { } scaledAlternative && match(scaledAlternative)))
@@ -1165,7 +1175,7 @@ public static partial class AnswerVerifier
                 }
             }
 
-            if (year)
+            if (year && !negative)
             {
                 foreach (var date in Dates)
                 {
@@ -1273,7 +1283,7 @@ public static partial class AnswerVerifier
                     }
 
                     if (token.Value == number || token.Alternative == number
-                        || ScalesAt(token.Start).Any(scale => Scaled(token.Value, scale) == number || (token.Alternative is { } a && Scaled(a, scale) == number)))
+                        || ScalesOf(token).Any(scale => Scaled(token.Value, scale) == number || (token.Alternative is { } a && Scaled(a, scale) == number)))
                     {
                         yield return token.Span;
                     }
@@ -1288,6 +1298,9 @@ public static partial class AnswerVerifier
                 }
             }
         }
+
+        /// <summary>Percentages and amounts with an explicit multiplier already include their scale.</summary>
+        private IReadOnlyList<decimal> ScalesOf(NumberToken token) => token.Percent || token.Multiplier != 1m ? [] : ScalesAt(token.Start);
 
         private static decimal? Scaled(decimal value, decimal scale) => Math.Abs(value) < 1_000_000_000_000m / scale ? value * scale : null;
 
@@ -1732,7 +1745,8 @@ public static partial class AnswerVerifier
         if (stated.Count == 0)
         {
             // A table in tys. or mln. When the full amount is in the quote, only that amount counts: „pkt (2): kwota 2 000 zł” is not −2000.
-            stated = [.. tokens.Where(token => Scaled(token.Value) || (token.Alternative is { } alternative && Scaled(alternative)))];
+            stated = [.. tokens.Where(token => token is { Percent: false, Multiplier: 1m }
+                && (Scaled(token.Value) || (token.Alternative is { } alternative && Scaled(alternative))))];
         }
 
         return stated.Any(HasMinus);
@@ -1936,7 +1950,7 @@ public static partial class AnswerVerifier
     private static (int From, int To) OwnClause(string text, Span span, int from, int to)
     {
         var end = span.Start + span.Length;
-        var amounts = Numbers(text[from..to]).Where(n => n.DecimalPlaces == 2 || n.CurrencyStart >= 0 || CurrencyAtStart().IsMatch(text.AsSpan(from + n.Start + n.Span.Length)))
+        var amounts = Numbers(text[from..to], AmountPattern()).Where(n => n.DecimalPlaces == 2 || n.CurrencyStart >= 0 || CurrencyAtStart().IsMatch(text.AsSpan(from + n.Start + n.Span.Length)))
             .Select(n => from + n.Start).ToList();
         for (var i = span.Start - 1; i > from; i--)
         {
@@ -2035,7 +2049,11 @@ public static partial class AnswerVerifier
                 tableHeader = table ? tableHeader : SaysNegative(row);
                 table = true;
             }
-            else if (row.Length > 0)
+            else if (row.Length == 0)
+            {
+                table = false;
+            }
+            else
             {
                 table = false;
                 if (row is [.., ':'])
@@ -2239,13 +2257,13 @@ public static partial class AnswerVerifier
 
     // „(120,00)” that is an amount of its own: in a cell, a column, after a colon or after a label („Razem brutto (120,00)”). After the amount in
     // words („sto złotych (100,00)”) and with a currency inside after a word („kara (120,00 zł)”) it is only a parenthesis.
-    [GeneratedRegex(@"(?:^|[|:\t]|\)[ ]|[ ]{2})[ \u00A0*_]*\([ \u00A0]*[€$£]?\z", RegexOptions.Multiline)]
+    [GeneratedRegex(@"(?:^|[|:\t""]|\)[ ]|[ ]{2})[ \u00A0*_]*\([ \u00A0]*[€$£]?\z", RegexOptions.Multiline)]
     private static partial Regex NegativeBracketStart();
 
     [GeneratedRegex(@"(?<!(?i:zł|złoty|złotych|złote|groszy|grosze|pln|eur|euro|usd))(?<=\p{L})[ \u00A0*_]+\([ \u00A0]*\z")]
     private static partial Regex NegativeBracketAfterLabel();
 
-    [GeneratedRegex(@"\A[ \u00A0]*(?:\)[ \u00A0*_]*(?:" + CurrencyExpression + @")?|" + CurrencyExpression + @"[ \u00A0]*\)[*_]*)[.;]?(?:[ \u00A0]*(?:[|\t\r\n(]|\z)|[ ]{2})")]
+    [GeneratedRegex(@"\A[ \u00A0]*(?:\)[ \u00A0*_]*(?:" + CurrencyExpression + @")?|" + CurrencyExpression + @"[ \u00A0]*\)[*_]*)[.;]?(?:[ \u00A0]*(?:[|\t\r\n(""]|\z)|[ ]{2})")]
     private static partial Regex NegativeBracketEnd();
 
     [GeneratedRegex(@"_|(?<=\p{Ll})(?=\p{Lu})")]
@@ -2603,6 +2621,11 @@ public static partial class AnswerVerifier
             if (!opens && openCount[Low] + openCount[Straight] > 0)
             {
                 var (kind, index) = open.FindLast(o => o.Kind is Low or Straight);
+                if (kind == Low && IsInch(at))
+                {
+                    return;
+                }
+
                 if (!Crosses(kind == Low ? paragraphs : lines, index, at))
                 {
                     Close(kind, at);
@@ -2616,6 +2639,14 @@ public static partial class AnswerVerifier
             {
                 Open(Straight, at);
             }
+        }
+
+        // A straight quote after a digit can mean inches if the actual closing quote follows on the same line.
+        bool IsInch(int at)
+        {
+            var rest = text.AsSpan(at + 1, Math.Min(500, text.Length - at - 1));
+            return char.IsDigit(text[at - 1]) && rest.IndexOfAny(High, English, Low) is var next and >= 0 && rest[next] != Low
+                && rest[..next].IndexOf('\n') < 0;
         }
 
         void Open(char kind, int at)
@@ -2807,7 +2838,7 @@ public static partial class AnswerVerifier
     // units is closed and case-sensitive: no single lowercase letters that may denote a point („art. 12a”).
     // English notation „12,500.00” and „1,234,567” comes before the general „\d+(?:[.,]\d+)?”, which read „12,500” and lost „.00”.
     private const string NumberStart = @"(?<![\p{L}\d.,])";
-    private const string DottedNumber = @"(?<dotted>(?<part>\d{1,4})(?:\.(?<part>\d{1,4})){2,})(?![\d,])";
+    private const string DottedNumber = @"(?<dotted>(?<part>\d{1,4})(?:\.(?<part>\d{1,4})){2,})(?!\d|,\d)";
     private const string DecimalNumber =
         @"(?<number>\d{1,3}(?:[ \u00A0\u202F]\d{3})+(?:[,.]\d+)?|\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:,\d{3})+\.\d+|\d{1,3}(?:,\d{3}){2,}(?!\d|\.\d)|\d+(?:[.,]\d+)?)";
 

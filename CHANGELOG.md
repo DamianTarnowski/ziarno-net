@@ -20,6 +20,9 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 - Restored reservations settle against the original reserved amount and reject a different payer. Expired reservations disappear from spending totals and a blank scope is treated as absent.
 - If the gateway loses the response to an embedding request that may have been billed, the budget retains an estimate.
 
+- Answer verification keeps negative signs in JSON, checks small negative numbers and decimal prices, and respects currency prefixes and table units. It also distinguishes inch marks from closing quotes.
+- Verifying a located quote again accepts the same quote and page labels. Highlights keep dashes, punctuation and superscripts with their line.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.
