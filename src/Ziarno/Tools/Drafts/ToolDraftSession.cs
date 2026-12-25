@@ -237,7 +237,10 @@ public sealed class ToolDraftSession
         var id = ToolDraftValues.ExecutionId(_caller.Tenant, _options.Resource, request.ExecutionId);
         var draft = new ToolDraft(id, request.ExecutionId, _caller.Tenant, _caller.User!, _options.Resource, journal.Name,
             request.Version, ToolDraftValues.SchemaHash(journal), snapshot.Json, snapshot.Hash, request.ResultRetention,
-            now, _options.ExpiresAt, new(false, false, false, _policyHash));
+            now, _options.ExpiresAt, new(false, false, false, _policyHash))
+        {
+            ProposalId = ToolDraftValues.NewProposalId(),
+        };
         var operation = capture ? ToolDraftOperation.Prepare : ToolDraftOperation.Execute;
         await _options.AuthorizeAsync(new(_caller, _options.Resource, id, journal.Name, request.Version) { Operation = operation }, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
@@ -433,6 +436,19 @@ internal sealed class ObservedDraftTurnChatClient(IChatClient innerClient) : Del
 
 internal static class ToolDraftValues
 {
+    private static long _proposalSequence;
+
+    // The counter orders simultaneous proposals in this process. A GUID distinguishes processes and restarts.
+    internal static string NewProposalId() =>
+        string.Create(CultureInfo.InvariantCulture, $"{Interlocked.Increment(ref _proposalSequence):D19}-{Guid.NewGuid():N}");
+
+    internal static bool MoreRecent(ToolDraft draft, ToolDraft stored)
+    {
+        if (draft.CreatedAt != stored.CreatedAt) return draft.CreatedAt > stored.CreatedAt;
+        var order = string.CompareOrdinal(draft.ProposalId, stored.ProposalId);
+        return order > 0 || (order == 0 && draft.ExpiresAt > stored.ExpiresAt);
+    }
+
     internal static void Caller(ToolContext caller)
     {
         ArgumentNullException.ThrowIfNull(caller);
@@ -483,7 +499,8 @@ internal static class ToolDraftValues
     {
         // Milliseconds survive a round trip through every database.
         var created = draft.CreatedAt.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
-        var text = new StringBuilder("ziarno-tool-draft-approval:2\0");
+        var text = new StringBuilder(draft.ProposalId is null ? "ziarno-tool-draft-approval:2\0" : "ziarno-tool-draft-approval:3\0");
+        if (draft.ProposalId is { } proposal) text.Append(proposal.Length).Append(':').Append(proposal);
         foreach (var value in new[] { draft.Tool, draft.Version, draft.SchemaHash, draft.ArgumentsHash, created })
             text.Append(value.Length).Append(':').Append(value);
         return Digest(text.ToString());
@@ -518,6 +535,7 @@ internal static class ToolDraftValues
         {
             if (draft is null || draft.Resource is null || draft.Guard is null) throw new ToolDraftException(ToolDraftFailure.Invalid);
             ExecutionValues.Metadata(draft.Id, nameof(draft.Id), 128);
+            if (draft.ProposalId is { } proposal) ExecutionValues.Metadata(proposal, nameof(draft.ProposalId), 64);
             ExecutionValues.Metadata(draft.BaseExecutionId, nameof(draft.BaseExecutionId), 128);
             ExecutionValues.Metadata(draft.Tenant, nameof(draft.Tenant), 200);
             ExecutionValues.Metadata(draft.Actor, nameof(draft.Actor), 200);

@@ -25,6 +25,13 @@ public sealed record ToolDraft(
     TimeSpan ResultRetention, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, ToolDraftGuard Guard)
 {
     /// <summary>
+    /// The individual proposal, including when its content and time match another one. Store it with the draft.
+    /// An absent value preserves earlier drafts. The execution identifier stays the same.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProposalId { get; init; }
+
+    /// <summary>
     /// Digest of what the user approves: the tool, its version and schema, the arguments, and when the proposal was made (<see cref="CreatedAt"/> to the
     /// millisecond). A later proposal under the same <see cref="Id"/> has another one, also with the same arguments, so send it with the card and pass it
     /// back to <see cref="Toolbox.ExecuteDraftAsync"/>. Saving or loading a draft does not change it.
@@ -329,7 +336,7 @@ public sealed class InMemoryToolDraftStore : IRejectableToolDraftStore, IStartab
                     return false;
                 }
 
-                if ((draft.CreatedAt, draft.ExpiresAt).CompareTo((existing.Draft.CreatedAt, existing.Draft.ExpiresAt)) > 0)
+                if (ToolDraftValues.MoreRecent(draft, existing.Draft))
                 {
                     _drafts[key] = existing with { Draft = draft };
                 }

@@ -66,6 +66,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Cancelling an external tool call stops the wait for authorization, even if the application has not responded. A pending audit can still finish without starting the tool.
 
+- New draft proposals have a `ToolDraft.ProposalId` that distinguishes their approvals even within one millisecond. Persist it alongside the draft. Existing drafts without this field keep their approval hashes. The execution identifier is unchanged.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

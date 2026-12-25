@@ -10,6 +10,72 @@ namespace Ziarno.Tests;
 public sealed partial class ToolExecutionTests
 {
     [Fact]
+    public async Task Earlier_drafts_without_a_proposal_id_remain_usable_after_serialization()
+    {
+        var clock = new DraftClock();
+        var store = new InMemoryToolDraftStore(clock);
+        var box = WriteBox(new InMemoryToolExecutionJournal(clock), () => { });
+        var current = await CaptureDraftAsync(box, clock);
+        var earlier = current with { ProposalId = null };
+        var json = JsonSerializer.Serialize(earlier, ToolDraftJsonContext.Default.ToolDraft);
+        var restored = JsonSerializer.Deserialize(json, ToolDraftJsonContext.Default.ToolDraft)!;
+
+        Assert.DoesNotContain("proposalId", json, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(earlier.ApprovalHash, restored.ApprovalHash);
+        Assert.NotEqual(current.ApprovalHash, restored.ApprovalHash);
+        Assert.True(store.Save(restored));
+        Assert.True(await store.RejectAsync(Caller.Tenant, Caller.User!, DraftResource, earlier.Id, earlier.ApprovalHash, Ct));
+    }
+
+    [Fact]
+    public async Task Rejecting_a_draft_still_accepts_the_untyped_default_token()
+    {
+        var clock = new DraftClock();
+        var store = new InMemoryToolDraftStore(clock);
+        var draft = await CaptureDraftAsync(WriteBox(new InMemoryToolExecutionJournal(clock), () => { }), clock);
+        Assert.True(store.Save(draft));
+
+#pragma warning disable xUnit1051 // The untyped default argument is what this test compiles.
+        Assert.True(await store.RejectAsync(Caller.Tenant, Caller.User!, DraftResource, draft.Id, default));
+        Assert.False(await ((IRejectableToolDraftStore)store).RejectAsync(Caller.Tenant, Caller.User!, DraftResource, draft.Id, default));
+#pragma warning restore xUnit1051
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(4, false)]
+    [InlineData(4, true)]
+    public async Task Repeated_drafts_in_one_millisecond_keep_distinct_approvals(int ticks, bool replace)
+    {
+        var clock = new DraftClock();
+        var store = new InMemoryToolDraftStore(clock);
+        var writes = 0;
+        var box = WriteBox(new InMemoryToolExecutionJournal(clock), () => writes++);
+        var first = await CaptureDraftAsync(box, clock);
+        clock.Now = clock.Now.AddTicks(ticks);
+        var second = await CaptureDraftAsync(box, clock);
+        Assert.Equal((first.Id, first.ArgumentsHash), (second.Id, second.ArgumentsHash));
+        Assert.NotEqual(first.ApprovalHash, second.ApprovalHash);
+        Assert.True(store.Save(first));
+        var json = JsonSerializer.Serialize(second, ToolDraftJsonContext.Default.ToolDraft);
+        var loaded = JsonSerializer.Deserialize(json, ToolDraftJsonContext.Default.ToolDraft)!;
+        Assert.Equal(second, loaded);
+        Assert.Equal(second.ApprovalHash, loaded.ApprovalHash);
+
+        Assert.True(replace ? store.Replace(loaded) : store.Save(loaded));
+        Assert.True(store.Save(first));
+        Assert.Equal(loaded, await store.LoadAsync(Caller.Tenant, Caller.User!, DraftResource, first.Id, Ct));
+        Assert.False(await store.RejectAsync(Caller.Tenant, Caller.User!, DraftResource, first.Id, first.ApprovalHash, Ct));
+        Task<object?> Execute(ToolDraft draft) => box.ExecuteDraftAsync(first.Id, Caller, DraftResource, store,
+            DraftAuthorize, timeProvider: clock, approvalHash: draft.ApprovalHash, ct: Ct);
+        Assert.Equal(ToolDraftFailure.Changed, (await Assert.ThrowsAsync<ToolDraftException>(() => Execute(first))).Reason);
+        Assert.Equal(0, writes);
+        await Execute(loaded);
+        Assert.Equal(1, writes);
+    }
+
+    [Fact]
     public async Task Draft_that_expired_during_the_claim_can_be_proposed_and_executed_again()
     {
         var clock = new DraftClock();
