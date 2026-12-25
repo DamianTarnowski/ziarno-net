@@ -35,6 +35,7 @@ public enum GenerationStopReason
     /// <summary>
     /// The candidate passed the validators, but the critic gave no verdict (the call failed after the pipeline's retries and failover, or
     /// it returned an unreadable response twice). The candidate is in the result but is not approved.
+    /// A failed asynchronous validation also leaves the candidate unapproved.
     /// </summary>
     CriticUnavailable,
 
@@ -164,7 +165,10 @@ public sealed record GenerationOptions<T>
     /// <summary>Deterministic code validator (no model cost, milliseconds): answer key arithmetic, distractor consistency, checksums.</summary>
     public Func<T, IReadOnlyList<ExtractionIssue>>? Validate { get; init; }
 
-    /// <summary>Asynchronous code validator (for example a widget validator, <c>AnswerVerifier</c>, or a curriculum scope check).</summary>
+    /// <summary>
+    /// An asynchronous check of the candidate. A temporary <see cref="LlmException"/> keeps the candidate available with
+    /// <see cref="GenerationStopReason.CriticUnavailable"/>. Authorization and budget errors propagate to the caller.
+    /// </summary>
     public Func<T, CancellationToken, ValueTask<IReadOnlyList<ExtractionIssue>>>? ValidateAsync { get; init; }
 
     /// <summary>
@@ -453,13 +457,13 @@ public static class StructuredGeneration
                 continue;
             }
 
-            var validatorIssues = await RunValidatorsAsync(candidate, options, cancellationToken).ConfigureAwait(false);
+            var (validatorIssues, notChecked) = await RunValidatorsAsync(candidate, options, cancellationToken).ConfigureAwait(false);
             var validatorsDemandRepair = needsRepair(validatorIssues);
 
             var critic = new CriticOutcome(notRunStatus, [], null, 0m, null, CostLimited: false);
-            if (criticConfigured && (!validatorsDemandRepair || options.RunCriticWhenCodeFails))
+            if (criticConfigured && notChecked is null && (!validatorsDemandRepair || options.RunCriticWhenCodeFails))
             {
-                var candidateJsonForCritic = CandidateJson(candidate, typeInfo, responseText);
+                var candidateJsonForCritic = CandidateJson(candidate, typeInfo, responseText, unions is not null);
                 critic = await RunCriticAsync(
                     ai,
                     options.CriticTask!,
@@ -479,7 +483,7 @@ public static class StructuredGeneration
                 Value: candidate,
                 ValidatorIssues: validatorIssues,
                 CriticIssues: critic.Issues,
-                AllIssues: combinedIssues,
+                AllIssues: notChecked is null ? combinedIssues : [.. combinedIssues, notChecked],
                 GeneratorCost: generatorCost,
                 CriticModel: critic.Model,
                 CriticCost: critic.Cost,
@@ -492,6 +496,13 @@ public static class StructuredGeneration
             if (critic.CostLimited)
             {
                 stopReason = GenerationStopReason.MaxCostReached;
+                break;
+            }
+
+            // AcceptWhenCriticUnavailable applies only after the validators have checked the candidate.
+            if (notChecked is not null && !validatorsDemandRepair)
+            {
+                stopReason = GenerationStopReason.CriticUnavailable;
                 break;
             }
 
@@ -518,7 +529,7 @@ public static class StructuredGeneration
                 break;
             }
 
-            var serializedCandidate = CandidateJson(candidate, typeInfo, responseText);
+            var serializedCandidate = CandidateJson(candidate, typeInfo, responseText, unions is not null);
             conversation.Add(new ChatMessage(ChatRole.Assistant, serializedCandidate));
             conversation.Add(new ChatMessage(ChatRole.User, BuildRepairPrompt(roundIndex + 1, repairIssues)));
         }
@@ -552,7 +563,9 @@ public static class StructuredGeneration
         }
 
         var finalIssues = bestRound.AllIssues;
-        var fixedIssues = ComputeFixedIssues(initialIssues, finalIssues);
+        // An issue can only count as fixed after the relevant check has run again.
+        var recheckedIssues = bestRound.CriticStatus is CriticStatus.NotEvaluated or CriticStatus.Unavailable ? rounds[0].ValidatorIssues : initialIssues;
+        var fixedIssues = stopReason == GenerationStopReason.CriticUnavailable ? [] : ComputeFixedIssues(recheckedIssues, finalIssues);
 
         return new GenerationResult<T>(
             Value: bestRound.Value,
@@ -570,7 +583,8 @@ public static class StructuredGeneration
     private static bool MustPropagate(LlmException ex, CancellationToken cancellationToken) =>
         ex.Kind is LlmErrorKind.BudgetExceeded or LlmErrorKind.Unauthorized || cancellationToken.IsCancellationRequested;
 
-    private static async ValueTask<IReadOnlyList<ExtractionIssue>> RunValidatorsAsync<T>(
+    /// <summary>Keep validation failures separate from actionable findings sent for repair.</summary>
+    private static async ValueTask<(IReadOnlyList<ExtractionIssue> Issues, ExtractionIssue? NotChecked)> RunValidatorsAsync<T>(
         T candidate,
         GenerationOptions<T> options,
         CancellationToken ct)
@@ -588,14 +602,25 @@ public static class StructuredGeneration
 
         if (options.ValidateAsync is not null)
         {
-            var asyncIssues = await options.ValidateAsync(candidate, ct).ConfigureAwait(false);
-            if (asyncIssues is { Count: > 0 })
+            try
             {
-                list.AddRange(asyncIssues);
+                var asyncIssues = await options.ValidateAsync(candidate, ct).ConfigureAwait(false);
+                if (asyncIssues is { Count: > 0 })
+                {
+                    list.AddRange(asyncIssues);
+                }
+            }
+            catch (LlmException ex) when (!MustPropagate(ex, ct))
+            {
+                var field = ZiarnoTexts.Polish ? "walidator" : "validator";
+                var warning = ZiarnoTexts.Polish
+                    ? $"[walidator] Nie udało się sprawdzić kandydata ({ex.Kind}: {ex.Message})."
+                    : $"[validator] Could not validate the candidate ({ex.Kind}: {ex.Message}).";
+                return (list, new ExtractionIssue(field, warning, IssueLevel.Warning));
             }
         }
 
-        return list;
+        return (list, null);
     }
 
     private readonly record struct CriticOutcome(
@@ -730,11 +755,16 @@ public static class StructuredGeneration
     }
 
     /// <summary>
-    /// The candidate for the critic and the repair round. An object with an empty <see cref="JsonElement"/> or a broken character cannot be
-    /// written back to JSON; then they get the text of the model.
+    /// Preserve the original JSON for unions because serializing the value again can lose the "case" property.
+    /// Fall back to the original text if an empty <see cref="JsonElement"/> or a malformed character prevents serialization.
     /// </summary>
-    private static string CandidateJson<T>(T candidate, System.Text.Json.Serialization.Metadata.JsonTypeInfo typeInfo, string? responseText)
+    internal static string CandidateJson<T>(T candidate, System.Text.Json.Serialization.Metadata.JsonTypeInfo typeInfo, string? responseText, bool hasUnion)
     {
+        if (hasUnion && responseText is not null)
+        {
+            return responseText;
+        }
+
         try
         {
             return JsonSerializer.Serialize(candidate, typeInfo);

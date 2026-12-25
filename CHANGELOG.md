@@ -7,6 +7,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 - Conversation summaries distinguish user messages from application context, files and tool results. The summary keeps completed chunks when a later chunk fails, and a rejected chunk can be retried in smaller steps.
 - Per-turn context stays with the user's message when the application removes an approval response.
 
+- A temporary failure in `ValidateAsync` preserves the candidate and reports that validation could not finish. An issue raised by a critic counts as fixed only after a new review. Critic and repair requests keep the selected union case.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

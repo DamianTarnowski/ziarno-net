@@ -192,6 +192,84 @@ public sealed class StructuredGenerationCriticTests
         Assert.Equal(0, result.RepairRoundsUsed);
     }
 
+    /// <summary>The caller keeps a paid candidate if its asynchronous validator is temporarily unavailable.</summary>
+    [Fact]
+    public async Task A_validator_failure_keeps_the_candidate_without_reporting_success()
+    {
+        await using var upstream = new FaultyProvider(RepairedCandidate());
+        await using var sp = BuildHost(upstream);
+
+        var result = await Generate(sp, Options(initial: null) with
+        {
+            ValidateAsync = (_, _) => throw new LlmException(LlmErrorKind.Unavailable, "the browser is unavailable"),
+            AcceptWhenCriticUnavailable = true,
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(GenerationStopReason.CriticUnavailable, result.StopReason);
+        Assert.Equal(7, result.Value!.AnswerKey);
+        Assert.True(result.Cost > 0m);
+        Assert.Equal(1, upstream.Connections);               // generator only
+        Assert.Contains(result.Issues, i => i.Field == "validator" && i.Message.Contains("the browser is unavailable", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_validator_failure_does_not_block_repair_of_a_local_error()
+    {
+        await using var upstream = new FaultyProvider(RepairedCandidate(), ApprovedVerdict());
+        await using var sp = BuildHost(upstream);
+        var calls = 0;
+
+        var result = await Generate(sp, Options(BrokenStep) with
+        {
+            ValidateAsync = (_, _) => ++calls == 1
+                ? throw new LlmException(LlmErrorKind.Unavailable, "browser-failed")
+                : ValueTask.FromResult<IReadOnlyList<ExtractionIssue>>([]),
+        });
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(1, result.RepairRoundsUsed);
+        Assert.Contains("answerKey", upstream.Bodies[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("browser-failed", upstream.Bodies[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Failure_after_repair_does_not_restore_a_rejected_candidate()
+    {
+        await using var upstream = new FaultyProvider(
+            FaultyReply.FromFile(Fixture("generation/vertex-critic-rejected.json")),
+            RepairedCandidate());
+        await using var sp = BuildHost(upstream);
+        var calls = 0;
+
+        var result = await Generate(sp, Options(ValidStep) with
+        {
+            NeedsRepair = issues => issues.Count > 0,
+            ValidateAsync = (_, _) => ++calls == 1
+                ? ValueTask.FromResult<IReadOnlyList<ExtractionIssue>>([])
+                : throw new LlmException(LlmErrorKind.Unavailable, "the browser is unavailable"),
+        });
+
+        Assert.Equal(GenerationStopReason.CriticUnavailable, result.StopReason);
+        Assert.Equal(CriticStatus.Rejected, result.Rounds[0].CriticStatus);
+        Assert.Contains(result.Issues, i => i.Field == "validator");   // the candidate after repair
+        Assert.NotEmpty(result.InitialIssues);
+        Assert.Empty(result.FixedIssues);                              // no new verdict on the earlier findings
+    }
+
+    [Fact]
+    public async Task Validator_budget_errors_propagate()
+    {
+        await using var upstream = new FaultyProvider(ApprovedVerdict());
+        await using var sp = BuildHost(upstream);
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => Generate(sp, Options(ValidStep) with
+        {
+            ValidateAsync = (_, _) => throw new LlmException(LlmErrorKind.BudgetExceeded, "budget"),
+        }));
+        Assert.Equal(LlmErrorKind.BudgetExceeded, error.Kind);
+    }
+
     [Fact]
     public async Task Critic_authorization_error_propagates_to_the_caller()
     {
@@ -394,4 +472,46 @@ public sealed class StructuredGenerationCriticTests
         Assert.Equal(CriticStatus.Rejected, result.CriticStatus);
         Assert.Contains(result.FixedIssues, i => i.Field == "answerKey");
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_unreviewed_repair_does_not_resolve_critic_findings(bool acceptWhenUnavailable)
+    {
+        // The critic rejects the first candidate and cannot review the repair due to availability or cost.
+        await using var upstream = new FaultyProvider(
+            FaultyReply.FromFile(Fixture("generation/vertex-critic-rejected.json")),
+            RepairedCandidate(),
+            FaultyReply.ServerError(503));
+        await using var sp = BuildHost(upstream);
+        var first = await Generate(sp, Options(ValidStep) with { MaxRepairRounds = 1, AcceptWhenCriticUnavailable = true });
+        var result = first;
+        if (!acceptWhenUnavailable)
+        {
+            await using var limited = new FaultyProvider(FaultyReply.FromFile(Fixture("generation/vertex-critic-rejected.json")), RepairedCandidate());
+            await using var second = BuildHost(limited);
+            result = await Generate(second, Options(ValidStep) with { MaxRepairRounds = 1, MaxCost = first.Rounds.Sum(r => r.GeneratorCost + r.CriticCost) + 0.00001m });
+        }
+
+        Assert.Equal(acceptWhenUnavailable ? CriticStatus.Unavailable : CriticStatus.NotEvaluated, result.CriticStatus);
+        Assert.Equal(2, result.Rounds.Count);
+        Assert.NotEmpty(result.InitialIssues);
+        Assert.Empty(result.FixedIssues);
+    }
+
+#if NET11_0_OR_GREATER
+    [Fact]
+    public void The_critic_and_repair_prompt_include_the_selected_union_case()
+    {
+        // This is an application JSON value passed to the serializer, with no model or generated answer.
+        const string input = """{"nazwa":"Kabel","ilosc":2,"zrodlo":{"case":"Zalozenie","opis":"x","minimum":1,"maksimum":3},"alternatywa":null}""";
+        var plan = Ziarno.Tools.UnionJson.ForStructuredOutput<Unions.PozycjaKosztorysu>(Unions.UnieJson.Default.Options)!;
+        var info = plan.SerializerOptions.GetTypeInfo(typeof(Unions.PozycjaKosztorysu));
+        var candidate = (Unions.PozycjaKosztorysu)System.Text.Json.JsonSerializer.Deserialize(input, info)!;
+
+        var serialized = StructuredGeneration.CandidateJson(candidate, info, input, hasUnion: true);
+
+        Assert.Equal("Zalozenie", (string?)JsonNode.Parse(serialized)!["zrodlo"]!["case"]);
+    }
+#endif
 }
