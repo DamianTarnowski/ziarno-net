@@ -111,7 +111,8 @@ public sealed partial class AiPseudonymizationSession : IDisposable
         var found = FindNumbers(text);
         if (search is not null)
         {
-            var json = text.AsSpan().TrimStart() is ['{' or '[', ..] && dictionary.Keys.Any(key => key.Contains('"')) && IsJsonContainer(text);
+            var json = text.AsSpan().TrimStart() is ['{' or '[', ..] && IsJsonContainer(text);
+            var view = json ? JsonEscapes.WithoutSyntax(text) : text;
             var from = 0;
             foreach (Match marker in Marker().Matches(text))
             {
@@ -126,19 +127,22 @@ public sealed partial class AiPseudonymizationSession : IDisposable
                 while (start < end)
                 {
                     // A JSON string delimiter is never part of a value, even if a dictionary term includes a quote.
-                    var quote = json ? text.IndexOf('"', start, end - start) : -1;
-                    var part = text[start..(quote < 0 ? end : quote)];
+                    var quote = json ? view.IndexOf('\0', start, end - start) : -1;
+                    var part = view[start..(quote < 0 ? end : quote)];
                     // A second name may begin inside the first, as in "Anna Nowak" and "Nowak-Kowalska".
                     for (var match = search.MatchWithRetry(part); match.Success; match = search.MatchWithRetry(part, match.Index + 1))
                         found.Add((start + match.Index, start + match.Index + match.Length, OtherKind));
                     if (quote < 0) break;
                     start = quote + 1;
+                    while (start < end && view[start] == '\0') start++;
                 }
             }
         }
 
         if (found.Count == 0) return text;
         found.Sort();
+        var scalars = JsonEscapes.ValueRanges(text);
+        var cursor = 0;
         var result = new StringBuilder(text.Length);
         var copied = 0;
         for (var i = 0; i < found.Count;)
@@ -151,18 +155,40 @@ public sealed partial class AiPseudonymizationSession : IDisposable
             }
 
             // A value from the dictionary has the category of the application, which restores fields by it.
+            // A bare JSON value needs one quoted marker, even if the dictionary only mentions some of its digits.
+            var scalar = false;
+            if (scalars is not null)
+            {
+                while (cursor < scalars.Count && scalars[cursor].End <= start) cursor++;
+                if (cursor < scalars.Count && scalars[cursor].Start < end)
+                {
+                    var valueRange = scalars[cursor];
+                    if (start < valueRange.Start || end > valueRange.End) throw Refused("A dictionary value crosses the boundary of a JSON value.");
+                    if ((start, end) != valueRange) kind = OtherKind;
+                    (start, end) = valueRange;
+                    while (i < found.Count && found[i].Start < end)
+                    {
+                        if (found[i++].End > end) throw Refused("A dictionary value crosses the boundary of a JSON value.");
+                    }
+                    scalar = true;
+                }
+            }
+
             var value = text[start..end];
-            result.Append(text, copied, start - copied).Append(Replace(field, dictionary.GetValueOrDefault(value, kind), value, literalLayers));
+            result.Append(text, copied, start - copied);
+            if (scalar) result.Append('"');
+            result.Append(Replace(field, dictionary.GetValueOrDefault(value, kind), value, literalLayers, scalar));
+            if (scalar) result.Append('"');
             copied = end;
         }
 
         return result.Append(text, copied, text.Length - copied).ToString();
     }
 
-    private string Replace(string field, string kind, string value, int literalLayers)
+    private string Replace(string field, string kind, string value, int literalLayers, bool jsonScalar)
     {
         AddCount(kind, 1);
-        return Token(field, kind, value, literalLayers);
+        return Token(field, kind, value, literalLayers, jsonScalar);
     }
 
     /// <summary>The places of the numbers and the e-mail addresses. The masker gives only their values, so the places are counted from its result.</summary>
@@ -283,6 +309,7 @@ public sealed partial class AiPseudonymizationSession : IDisposable
 
         if (depth > MaxJsonDepth) throw Refused("The content or the field name does not fit the pseudonymization contract.");
         var remaining = Marker().Count(text);
+        text = RestoreScalars(text, ref remaining);
         var restored = JsonEscapes.Replace(text, value =>
         {
             if (!value.Contains(Prefix, StringComparison.Ordinal)) return value;
@@ -298,13 +325,33 @@ public sealed partial class AiPseudonymizationSession : IDisposable
     private static bool ExceedsDepth(string text, int depth) =>
         depth > MaxJsonDepth && (depth > MaxJsonDepth + 1 || IsJsonContainer(text));
 
+    // Only an entire value can recover its JSON type. Keys, text fragments and ordinary string fields stay strings.
+    private string RestoreScalars(string text, ref int remaining)
+    {
+        if (!_tokens.Values.Any(static e => e.JsonScalar) || JsonEscapes.ValueRanges(text, strings: true) is not { } strings) return text;
+        StringBuilder? result = null;
+        var copied = 0;
+        foreach (var (start, end) in strings)
+        {
+            if (end - start != Prefix.Length + 20 + Suffix.Length + 2
+                || !_tokens.TryGetValue(text[(start + 1)..(end - 1)], out var entry) || !entry.JsonScalar)
+                continue;
+            if ((result?.Length ?? 0) + start - copied + entry.Value.Length > MaxCharacters) throw Refused("The response exceeds the text limit after restoration.");
+            (result ??= new StringBuilder(text.Length)).Append(text, copied, start - copied).Append(entry.Value);
+            copied = end;
+            remaining--;
+        }
+        if (result is null) return text;
+        if (result.Length + text.Length - copied > MaxCharacters) throw Refused("The response exceeds the text limit after restoration.");
+        return result.Append(text, copied, text.Length - copied).ToString();
+    }
+
     private static bool IsJsonContainer(string text)
     {
         var trimmed = text.AsSpan().Trim();
-        if (trimmed.Length < 2 || !(trimmed[0] == '{' && trimmed[^1] == '}'
-            || trimmed[0] == '"' && trimmed[^1] == '"'
-            || trimmed[0] == '[' && trimmed[^1] == ']' && !trimmed.StartsWith(Prefix, StringComparison.Ordinal)))
-            return false;
+        if (trimmed is ['{' or '[', ..])
+            return !trimmed.StartsWith(Prefix, StringComparison.Ordinal) && JsonEscapes.IsCollection(text);
+        if (trimmed is not ['"', .., '"']) return false;
         try
         {
             using var document = JsonDocument.Parse(text);
@@ -546,7 +593,7 @@ public sealed partial class AiPseudonymizationSession : IDisposable
         ArgumentNullException.ThrowIfNull(text);
         _ = ReplaceMarkers(text, null, validateOnly: true);
         var plain = Marker().Replace(text, "");
-        var searchable = WithDecodedStrings(plain, plain.Contains('"') && _values.Keys.Any(entry => entry.Value.Contains('"')));
+        var searchable = WithDecodedStrings(plain, _values.Count > 0);
         if (_values.Keys.Any(entry => searchable.Contains(entry.Value, StringComparison.OrdinalIgnoreCase)
                 && (!IsShortWord(entry.Value) || TermRegex(TermPattern(entry.Value)).MatchWithRetry(searchable).Success))
             || PiiMasker.Audit(plain, PiiMaskOptions.StrictPrivacy).HasMatches || DocumentNumber().MatchWithRetry(searchable).Success)
@@ -554,9 +601,9 @@ public sealed partial class AiPseudonymizationSession : IDisposable
     }
 
     /// <summary>Search the dictionary once across the original and decoded strings. A separator keeps adjacent values apart.</summary>
-    private static string WithDecodedStrings(string plain, bool quotedTerms)
+    private static string WithDecodedStrings(string plain, bool hasValues)
     {
-        if (!quotedTerms && (!plain.Contains('"') || !plain.Contains('\\'))) return plain;
+        if (!hasValues && (!plain.Contains('"') || !plain.Contains('\\'))) return plain;
         var all = new StringBuilder(plain.Length);
         Collect(plain, 0);
         return all.ToString();
@@ -566,8 +613,8 @@ public sealed partial class AiPseudonymizationSession : IDisposable
             if (ExceedsDepth(text, depth) || text.Contains(Prefix, StringComparison.Ordinal))
                 throw Refused("The content prepared for sending contains an unprotected value.");
             // As in ReplaceOnce, the quotes that delimit JSON fields do not belong to the dictionary term.
-            var container = quotedTerms && text.AsSpan().TrimStart() is ['{' or '[', ..] && IsJsonContainer(text);
-            all.Append(container ? text.Replace('"', '\0') : text);
+            var container = hasValues && text.AsSpan().TrimStart() is ['{' or '[', ..] && IsJsonContainer(text);
+            all.Append(container ? JsonEscapes.WithoutSyntax(text) : text);
             JsonEscapes.Replace(text, value =>
             {
                 all.Append('\0');
@@ -595,9 +642,9 @@ public sealed partial class AiPseudonymizationSession : IDisposable
         }
     }
 
-    private string Token(string field, string kind, string value, int literalLayers)
+    private string Token(string field, string kind, string value, int literalLayers, bool jsonScalar)
     {
-        var entry = new Entry(field, kind, value, literalLayers);
+        var entry = new Entry(field, kind, value, literalLayers, jsonScalar);
         if (_values.TryGetValue(entry, out var saved)) return saved;
         if (_tokens.Count >= MaxValues) throw Refused("The limit of values in the run was exceeded.");
         var key = Prefix + RandomNumberGenerator.GetString("abcdefghijklmnopqrstuvwxyz", 20) + Suffix;
@@ -729,5 +776,5 @@ public sealed partial class AiPseudonymizationSession : IDisposable
     private static LlmException Refused(string reason) =>
         new(LlmErrorKind.InvalidRequest, $"Pseudonymization. {reason}") { ChatRecovery = ChatRecoveryMode.Stop };
 
-    private sealed record Entry(string Field, string Kind, string Value, int LiteralLayers);
+    private sealed record Entry(string Field, string Kind, string Value, int LiteralLayers, bool JsonScalar);
 }

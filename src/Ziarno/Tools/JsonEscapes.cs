@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
+using System.Text.Json;
 
 namespace Ziarno.Tools;
 
@@ -11,6 +12,155 @@ namespace Ziarno.Tools;
 /// </summary>
 internal static class JsonEscapes
 {
+    public static bool IsCollection(string text)
+    {
+        if (text.AsSpan().Trim() is not ['{' or '[', .., '}' or ']']) return false;
+        try
+        {
+            var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text), new JsonReaderOptions { AllowMultipleValues = true });
+            while (reader.Read())
+            {
+                if (reader.TokenType is not (JsonTokenType.StartObject or JsonTokenType.StartArray)) return false;
+                reader.Skip();
+            }
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    // Only complete JSON objects and arrays have typed values. Positions refer to UTF-16, as in the masker's matches.
+    public static List<(int Start, int End)>? ValueRanges(string text, bool strings = false)
+    {
+        var trimmed = text.AsSpan().Trim();
+        if (trimmed is not ['{' or '[', .., '}' or ']']) return null;
+        var bytes = Encoding.UTF8.GetBytes(text);
+        List<(int, int)>? result = null;
+        var cursor = 0;
+        var offset = 0;
+        try
+        {
+            var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { AllowMultipleValues = true });
+            while (reader.Read())
+            {
+                if (reader.CurrentDepth == 0 && reader.TokenType is not (JsonTokenType.StartObject or JsonTokenType.StartArray
+                    or JsonTokenType.EndObject or JsonTokenType.EndArray)) return null;
+                if (strings ? reader.TokenType != JsonTokenType.String
+                    : reader.TokenType is not (JsonTokenType.Number or JsonTokenType.True or JsonTokenType.False or JsonTokenType.Null))
+                    continue;
+
+                var start = (int)reader.TokenStartIndex;
+                var end = (int)reader.BytesConsumed;
+                offset += Encoding.UTF8.GetCharCount(bytes.AsSpan(cursor, start - cursor));
+                var length = strings ? Encoding.UTF8.GetCharCount(bytes.AsSpan(start, end - start)) : end - start;
+                (result ??= []).Add((offset, offset + length));
+                offset += length;
+                cursor = end;
+            }
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        return result;
+    }
+
+    // The masker has already found the numbers in one scan. Only markers outside quoted strings need JSON quotes.
+    public static string QuoteRedactions(string original, string masked, ReadOnlySpan<string> markers)
+    {
+        StringBuilder? result = null;
+        var copied = 0;
+        var position = 0;
+        while (position < masked.Length && masked.AsSpan(position).IndexOfAny('"', '[') is >= 0 and var offset)
+        {
+            position += offset;
+            if (masked[position] == '"')
+            {
+                if (!TryFindEnd(masked, position + 1, out var end, out _)) return masked;
+                position = end + 1;
+                continue;
+            }
+
+            var size = MarkerLength(masked.AsSpan(position), markers);
+            if (size == 0)
+            {
+                position++;
+                continue;
+            }
+            if (result is null)
+            {
+                if (!IsCollection(original)) return masked;
+                result = new StringBuilder(masked.Length);
+            }
+
+            var start = position;
+            while (start > copied && NumberPart(masked[start - 1])) start--;
+            do
+            {
+                position += size;
+                while (position < masked.Length && NumberPart(masked[position])) position++;
+                size = MarkerLength(masked.AsSpan(position), markers);
+            } while (size != 0);
+
+            result.Append(masked, copied, start - copied).Append('"').Append(masked, start, position - start).Append('"');
+            copied = position;
+        }
+        return result is null ? masked : result.Append(masked, copied, masked.Length - copied).ToString();
+
+        static int MarkerLength(ReadOnlySpan<char> rest, ReadOnlySpan<string> values)
+        {
+            if (rest.Length < 2 || rest[0] != '[' || !char.IsAsciiLetter(rest[1])) return 0;
+            foreach (var marker in values)
+                if (rest.StartsWith(marker, StringComparison.Ordinal)) return marker.Length;
+            return 0;
+        }
+
+        static bool NumberPart(char value) => char.IsAsciiDigit(value) || value is '-' or '+' or '.' or 'e' or 'E';
+    }
+
+    // Preserve offsets for the dictionary. A comma in a string can be a decimal separator, the one between two array items cannot.
+    public static string WithoutSyntax(string text)
+    {
+        var chars = text.ToCharArray();
+        for (var i = 0; i < chars.Length; i++)
+        {
+            if (chars[i] == '"')
+            {
+                if (!TryFindEnd(text, i + 1, out var end, out var escaped)) return text;
+                var part = text.AsSpan(i + 1, end - i - 1);
+                if (escaped || (part.Trim() is ['[', .., ']'] && ValueRanges(part.ToString()) is not null))
+                    chars.AsSpan(i, end - i + 1).Fill('\0');
+                else
+                    chars[i] = chars[end] = '\0';
+                i = end;
+            }
+            else if (char.IsWhiteSpace(chars[i]) || chars[i] is '[' or ']' or '{' or '}' or ',' or ':')
+            {
+                chars[i] = '\0';
+            }
+        }
+        return new string(chars);
+    }
+
+    private static string EncodeLiteral(string value, ReadOnlySpan<char> source)
+    {
+        if (!source.ContainsAny('\u00A0', '\u202F')) return JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(value);
+
+        var encoded = new StringBuilder(value.Length);
+        var start = 0;
+        while (value.AsSpan(start).IndexOfAny('\u00A0', '\u202F') is >= 0 and var offset)
+        {
+            var end = start + offset;
+            if (start < end) encoded.Append(JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(value[start..end]));
+            encoded.Append(value[end]);
+            start = end + 1;
+        }
+        if (start < value.Length) encoded.Append(JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(value[start..]));
+        return encoded.ToString();
+    }
+
     private static readonly SearchValues<char> LiteralEnd = SearchValues.Create(
         [.. Enumerable.Range(0, 0x20).Select(code => (char)code), '"', '\\']);
 
@@ -24,7 +174,7 @@ internal static class JsonEscapes
     /// <param name="nested">Only the outer layer of a tool result needs to escape the opening angle bracket.</param>
     public static string Replace(string text, Func<string, string> change, bool includePlainStrings = false, bool nested = false)
     {
-        if ((!includePlainStrings && !text.Contains('\\')) || !text.Contains('"'))
+        if ((!includePlainStrings && !text.Contains('\\') && !text.Contains('[')) || !text.Contains('"'))
         {
             return text;
         }
@@ -48,7 +198,13 @@ internal static class JsonEscapes
                 && (!escaped || text.AsSpan(start, end - start).TrimEnd() is [.., '[' or '{' or ':' or ',']);
             position = unmatched ? end : end + 1;
             if (unmatched) continue;
+            // An array of numbers in a JSON string can contain no escapes at all.
             var decoded = escaped ? Decode(text.AsSpan(start, end - start)) : includePlainStrings ? text[start..end] : null;
+            if (decoded is null && !escaped && text.AsSpan(start, end - start).Trim() is ['[', .., ']'])
+            {
+                var array = text[start..end];
+                if (ValueRanges(array) is not null) decoded = array;
+            }
             if (decoded is null)
             {
                 continue;
@@ -61,7 +217,7 @@ internal static class JsonEscapes
             }
 
             // "<" stays escaped: the text may already be inside <tool_data>, and the decoded string may contain its closing tag.
-            var encoded = JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(changed);
+            var encoded = EncodeLiteral(changed, text.AsSpan(start, end - start));
             (result ??= new StringBuilder(text.Length)).Append(text, copied, start - copied)
                 .Append(nested ? encoded : encoded.Replace("<", "\\u003C", StringComparison.Ordinal));
             copied = end;
