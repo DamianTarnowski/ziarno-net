@@ -223,6 +223,7 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
         // the log shows which phase takes the time.
         LogConnectPhases(_logger, _settings.ProviderName, _model, (long)connected.TotalMilliseconds, (long)created.TotalMilliseconds,
             (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     private async Task WaitForAsync(string eventType, CancellationToken cancellationToken)
@@ -249,7 +250,7 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
                 };
             }
 
-            foreach (var ready in _calls.Apply(OpenAIRealtimeProtocol.ServerMessage(root)))
+            foreach (var ready in FinishedResponse.Announce(_calls.Apply(OpenAIRealtimeProtocol.ServerMessage(root))))
             {
                 _ready.Enqueue(ready);
             }
@@ -719,7 +720,19 @@ internal sealed partial class OpenAIRealtimeSession : IRealtimeClientSession
     internal void DropConnectionForTest() => _socket.Abort();
 
     public object? GetService(Type serviceType, object? serviceKey = null) =>
-        serviceKey is null && serviceType.IsInstanceOfType(this) ? this : null;
+        serviceKey is null && serviceType.IsInstanceOfType(this) ? this
+        : serviceKey is UnreadMessages.Key && serviceType == typeof(Func<IReadOnlyList<RealtimeServerMessage>>)
+            ? new Func<IReadOnlyList<RealtimeServerMessage>>(TakeUnread)
+            : null;
+
+    // An existing call can report usage before it acknowledges the new session settings.
+    private IReadOnlyList<RealtimeServerMessage> TakeUnread()
+    {
+        if (Volatile.Read(ref _disposed) == 0) return [];
+        var remaining = _ready.ToArray();
+        _ready.Clear();
+        return remaining;
+    }
 
     public async ValueTask DisposeAsync()
     {

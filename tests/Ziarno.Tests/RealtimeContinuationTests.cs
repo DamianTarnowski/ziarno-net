@@ -14,6 +14,62 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class RealtimeContinuationTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_billed_response_before_session_updated_is_kept_on_close(bool read)
+    {
+        var lines = Recording();
+        var done = lines.Single(line => JsonNode.Parse(line)!["type"]!.GetValue<string>() == "response.done");
+        var updated = lines.Single(line => JsonNode.Parse(line)!["type"]!.GetValue<string>() == "session.updated");
+        await using var server = new FaultyProvider(FaultyReply.WebSocket([done, updated], afterClientMessages: 1), FaultyReply.Status(200));
+        var sink = new Sink();
+        await using var host = Host([server], sink: sink);
+        var client = host.GetRequiredService<IZiarno>().Realtime("voice");
+        var session = await client.CreateSessionAsync(new ZiarnoRealtimeSessionOptions { CallId = "rtc_1" }, Ct);
+        var info = session.GetService<RealtimeSessionInfo>()!;
+        await using (session)
+        {
+            if (read)
+            {
+                await foreach (var message in session.GetStreamingResponseAsync(Ct))
+                {
+                    if (message.Type == RealtimeServerMessageType.ResponseDone) break;
+                }
+            }
+        }
+
+        Assert.Equal(1, info.Responses);
+        Assert.True(info.Cost > 0);
+        Assert.Equal(info.Cost, Assert.Single(sink.Records).Cost);
+    }
+
+    [Fact]
+    public async Task Cancelling_at_session_updated_does_not_return_a_connection()
+    {
+        await using var server = new FaultyProvider(FaultyReply.WebSocket(Recording().Take(2)));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        using var socket = new System.Net.WebSockets.ClientWebSocket();
+        var settings = new OpenAISettings("openai", false, new Uri(server.Url), "unused", false, true, true,
+            TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(5));
+        await using var session = new OpenAIRealtimeSession(socket, settings, "gpt-realtime-2.1-mini", new(), new SetupLog(stop));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session.ConnectAsync(new Uri(server.WebSocketUrl), stop.Token));
+        Assert.True(stop.IsCancellationRequested);
+    }
+
+    private sealed class SetupLog(CancellationTokenSource stop) : Microsoft.Extensions.Logging.ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId,
+            TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (formatter(state, exception).Contains("session.updated", StringComparison.Ordinal)) stop.Cancel();
+        }
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static ModelPricing Pricing(string currency = "USD") => new()

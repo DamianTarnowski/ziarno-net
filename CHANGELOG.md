@@ -54,6 +54,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Vertex `predict` usage is incomplete when the number of predictions differs from the number of texts or a token count has a fractional part. Known counts are retained.
 
+- Cancelling setup at the confirmation step no longer returns a voice session. Gemini keeps committed audio during a switch to speech detection, keeps rejected tool results pending and starts a fresh transcript on reconnect. OpenAI usage received while attaching a side channel is counted on close even when the stream was never read.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

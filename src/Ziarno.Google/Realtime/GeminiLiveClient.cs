@@ -118,6 +118,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     private ClientWebSocket? _latest;   // the last connection; stays also after the session is closed, which takes _socket away
     private TaskCompletionSource _swapped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _manualBytes;
+    private int _pendingCommits;
     private int _lastRate;
     private int _reconnecting;
     private string? _handle;
@@ -233,6 +234,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 early.Add(document.RootElement.Clone());
                 if (document.RootElement.TryGetProperty("setupComplete", out _))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     return (socket, early);
                 }
             }
@@ -371,7 +373,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     {
         lock (_state)
         {
-            if (!Manual)
+            if (!Manual && (_pendingCommits == 0 || _manualAudio.Count == 0))
             {
                 return false;
             }
@@ -413,13 +415,26 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     private async Task CommitAsync(CancellationToken cancellationToken)
     {
         List<(byte[] Data, int Rate)> audio = [];
-        await SendEventsAsync(Utterance, cancellationToken, local: () => Manual && (audio = TakeManualAudio()).Count == 0).ConfigureAwait(false);
+        // A commit can already be waiting behind another chunk as the connection changes mode.
+        lock (_state) _pendingCommits++;
+        try
+        {
+            await SendEventsAsync(Utterance, cancellationToken, local: () => Manual && (audio = TakeManualAudio()).Count == 0).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_state)
+            {
+                if (--_pendingCommits == 0 && !Manual && _manualAudio.Count > 0) Discard();
+            }
+        }
 
         // The whole utterance goes as one batch under the send semaphore: nothing can get between activityStart and activityEnd, and when the
         // connection is switched, the batch goes entirely over the new one. The mode is the one at the time of sending: the utterance may have waited
         // for a settings change, and Gemini does not take activityStart while it detects speech itself.
         IReadOnlyList<JsonObject> Utterance()
         {
+            if (audio.Count == 0) audio = TakeManualAudio();
             if (!Manual)
             {
                 // End of speech from the microphone. Gemini's detection ends an utterance after about 1 s of silence in the audio, and audioStreamEnd
@@ -428,11 +443,6 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 // audioStreamEnd.
                 var silenceRate = Rate(null);
                 return [.. Chunks(), GeminiLiveProtocol.Audio(new byte[silenceRate * 4], silenceRate), GeminiLiveProtocol.AudioStreamEnd()];
-            }
-
-            if (audio.Count == 0)
-            {
-                audio = TakeManualAudio();   // the commit waited for a settings change, and the chunks sent before it are already in the buffer
             }
 
             return audio.Count == 0 ? [] : [GeminiLiveProtocol.ActivityStart(), .. Chunks(), GeminiLiveProtocol.ActivityEnd()];
@@ -517,6 +527,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
             }
         }
 
+        // Accept the whole item first. A later invalid result must not remove a pending call.
+        if (results.Count > 0) _translator.ResultsReady(results.Select(static result => result.CallId));
         await FlushAsync(TakeResults(force: false), [], stops, cancellationToken).ConfigureAwait(false);
     }
 
@@ -1108,9 +1120,10 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                     ClientWebSocket? old = null;
                     try
                     {
-                        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        await _sendLock.WaitAsync(timeout.Token).ConfigureAwait(false);
                         try
                         {
+                            timeout.Token.ThrowIfCancellationRequested();
                             if (Volatile.Read(ref _disposed) == 1)
                             {
                                 // The session was closed during the switch; nobody else will close the new connection.
@@ -1138,7 +1151,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                                     if (options is not null)
                                     {
                                         Options = options;
-                                        if (!Manual)
+                                        if (!Manual && _pendingCommits == 0)
                                         {
                                             // A push-to-talk utterance that was collected but not committed has nobody left to commit it.
                                             _manualAudio.Clear();

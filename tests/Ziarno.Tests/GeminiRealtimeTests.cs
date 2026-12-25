@@ -26,6 +26,96 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class GeminiRealtimeTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Committing_a_buffered_utterance_during_the_switch_to_detection_preserves_the_audio(bool more)
+    {
+        var (changing, release) = (Signal(), Signal());
+        await using var server = ServerWithHeldChange(changing, release);
+        using var provider = Host(server.Port);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos")
+            .CreateSessionAsync(new RealtimeSessionOptions { VoiceActivityDetection = new() { Enabled = false } }, Ct);
+        await session.SendAsync(Chunk(1), Ct);
+        var update = session.SendAsync(
+            new SessionUpdateRealtimeClientMessage(new RealtimeSessionOptions { VoiceActivityDetection = new() { Enabled = true } }), Ct);
+        await changing.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        var later = more ? session.SendAsync(Chunk(2), Ct) : Task.CompletedTask;
+        var commit = session.SendAsync(new InputAudioBufferCommitRealtimeClientMessage(), Ct);
+        release.SetResult();
+        await Task.WhenAll(update, later, commit).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        await WaitUntilAsync(() => Sent(server.Connections[1]).Contains("audioStreamEnd"));
+        List<string> expected = more ? [ChunkText(1), ChunkText(2), "cisza", "audioStreamEnd"] : [ChunkText(1), "cisza", "audioStreamEnd"];
+        Assert.Equal(expected, Sent(server.Connections[1]));
+        Assert.Empty(Sent(server.Connections[0]));
+    }
+
+    [Fact]
+    public async Task A_rejected_result_item_keeps_all_its_calls_pending()
+    {
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            await connection.SendAsync([RecordedCall("a", "b").ToJsonString()], ct);
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        await ReadUntilAsync(session, m => m is ResponseOutputItemRealtimeServerMessage, 1);
+        var rejected = new RealtimeConversationItem(
+            [new FunctionResultContent("a", "discarded"), new FunctionResultContent("absent", "none")], role: ChatRole.Tool);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.SendAsync(new CreateConversationItemRealtimeClientMessage(rejected), Ct));
+        await session.SendAsync(Result("b", "second"), Ct);
+        await session.SendAsync(Result("a", "first"), Ct);
+
+        var sent = await Assert.Single(server.Connections).ReceiveUntilAsync(m => m["toolResponse"] is not null, Ct);
+        Assert.Equal(["b", "a"], sent["toolResponse"]!["functionResponses"]!.AsArray().Select(r => (string?)r!["id"]));
+    }
+
+    [Fact]
+    public void The_first_question_after_resumption_has_its_own_transcript()
+    {
+        var translator = new GeminiLiveTranslator();
+        var previous = FixtureLines("gemini-live-tool-call.jsonl").First(line => line.Contains("inputTranscription", StringComparison.Ordinal));
+        var first = translator.Translate(JsonSerializer.Deserialize<JsonElement>(previous))
+            .OfType<InputAudioTranscriptionRealtimeServerMessage>().First();
+        translator.ConnectionLost();
+
+        var messages = Translate("gemini-live-vad.jsonl", translator);
+
+        var question = messages.OfType<InputAudioTranscriptionRealtimeServerMessage>()
+            .Single(m => m.Type == RealtimeServerMessageType.InputAudioTranscriptionCompleted);
+        Assert.Equal("Ile to jest 2 + 2?", question.Transcription);
+        Assert.NotEqual(first.ItemId, question.ItemId);
+    }
+
+    [Fact]
+    public async Task Cancelling_at_setup_completion_does_not_publish_the_new_socket()
+    {
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.WaitForAsync(1, ct);
+            await connection.SendAsync([FixtureLines("gemini-live-vad.jsonl").First()], ct);
+            await connection.HoldAsync(ct);
+        });
+        var endpoint = new GeminiLiveEndpoint("test", new Uri($"ws://127.0.0.1:{server.Port}/live"),
+            model => "models/" + model, (_, _) => Task.CompletedTask, NoThinking);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var session = new GeminiLiveSession(endpoint, "gemini-3.8-live", new RealtimeSessionOptions(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance)
+        {
+            Observer = root =>
+            {
+                if (root.TryGetProperty("setupComplete", out _)) stop.Cancel();
+            },
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session.ConnectAsync(stop.Token));
+        Assert.True(stop.IsCancellationRequested);
+    }
+
     private static readonly ModelPricing Live = new()
     {
         InputPerMillion = 0.75m, OutputPerMillion = 4.5m, AudioInputPerMillion = 3m, AudioOutputPerMillion = 12m, ImageInputPerMillion = 1m,
@@ -354,6 +444,8 @@ public sealed class GeminiRealtimeTests
         Assert.True(translator.TryGetCallName(call.CallId, out var name, out var cancelled));
         Assert.Equal("pogoda", name);
         Assert.False(cancelled);
+        Assert.True(translator.HasOutstandingCalls);
+        translator.ResultsReady([call.CallId]);
         Assert.False(translator.HasOutstandingCalls);
 
         // The turn with the call ends without speech (with usage); the response with the result is the second turn.
@@ -668,6 +760,7 @@ public sealed class GeminiRealtimeTests
         Assert.Single(messages.OfType<ToolCallsCancelledRealtimeServerMessage>());
         Assert.False(translator.TryGetCallName("call_122739", out _, out _));
         Assert.True(translator.TryGetCallName("call_other", out _, out _));
+        translator.ResultsReady(["call_other"]);
         Assert.False(translator.HasOutstandingCalls);
     }
 

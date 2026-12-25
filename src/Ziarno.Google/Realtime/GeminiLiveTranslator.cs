@@ -286,6 +286,9 @@ internal sealed class GeminiLiveTranslator(string idPrefix = "gemini_")
     {
         var list = new List<RealtimeServerMessage>();
         _interruptedEarly = false;
+        // A partial transcription belongs to the old connection, never to the next utterance.
+        _input.Clear();
+        _inputItemId = null;
         if (ResponseActive || _usage is not null)   // usage without output (thoughts) is billed as well
         {
             _cancelReason ??= "connection_lost";
@@ -352,8 +355,15 @@ internal sealed class GeminiLiveTranslator(string idPrefix = "gemini_")
         lock (_calls)
         {
             cancelled = _cancelledCalls.Contains(callId);
-            _outstanding.Remove(callId);
             return _callNames.TryGetValue(callId, out name!);
+        }
+    }
+
+    public void ResultsReady(IEnumerable<string> callIds)
+    {
+        lock (_calls)
+        {
+            foreach (var id in callIds) _outstanding.Remove(id);
         }
     }
 

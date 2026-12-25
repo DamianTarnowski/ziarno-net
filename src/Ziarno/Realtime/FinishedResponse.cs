@@ -24,9 +24,9 @@ internal static class FinishedResponse
 }
 
 /// <summary>
-/// Messages that a closed provider session has received and nobody has read: they may carry paid usage. The Gemini Live session reports them,
-/// because the usage of an interrupted answer comes only with the end of that answer; in OpenAI the cost always comes first out of its frame, so nothing
-/// is left once the conversation runs. The stream is not read again, because the session of another provider could replay the whole conversation or never end.
+/// Account for messages that a provider session received but the application did not read. Gemini may only then
+/// finish the interrupted response. OpenAI may have queued costs before the settings of a side channel were confirmed.
+/// Only consume the pending queue. Reopening the stream might replay the entire conversation.
 /// </summary>
 internal static class UnreadMessages
 {
