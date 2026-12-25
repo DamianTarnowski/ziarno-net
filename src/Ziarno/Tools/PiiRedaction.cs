@@ -1412,21 +1412,24 @@ public static partial class PiiMasker
         + @"\d{2,3}-\d{3}-(?:\d{3}|\d{2}-\d{2})(?-i:[A-Z]{1,3})\d{0,3}\b)";
     private const string PhoneEnd = @"(?!\d|-(?!" + MonthYear + "))";
     private const string PhoneCurrency = @"(?:z(?:ł|\\+u014[12])(?:oty|ote|otego|otych)?|PLN|EUR|USD|GBP|CHF)(?:netto|brutto)?\b";
-    private const string AmountEnd = @"(?![,.]\d|(?:[ \t\u00A0\u202F]|\\+u(?:0020|00A0|202F)|\\+t)*(?:" + PhoneCurrency
-        + @"|(?:szt(?:uk[ai]?)?|kg|kWh|MWh|km|cm|mm|mg|ml|pcs)\b))";
+    private const string QuantitySuffix = @"(?:[ \t\u00A0\u202F]|\\+u(?:0020|00A0|202F)|\\+t)*(?:" + PhoneCurrency
+        + @"|(?:szt(?:uk[ai]?)?|kg|kWh|MWh|km|cm|mm|mg|ml|pcs)\b)";
+    private const string AmountEnd = @"(?![,.]\d|" + QuantitySuffix + ")";
     private const string BeforeNextGroup = @"(?!(?:[ \u00A0\u202F]|\\+u(?:0020|00A0|202F)(?=\d{3}(?!\d)))(?!(?:\d{2}-\d{3}\b|" + MonthYear
         + @"|(?:19|20)\d{2}-\d{2}-\d{2}(?=\b|T\d{2}:\d{2})|\d{1,2}\.\d{1,2}\.(?:19|20)\d{2}\b))\d)";
 
     private const string DomesticPhone = @"(?<phone>[1-9]\d{2}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{3}"
         + @"|(?:\(0?[1-9]\d\)[ \u00A0\u202F\-]?|[1-9]\d[ \u00A0\u202F\-])\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2})";
 
-    private const string PhoneBeforeNumber = @"(?:(?<=\b(?:tel(?:efon(?:u)?)?|gsm|fax|faks)[.: \t\u00A0\u202F]{0,6})"
-        + @"|(?<![\dA-Za-z+\-])(?<!\d[ \u00A0\u202F])(?<!\b(?:kod|code|sku|id|ref|seria|symbol|nip|pl|pesel)[ .:#\t\u00A0\u202F]{1,6}))"
+    private const string PhoneLabelEnd = @"(?<=\b(?:tel(?:efon(?:u)?)?|gsm|fax|faks)[.: \t\u00A0\u202F]{0,6})";
+    private const string PhoneBeforeNumber = "(?:" + PhoneLabelEnd
+        + @"|(?<![\dA-Za-z+\-])(?<!\d[ \u00A0\u202F])(?<!\b(?:kod|code|sku|id|ref|seria|symbol|nip|(?<!\.)pl|pesel)[ .:#\t\u00A0\u202F]{1,6}))"
         + DomesticPhone;
     private const string ShortNumberAfterPhone = PhoneBeforeNumber + @"(?=[ \u00A0\u202F]\d{1,2}(?!\d|[/\-]\d))";
-    private const string PhoneBeforeDetail = PhoneBeforeNumber + @"(?=[ \u00A0\u202F](?:\d{2}-\d{3}\b|"
+    private const string PhoneBeforeDetail = "(?:" + PhoneBeforeNumber + @"(?=[ \u00A0\u202F](?:\d{2}-\d{3}\b|"
         + MonthYear + @"|(?:0?[1-9]|[12]\d|3[01])[./](?:0?[1-9]|1[0-2])[./](?:19|20)\d{2}\b"
-        + @"|\d{1,2}[.,]\d{1,2}[ \t\u00A0\u202F]*" + PhoneCurrency + "))";
+        + @"|\d{1,2}[.,]\d{1,2}" + QuantitySuffix + "))"
+        + "|" + PhoneLabelEnd + DomesticPhone + @"(?=[ \u00A0\u202F]\d{1,2}[.,]\d{1,2}(?!\d)))";
 
     [GeneratedRegex(@"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")"
         + @"(?:(?<!\d[ \u00A0\u202F])|(?=\(|[1-9]\d{2}-\d{3}-|[1-9]\d-\d{3}-\d{2}-))"

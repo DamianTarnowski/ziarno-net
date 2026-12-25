@@ -9,6 +9,52 @@ namespace Ziarno.Tests;
 public sealed class MaskingBoundariesTests
 {
     [Theory]
+    [InlineData("PL 500 514 014 6", "PL 500 514 014 6")]
+    [InlineData("VAT: PL 500 514 014 6", "VAT: PL 500 514 014 6")]
+    [InlineData("NIP-PL 500 514 014 6", "NIP-PL 500 514 014 6")]
+    [InlineData("NIP: PL 525 000 109 0", "NIP: nip")]
+    [InlineData("PL 525 000 109 0", "nip")]
+    [InlineData("example.PL 601 234 567 12", "example.PL phone 12")]
+    [InlineData("500 514 014 59,00", "pesel,00")]
+    [InlineData("500 514 014 59,00\\tkg", "phone 59,00\\tkg")]
+    public void The_tax_prefix_is_a_word_not_a_domain_suffix(string text, string expected)
+    {
+        var result = PiiMasker.Mask(text, PiiMaskOptions.StrictPrivacy);
+        var display = result.RedactedText.Replace(PiiMasker.PhonePlaceholder, "phone", StringComparison.Ordinal)
+            .Replace(PiiMasker.PeselPlaceholder, "pesel", StringComparison.Ordinal)
+            .Replace(PiiMasker.NipPlaceholder, "nip", StringComparison.Ordinal);
+        Assert.Equal(expected, display);
+    }
+
+    [Theory]
+    [InlineData("firma.pl 601 234 567 12", "firma.pl # 12")]
+    [InlineData("firma.pl 500 514 014 04/2026", "firma.pl # 04/2026")]
+    [InlineData("firma.pl 500 514 014 04.05.2026", "firma.pl # 04.05.2026")]
+    [InlineData("NIP: PL 500 514 014 6", "NIP: PL 500 514 014 6")]
+    [InlineData("NIP#PL 500 514 014 6", "NIP#PL 500 514 014 6")]
+    [InlineData("tel: 500 514 014 59,00", "tel: # 59,00")]
+    [InlineData("tel: 525 000 109 0,50", "tel: # 0,50")]
+    [InlineData("500 514 014 59,5 kg", "# 59,5 kg")]
+    [InlineData("525 000 109 0,50 szt.", "# 0,50 szt.")]
+    [InlineData("500 514 014 59,00\\u00A0z\\u0142", "# 59,00\\u00A0z\\u0142")]
+    [InlineData("500 514 014 59,00\u202Fzł", "# 59,00\u202Fzł")]
+    [InlineData("500 514 014 59,5\u00A0kg", "# 59,5\u00A0kg")]
+    public void The_country_suffix_of_a_domain_is_not_a_tax_label_and_a_price_stays_with_its_unit(string text, string expected)
+    {
+        var result = PiiMasker.Mask(text, PiiMaskOptions.StrictPrivacy);
+        Assert.Equal(expected, result.RedactedText.Replace(PiiMasker.PhonePlaceholder, "#", StringComparison.Ordinal));
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        var plain = session.Protect("doc", text);
+        var json = session.Protect("doc", JsonSerializer.Serialize(new { text }));
+
+        Assert.Equal(expected, Regex.Replace(plain, @"\[\[ZP_[a-z]{20}\]\]", "#"));
+        Assert.Equal(expected, Regex.Replace(JsonElement.Parse(json).GetProperty("text").GetString()!, @"\[\[ZP_[a-z]{20}\]\]", "#"));
+        Assert.Equal(text, session.RestoreText(plain));
+        Assert.Equal(text, JsonElement.Parse(session.RestoreText(json)).GetProperty("text").GetString());
+    }
+
+    [Theory]
     [InlineData("440-514-014-58,100", "pesel,100")]
     [InlineData("440-514-014-58/2026", "pesel/2026")]
     [InlineData("022 101 000 15,100", "pesel,100")]
