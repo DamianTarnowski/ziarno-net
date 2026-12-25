@@ -424,19 +424,8 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     private async Task CommitAsync(CancellationToken cancellationToken)
     {
         List<(byte[] Data, int Rate)> audio = [];
-        // A commit can already be waiting behind another chunk as the connection changes mode.
-        lock (_state) _pendingCommits++;
-        try
-        {
-            await SendEventsAsync(Utterance, cancellationToken, local: () => Manual && (audio = TakeManualAudio()).Count == 0).ConfigureAwait(false);
-        }
-        finally
-        {
-            lock (_state)
-            {
-                if (--_pendingCommits == 0 && !Manual && _manualAudio.Count > 0) Discard();
-            }
-        }
+        await SendEventsAsync(Utterance, cancellationToken, local: () => Manual && (audio = TakeManualAudio()).Count == 0, commit: true)
+            .ConfigureAwait(false);
 
         // The whole utterance goes as one batch under the send semaphore: nothing can get between activityStart and activityEnd, and when the
         // connection is switched, the batch goes entirely over the new one. The mode is the one at the time of sending: the utterance may have waited
@@ -628,7 +617,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
         }
         finally
         {
-            Interlocked.Decrement(ref _settingsChanges);
+            if (Interlocked.Decrement(ref _settingsChanges) == 0) SignalSenders();
         }
     }
 
@@ -664,14 +653,21 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
     /// </param>
     /// <param name="stops">The number of stops when the application gave the message; the current one by default.</param>
     /// <param name="opensTurn">The send includes media that belong to a pending item.</param>
+    /// <param name="commit">A pending commit is ordered with the audio it covers.</param>
     private async Task SendEventsAsync(
-        Func<IReadOnlyList<JsonObject>> current, CancellationToken cancellationToken, Func<bool>? local = null, int? stops = null, bool opensTurn = false)
+        Func<IReadOnlyList<JsonObject>> current, CancellationToken cancellationToken, Func<bool>? local = null, int? stops = null, bool opensTurn = false, bool commit = false)
     {
         var deadline = DateTimeOffset.UtcNow + ReconnectWait;   // together with the wait for the earlier messages
         var before = stops ?? Volatile.Read(ref _stops);
-        await _sendOrder.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var acquired = false;
+        if (commit)
+        {
+            lock (_state) _pendingCommits++;
+        }
         try
         {
+            await _sendOrder.WaitAsync(cancellationToken).ConfigureAwait(false);
+            acquired = true;
             if (local is null || Volatile.Read(ref _settingsChanges) > 0 || !local())
             {
                 await SendInTurnAsync(current, deadline, before, opensTurn, cancellationToken).ConfigureAwait(false);
@@ -679,9 +675,25 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
         }
         finally
         {
-            _sendOrder.Release();
+            // Reset the old buffer before the next chunk enters, including on cancellation.
+            if (commit)
+            {
+                lock (_state)
+                {
+                    if (--_pendingCommits == 0 && !Manual)
+                    {
+                        _manualAudio.Clear();
+                        _manualBytes = 0;
+                    }
+                }
+            }
+
+            if (acquired) _sendOrder.Release();
         }
     }
+
+    private void SignalSenders() =>
+        Interlocked.Exchange(ref _swapped, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
     private async Task SendInTurnAsync(Func<IReadOnlyList<JsonObject>> current, DateTimeOffset deadline, int stops, bool opensTurn, CancellationToken cancellationToken)
     {
@@ -695,7 +707,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
             await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                swapped = _swapped.Task;
+                swapped = Volatile.Read(ref _swapped).Task;
                 held = Volatile.Read(ref _settingsChanges) > 0 || Volatile.Read(ref _holdSends);
                 socket = held ? null : Volatile.Read(ref _socket);
                 if (socket is { State: WebSocketState.Open })
@@ -1234,9 +1246,7 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
 
                             transferred = true;
                             Volatile.Write(ref _holdSends, false);
-                            var swapped = _swapped;
-                            _swapped = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                            swapped.TrySetResult();
+                            SignalSenders();
                         }
                         finally
                         {

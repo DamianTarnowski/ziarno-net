@@ -27,6 +27,75 @@ namespace Ziarno.Tests;
 public sealed class GeminiRealtimeTests
 {
     [Fact]
+    public async Task Grace_for_an_already_started_frame_expires_even_when_the_reader_never_returns()
+    {
+        var blocked = Signal();
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            connection.Hold = blocked.Task;
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port, resumption: false);
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct);
+        await WaitUntilAsync(() => server.Connections.Count == 1 && server.Connections[0].Hold == blocked.Task);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var audio = new DataContent(new byte[8 << 20], "audio/pcm;rate=16000");
+        try
+        {
+            for (var i = 0; i < 30; i++)
+            {
+                var send = session.SendAsync(new InputAudioBufferAppendRealtimeClientMessage(audio), cancel.Token);
+                if (await Task.WhenAny(send, Task.Delay(500, Ct)) == send)
+                {
+                    await send;
+                    continue;
+                }
+
+                await cancel.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send);
+                var following = session.SendAsync(Chunk(3), Ct);
+                var failure = await Assert.ThrowsAsync<LlmException>(() => following.WaitAsync(TimeSpan.FromSeconds(20), Ct));
+                Assert.Equal(LlmErrorKind.Unavailable, failure.Kind);
+                return;
+            }
+
+            Assert.Fail("No send waited for the reader.");
+        }
+        finally
+        {
+            blocked.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task A_cancelled_commit_during_a_settings_switch_keeps_the_following_audio()
+    {
+        var (changing, release) = (Signal(), Signal());
+        await using var server = ServerWithHeldChange(changing, release);
+        using var log = new ResumeLog();
+        using var provider = Host(server.Port, services: s => s.AddLogging(o => o.AddProvider(log)));
+        await using var session = await provider.GetRequiredService<IZiarno>().Realtime("glos")
+            .CreateSessionAsync(new RealtimeSessionOptions { VoiceActivityDetection = new() { Enabled = false } }, Ct);
+        await session.SendAsync(Chunk(1), Ct);
+        var update = session.SendAsync(new SessionUpdateRealtimeClientMessage(
+            new RealtimeSessionOptions { VoiceActivityDetection = new() { Enabled = true } }), Ct);
+        await changing.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        using var canceled = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var commit = session.SendAsync(new InputAudioBufferCommitRealtimeClientMessage(), canceled.Token);
+        var next = session.SendAsync(Chunk(2), Ct);
+        log.OnResume = canceled.Cancel;
+        release.SetResult();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => commit);
+        await Task.WhenAll(update, next).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await session.SendAsync(Chunk(3), Ct);
+
+        await WaitUntilAsync(() => Sent(server.Connections[1]).Contains(ChunkText(3)));
+        Assert.Equal([ChunkText(2), ChunkText(3)], Sent(server.Connections[1]));
+    }
+
+    [Fact]
     public async Task Settings_queued_behind_a_planned_switch_precede_later_messages()
     {
         var confirm = Signal();

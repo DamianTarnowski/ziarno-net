@@ -9,6 +9,26 @@ namespace Ziarno.Tests;
 public sealed class BudgetTests
 {
     [Theory]
+    [InlineData(30)]
+    [InlineData(8)]
+    public async Task A_clock_adjustment_after_midnight_does_not_lose_an_open_charge(int day)
+    {
+        var before = new DateTimeOffset(2026, 11, day, 23, 59, 59, TimeSpan.Zero);
+        var clock = new Clock(before);
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantMonthly: 5m), clock);
+        var open = await budget.ReserveAsync(Request(0m) with { CostUnknown = true, TimeToLive = TimeSpan.FromSeconds(1) }, Ct);
+        clock.Now = before.AddSeconds(3);
+        await budget.SettleAsync(await budget.ReserveAsync(Request(1m), Ct), 1m, Ct);
+        clock.Now = before;
+
+        await budget.SettleAsync(open, 2m, Ct);
+        clock.Now = before.AddSeconds(5);
+
+        Assert.Equal((3m, 3m), budget.Spent("firma-a"));
+        Assert.Equal((3m, 3m), budget.Spent("firma-a", "user:1"));
+    }
+
+    [Theory]
     [InlineData(30, true, true)]
     [InlineData(30, true, false)]
     [InlineData(30, false, false)]

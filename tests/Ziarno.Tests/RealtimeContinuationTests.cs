@@ -15,6 +15,131 @@ namespace Ziarno.Tests;
 public sealed class RealtimeContinuationTests
 {
     [Theory]
+    [InlineData("USD", "EUR")]
+    [InlineData(null, "EUR")]
+    [InlineData("USD", null)]
+    public void Voice_subtotals_preserve_the_currency_they_were_reported_in(string? first, string? next)
+    {
+        var start = DateTimeOffset.UtcNow;
+        var earlier = new RealtimeSessionInfo("voice", "a", "provider", "first", first, start);
+        earlier.Add(0.5m, true, 10, 20, "USD");
+        earlier.Add(0.1m, false, 5, 0, "EUR");
+        var carried = new RealtimeSessionInfo("voice", "b", "provider", "next", next, start);
+
+        carried.Continue(earlier);
+        carried.Add(0.2m, true, 5, 30, "EUR");
+
+        Assert.Equal(0.50m, carried.CostByCurrency["USD"]);
+        Assert.Equal(0.30m, carried.CostByCurrency["EUR"]);
+        Assert.Equal(0.10m, earlier.CostByCurrency["EUR"]);
+        Assert.Equal(next == "EUR" ? 0.30m : 0m, carried.Cost);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Closing_while_the_sideband_reader_holds_a_message_counts_usage_once(bool early)
+    {
+        var lines = Recording();
+        var created = lines.Single(line => JsonNode.Parse(line)!["type"]!.GetValue<string>() == "response.created");
+        var done = lines.Single(line => JsonNode.Parse(line)!["type"]!.GetValue<string>() == "response.done");
+        var updated = lines.Single(line => JsonNode.Parse(line)!["type"]!.GetValue<string>() == "session.updated");
+        await using var server = new FaultyProvider(FaultyReply.WebSocket([created, done, updated], afterClientMessages: 1), FaultyReply.Status(200));
+        var sink = new Sink();
+        await using var host = Host([server], sink: sink);
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(
+            new ZiarnoRealtimeSessionOptions { CallId = "rtc_1" }, Ct);
+        await using (session)
+        {
+            await foreach (var message in session.GetStreamingResponseAsync(Ct))
+            {
+                if (message.Type != (early ? RealtimeServerMessageType.ResponseCreated : RealtimeServerMessageType.ResponseDone)) continue;
+                await session.DisposeAsync();
+                break;
+            }
+        }
+
+        Assert.True(Assert.Single(sink.Records).Cost > 0);
+    }
+
+    [Theory]
+    [InlineData("idle")]
+    [InlineData("speaking")]
+    [InlineData("finished")]
+    public async Task The_session_deadline_leaves_a_single_unknown_cost_only_for_an_unfinished_answer(string stage)
+    {
+        var lines = Recording();
+        var last = stage switch
+        {
+            "idle" => "session.updated",
+            "speaking" => "response.output_audio.delta",
+            _ => "response.done",
+        };
+        var until = lines.FindIndex(l => JsonNode.Parse(l)!["type"]!.GetValue<string>() == last);
+        Assert.True(until > 0);
+        await using var provider = new FaultyProvider(FaultyReply.WebSocket(lines.Take(until + 1)));
+        var sink = new Sink();
+        var time = new VoiceDeadline();
+        await using var host = Host([provider], o => o.Realtime.Tasks["voice"].MaxSessionSeconds = 3600, sink, time);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: limit.Token);
+        var ended = false;
+        await using (session)
+        {
+            await foreach (var message in session.GetStreamingResponseAsync(limit.Token))
+            {
+                var trigger = stage switch
+                {
+                    "idle" => ZiarnoRealtimeMessageTypes.SessionUpdated,
+                    "speaking" => RealtimeServerMessageType.OutputAudioDelta,
+                    _ => RealtimeServerMessageType.ResponseDone,
+                };
+                if (message.Type == trigger) time.Expire();
+                if (message is RealtimeSessionEndedMessage end)
+                {
+                    Assert.Equal(RealtimeEndReason.MaxDuration, end.Reason);
+                    ended = true;
+                }
+            }
+        }
+
+        Assert.True(ended);
+        if (stage == "idle")
+        {
+            Assert.Empty(sink.Records);
+            return;
+        }
+
+        var record = Assert.Single(sink.Records);
+        Assert.Equal("realtime", record.Operation);
+        if (stage == "speaking")
+        {
+            Assert.False(record.Success);
+            Assert.Equal(LlmErrorKind.Timeout, record.Error);
+            Assert.Equal(UsageTokenSource.Unknown, record.TokenSource);
+            Assert.Null(record.Cost);
+        }
+        else
+        {
+            Assert.True(record.Success);
+            Assert.True(record.Cost > 0);
+        }
+    }
+
+    private sealed class VoiceDeadline : TimeProvider
+    {
+        private Action? _expire;
+        public void Expire() => _expire!();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (dueTime > TimeSpan.FromMinutes(45)) _expire = () => callback(state);
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
+    }
+
+    [Theory]
     [InlineData("PLN")]
     [InlineData("usd")]
     public async Task The_voice_total_includes_only_charges_in_its_currency(string currency)
@@ -145,10 +270,11 @@ public sealed class RealtimeContinuationTests
         [.. File.ReadLines(Path.Combine(AppContext.BaseDirectory, "Fixtures", "realtime-text-mini.jsonl")).Where(line => line.Length > 0)];
 
     /// <summary>Task "voice" with the models rt1, rt2…, each at its own provider.</summary>
-    private static ServiceProvider Host(IReadOnlyList<FaultyProvider> servers, Action<ZiarnoOptions>? configure = null, ILlmUsageSink? sink = null)
+    private static ServiceProvider Host(IReadOnlyList<FaultyProvider> servers, Action<ZiarnoOptions>? configure = null, ILlmUsageSink? sink = null, TimeProvider? time = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
+        if (time is not null) services.AddSingleton(time);
         if (sink is not null)
         {
             services.AddSingleton(sink);

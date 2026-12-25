@@ -357,6 +357,13 @@ public sealed class RealtimeSessionInfo
             (_cost, _responses, _inputTokens, _outputTokens) = (previous._cost, previous._responses, previous._inputTokens, previous._outputTokens);
             (_turns, _resumptions) = (previous.Turns, previous.Resumptions);
             _otherCosts = previous._otherCosts is null ? null : new(previous._otherCosts, StringComparer.OrdinalIgnoreCase);
+            if (!string.Equals(Currency, previous.Currency, StringComparison.OrdinalIgnoreCase))
+            {
+                if (previous.Currency is { } old && _cost != 0m)
+                    (_otherCosts ??= new(StringComparer.OrdinalIgnoreCase))[old] = _cost;
+                _cost = Currency is not null && _otherCosts is not null && _otherCosts.Remove(Currency, out var current) ? current : 0m;
+            }
+
             AiOperation ??= previous.AiOperation;
         }
     }
@@ -365,7 +372,7 @@ public sealed class RealtimeSessionInfo
     {
         lock (_lock)
         {
-            if (currency is null || Currency is null || string.Equals(currency, Currency, StringComparison.OrdinalIgnoreCase))
+            if (currency is null || string.Equals(currency, Currency, StringComparison.OrdinalIgnoreCase))
             {
                 _cost += cost;
             }

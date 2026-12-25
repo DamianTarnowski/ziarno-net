@@ -574,6 +574,11 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
                 if (request is { CostUnknown: true, EstimatedCost: 0m })
                 {
                     var (day, month) = Periods();
+                    if (string.CompareOrdinal(day, _currentDay) < 0)
+                    {
+                        day = _currentDay;
+                        month = day[..7];
+                    }
                     if (string.CompareOrdinal(day, state.Entries[0].Key.Period) > 0)
                     {
                         // The reservation only held the currency. The charge belongs to the day of the response.

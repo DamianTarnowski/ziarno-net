@@ -217,6 +217,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
     /// <summary>Details of the budget that ended the session; they go to <see cref="RealtimeSessionEndedMessage.Budget"/>.</summary>
     private BudgetExceededDetails? _budgetExceeded;
     private long _responseStarted;
+    private bool _awaitingUsage;
     private string? _startedResponse = "";   // id of the last response whose start was handed over; null when it had none
     private int _disposed;
     private RealtimeServerMessage? _settled;   // the end of a response settled ahead of its calls and not handed over yet
@@ -612,6 +613,36 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
             }
         }
 
+        if (_awaitingUsage && _info.EndReason == RealtimeEndReason.MaxDuration)
+        {
+            // The deadline cut off an active response. Missing usage does not imply a zero charge.
+            try
+            {
+                using var operation = AiOperationScope.Restore(_info.AiOperation);
+                UsageScope.MarkCostIncomplete();
+                await _reporter.ReportAsync(new LlmUsageRecord
+                {
+                    AiOperation = _info.AiOperation,
+                    Task = _route.Task,
+                    Model = _candidate.ModelAlias,
+                    Provider = _candidate.Provider,
+                    ProviderModelId = _candidate.ModelId,
+                    Operation = "realtime",
+                    Streaming = true,
+                    Success = false,
+                    Error = LlmErrorKind.Timeout,
+                    TokenSource = UsageTokenSource.Unknown,
+                    Currency = _candidate.Pricing?.Currency,
+                    Duration = _time.GetElapsedTime(_responseStarted),
+                    Timestamp = _time.GetUtcNow(),
+                }, CancellationToken.None, _payer, exactPayer: true).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogDisposeFailed(_logger, _route.Task, ex.Message);
+            }
+        }
+
         var open = Interlocked.Exchange(ref _reservation, null);
         if (open is null && _owed > 0 && _budget is not null)
         {
@@ -742,6 +773,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         {
             _responseStarted = _time.GetTimestamp();
             _startedResponse = (message as ResponseCreatedRealtimeServerMessage)?.ResponseId;
+            _awaitingUsage = _settled is not ResponseCreatedRealtimeServerMessage paid || paid.ResponseId != _startedResponse;
             return (null, null);
         }
 
@@ -756,6 +788,11 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         // A conversation turn = a model response. A response with a tool call (also with a spoken "let me check") is a step of the same turn,
         // which ends with the response that uses the result, also when the call did not run. A failed response (status failed — provider error)
         // does not consume the limit.
+        if (message is ResponseCreatedRealtimeServerMessage result && result.Type == RealtimeServerMessageType.ResponseDone)
+        {
+            _awaitingUsage = _awaitingUsage && result.Usage is null && result.Status != "failed" && _deadline.IsCancellationRequested;
+        }
+
         var turnEnded = message is ResponseCreatedRealtimeServerMessage finished
             && message.Type == RealtimeServerMessageType.ResponseDone
             && finished.Status != "failed"
