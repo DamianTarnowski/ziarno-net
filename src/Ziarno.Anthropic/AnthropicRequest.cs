@@ -46,8 +46,9 @@ internal static partial class AnthropicRequest
         }
 
         var overrides = RawRequest.Read(options, client, settings.ProviderName, model, new JsonObject { ["model"] = model }, stream);
-        var serverTools = overrides?["tools"] is { } rawTools
-            ? rawTools is JsonArray list && list.Any(t => Str(t?["type"]) is { } type && type != "custom")
+        var replacesTools = overrides?.ContainsKey("tools") == true;
+        var serverTools = replacesTools
+            ? overrides!["tools"] is JsonArray list && list.OfType<JsonObject>().Any(t => Str(t["type"]) is { } type && type != "custom")
             : options?.Tools?.Any(static t => t is HostedWebSearchTool) == true;
         var system = new List<string>();
         var instructionsPart = -1;
@@ -61,7 +62,7 @@ internal static partial class AnthropicRequest
         var cacheTtl = ResolvePromptCacheTtl(options, settings);
         var promptCaching = settings.PromptCaching && !IsPromptCacheOff(options);
         var turns = new JsonArray();
-        var toolChanges = ToolChanges.For(options, model);
+        var toolChanges = replacesTools ? null : ToolChanges.For(options, model);
         foreach (var message in ToolResultTurns.Separate(messages))
         {
             if (message.Role == ChatRole.System || message.Role.Value == "developer")
@@ -139,7 +140,14 @@ internal static partial class AnthropicRequest
         body["messages"] = turns;
         if (options is not null)
         {
-            ApplyTools(options, body, model, settings, strictDemoted, budget, strictReport, output["format"]?["schema"], strictWeightBudget, toolChanges);
+            if (!replacesTools)
+            {
+                ApplyTools(options, body, model, settings, strictDemoted, budget, strictReport, output["format"]?["schema"], strictWeightBudget, toolChanges);
+            }
+            else if (overrides!["tools"] is JsonArray { Count: > 0 })
+            {
+                ApplyToolChoice(options, body, model);
+            }
             // Thinking works only with tool_choice "auto" or "none", and the forced tool matters more than the summary.
             if (options.Reasoning?.Output is ReasoningOutput.Summary or ReasoningOutput.Full && Str(body["tool_choice"]?["type"]) is not ("any" or "tool"))
             {
@@ -227,6 +235,12 @@ internal static partial class AnthropicRequest
 
                 body[key] = value?.DeepClone();
             }
+        }
+
+        if (replacesTools && body["tools"] is JsonArray supplied)
+        {
+            var format = (body["output_config"] as JsonObject)?["format"] as JsonObject;
+            ApplyRawToolBudget(supplied, options!, model, format?["schema"], strictReport, strictWeightBudget);
         }
 
         return body;
@@ -977,7 +991,60 @@ internal static partial class AnthropicRequest
         }
 
         body["tools"] = array;
+        ApplyToolChoice(options, body, model);
+    }
 
+    // The application replaces the whole catalog. Keep its explicit settings on the first attempt. On recovery
+    // remove only strict flags, and only from the copy going on the wire.
+    private static void ApplyRawToolBudget(JsonArray tools, ChatOptions options, string model, JsonNode? format,
+        StrictComplexityReport? report, Func<string, int?>? weightBudget)
+    {
+        if (report is null && weightBudget is null) return;
+
+        var priority = PriorityNames(options.AdditionalProperties?.TryGetValue(ZiarnoKeys.StrictToolPriority, out var raw) == true ? raw : null);
+        var strict = tools.OfType<JsonObject>()
+            .Where(tool => tool["strict"]?.GetValueKind() == JsonValueKind.True && Str(tool["name"]) is { Length: > 0 })
+            .Select(tool => (Tool: tool, Name: Str(tool["name"])!, Weight: AnthropicStrictGrammar.Weight(tool["input_schema"])))
+            .ToList();
+        if (strict.Count == 0) return;
+
+        var ranked = strict.Select(item => (item.Tool, item.Name, item.Weight, Priority: priority.IndexOf(item.Name)))
+            .OrderBy(item => item.Priority < 0 ? int.MaxValue : item.Priority)
+            .ThenBy(item => item.Weight)
+            .ThenBy(item => item.Name, StringComparer.Ordinal)
+            .ToArray();
+        var catalog = ranked.Select(item => (item.Name, (JsonNode?)item.Tool["input_schema"]))
+            .Prepend(("|raw", null)).Append(("|all", tools));
+        var fingerprint = AnthropicStrictGrammar.Fingerprint(model, catalog, format, 0);
+        var allowed = weightBudget?.Invoke(fingerprint);
+        var used = 0;
+        var priorityUsed = 0;
+        var over = false;
+        foreach (var item in ranked)
+        {
+            if (allowed is { } cap && (over || used + item.Weight > cap))
+            {
+                over = true;
+                item.Tool.Remove("strict");
+                report?.GrammarDemoted.Add(item.Name);
+            }
+            else
+            {
+                used += item.Weight;
+                if (item.Priority >= 0) priorityUsed += item.Weight;
+            }
+        }
+
+        if (report is null) return;
+        report.Fingerprint = fingerprint;
+        report.WeightBudget = allowed;
+        report.StrictWeight = used;
+        report.PriorityWeight = priorityUsed;
+        report.StrictTools.AddRange(strict.Where(item => item.Tool.ContainsKey("strict")).Select(item => item.Name));
+    }
+
+    private static void ApplyToolChoice(ChatOptions options, JsonObject body, string model)
+    {
         var noForced = AnthropicModels.RejectsForcedToolChoice(model);
         JsonObject? choice = options.ToolMode switch
         {

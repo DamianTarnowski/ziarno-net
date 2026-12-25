@@ -74,6 +74,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - `InMemoryToolDraftStore.Save` refuses to replace an executed draft, including a write recorded with `SaveExecuted` or `MarkExecuted`.
 
+- Claude grammar recovery and usage reports follow the actual `tools` array supplied through `RawRepresentationFactory`. With raw request options and no configured tools, calls return to the application in one round.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

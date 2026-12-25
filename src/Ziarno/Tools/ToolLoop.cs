@@ -611,7 +611,9 @@ internal sealed partial class ToolLoopChatClient : FunctionInvokingChatClient
         var onDemand = OnDemandToolSession.From(options);
         var extraNonFunctions = onDemand?.ExtractExtraNonFunctionTools(options?.Tools);
         var effectiveTools = onDemand is not null ? onDemand.AllTools : options?.Tools;
-        var declarationsOnly = DeclarationsOnly(effectiveTools);
+        // Raw requests can supply their own tool declarations. With no executable catalog the application handles the call.
+        var declarationsOnly = DeclarationsOnly(effectiveTools) || (options?.RawRepresentationFactory is not null
+            && effectiveTools is not { Count: > 0 } && AdditionalTools?.Any(static tool => tool is AIFunction) != true);
         var done = history.SelectMany(static m => m.Contents).OfType<FunctionResultContent>().Select(static r => r.CallId).ToHashSet(StringComparer.Ordinal);
         var state = new ToolTurnState(
             SettingsFor(options),

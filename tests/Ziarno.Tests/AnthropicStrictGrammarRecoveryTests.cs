@@ -18,6 +18,72 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class AnthropicStrictGrammarRecoveryTests
 {
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Raw_strict_tools_take_part_in_recovery_and_keep_the_application_catalog(bool withTypedTools, bool streaming)
+    {
+        var request = new JsonObject
+        {
+            ["tools"] = new JsonArray(
+                new JsonObject { ["name"] = "read", ["strict"] = true, ["input_schema"] = JsonNode.Parse(Strings("a", "b", "c").GetRawText()) },
+                new JsonObject { ["name"] = Writes[0], ["strict"] = true, ["input_schema"] = JsonNode.Parse(Strings("pozycja", "ilosc", "uzasadnienie").GetRawText()) },
+                new JsonObject { ["name"] = "extra", ["input_schema"] = JsonNode.Parse(Strings("a").GetRawText()) }),
+        };
+        var original = request.ToJsonString();
+        var options = new ChatOptions
+        {
+            Tools = withTypedTools ? [Tool("replaced")] : null,
+            RawRepresentationFactory = _ => request,
+            AdditionalProperties = new() { [ZiarnoKeys.StrictToolPriority] = new[] { Writes[0] } },
+        };
+        await using var server = new FaultyProvider(TooLarge(), FaultyReply.FromFile(FixturePath(streaming ? "anthropic-strict-tool-use.sse" : "anthropic-strict-tool-use.json")),
+            FaultyReply.FromFile(FixturePath(streaming ? "anthropic-strict-tool-use.sse" : "anthropic-strict-tool-use.json")));
+        await using var host = Services(server);
+        var chat = host.GetRequiredService<IZiarno>().Chat();
+
+        Task<ChatResponse> Ask(string question) => streaming
+            ? chat.GetStreamingResponseAsync(question, options, Ct).ToChatResponseAsync(Ct)
+            : chat.GetResponseAsync(question, options, Ct);
+        var reply = await Ask("Try the requested change.");
+        await Ask("Repeat.");
+
+        Assert.Contains(reply.Messages.SelectMany(m => m.Contents), item => item is FunctionCallContent call && call.Name == Writes[0]);
+
+        Assert.Equal(3, server.Requests.Count);
+        Assert.Equal(["read", Writes[0]], Strict(Body(server, 0)));
+        Assert.Equal([Writes[0]], Strict(Body(server, 1)));
+        Assert.Equal([Writes[0]], Strict(Body(server, 2)));
+        Assert.Equal(["read", Writes[0], "extra"], Body(server, 1)["tools"]!.AsArray().Select(t => (string?)t!["name"]));
+        Assert.Equal(1, reply.Usage?.AdditionalCounts?.GetValueOrDefault(ZiarnoKeys.StrictGrammarRetries));
+        Assert.Equal(1, reply.Usage?.AdditionalCounts?.GetValueOrDefault(ZiarnoKeys.StrictGrammarDemotedTools));
+        Assert.Equal(original, request.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("null")]
+    [InlineData("""[{"name":"lookup","input_schema":{"type":"object"},"strict":false}]""")]
+    public void Replacing_the_catalog_does_not_report_discarded_strict_tools(string raw)
+    {
+        using var client = new AnthropicChatClient(Claude, null!);
+        var report = new StrictComplexityReport();
+        var options = new ChatOptions
+        {
+            ModelId = Model,
+            Tools = [Tool("discarded")],
+            RawRepresentationFactory = _ => new JsonObject { ["tools"] = JsonNode.Parse(raw) },
+        };
+
+        _ = AnthropicRequest.Build([new ChatMessage(ChatRole.User, "Read.")], options, Claude, false, false, client, strictReport: report);
+
+        Assert.Empty(report.StrictTools);
+        Assert.Null(report.Fingerprint);
+        Assert.Equal(0, report.StrictWeight);
+    }
+
     private const string Model = "claude-haiku-5-5";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
