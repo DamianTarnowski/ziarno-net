@@ -1061,12 +1061,17 @@ namespace Ziarno.Agents
                 if (await WithinAsync(SaveCheckpointAsync(run, checkpoint, limit.Token), limit.Token).ConfigureAwait(false) is not null)
                     return;
                 var stored = await WithinAsync(_store.GetAsync(run.Tenant, run.RunId, limit.Token), limit.Token).ConfigureAwait(false);
-                if (stored is { ActiveToolCall: { } marker, Status: AgentRunStatus.Running } && stored.LeaseFence == fence
+                if (stored is { ActiveToolCall: { } marker, Status: AgentRunStatus.Running }
                     && stored.Version == run.Version + 1 && marker.ExecutionId == unconfirmedExecution
-                    && marker.CallId == call.CallId && marker.ToolName == call.ToolName)
+                    && marker.CallId == call.CallId && marker.ToolName == call.ToolName && marker.ArgumentsJson == call.ArgumentsJson)
                 {
-                    await WithinAsync(SaveCheckpointAsync(stored, checkpoint with { ExpectedVersion = stored.Version }, limit.Token),
-                        limit.Token).ConfigureAwait(false);
+                    if (stored.LeaseFence == fence && await WithinAsync(
+                        SaveCheckpointAsync(stored, checkpoint with { ExpectedVersion = stored.Version }, limit.Token),
+                        limit.Token).ConfigureAwait(false) is not null) return;
+
+                    // The reply may have been lost for longer than the lease, without anyone taking over the step.
+                    if (stored.LeaseFence == fence || stored.LeaseFence == Guid.Empty)
+                        await ClearUnusedMarkerAsync(stored, checkpoint).ConfigureAwait(false);
                 }
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -1089,6 +1094,7 @@ namespace Ziarno.Agents
                 SaveTimeout, limit.Token), limit.Token).ConfigureAwait(false);
             if (lease is null) return;
 
+            var release = true;
             try
             {
                 var current = lease.Run;
@@ -1098,15 +1104,22 @@ namespace Ziarno.Agents
                     || marker.CallId != original.CallId || marker.ToolName != original.ToolName
                     || marker.ArgumentsJson != original.ArgumentsJson || marker.IsApprovedWrite != original.IsApprovedWrite) return;
 
+                // A late save still needs this lease. If the reply is lost, the lease expires on its own after ten seconds.
+                release = false;
                 await WithinAsync(SaveCheckpointAsync(current, checkpoint with
                 {
                     ExpectedVersion = current.Version,
                     LeaseFence = lease.Fence,
                 }, limit.Token), limit.Token).ConfigureAwait(false);
+                release = true;
             }
             finally
             {
-                await WithinAsync(_store.ReleaseLeaseAsync(run.Tenant, run.RunId, lease.Fence, limit.Token), limit.Token).ConfigureAwait(false);
+                if (release)
+                {
+                    using var finish = new CancellationTokenSource(SaveTimeout, _time);
+                    await WithinAsync(_store.ReleaseLeaseAsync(run.Tenant, run.RunId, lease.Fence, finish.Token), finish.Token).ConfigureAwait(false);
+                }
             }
         }
 
@@ -1294,11 +1307,11 @@ namespace Ziarno.Agents
                     limit => _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, limit)).ConfigureAwait(false);
                 if (journalOutcome.TerminalResult is not null)
                 {
+                    if (journalOutcome.NotStarted && journalOutcome.TerminalResult.Value.LeaseLost)
+                        await UnmarkToolCallAsync(run, fence, call, null, callerCt, lostLease: true).ConfigureAwait(false);
                     await FinishJournalAsync(run, call, limit => journalOutcome.NotStarted
                         ? _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, limit)
                         : _toolJournal.MarkUncertainAsync(run.Tenant, activeCall.ExecutionId, journalFence, ToolExecutionFailure.Canceled, limit)).ConfigureAwait(false);
-                    if (journalOutcome.NotStarted && journalOutcome.TerminalResult.Value.LeaseLost)
-                        await UnmarkToolCallAsync(run, fence, call, null, callerCt, lostLease: true).ConfigureAwait(false);
                     return GuardedToolExecution.Stop(run, journalOutcome.TerminalResult.Value);
                 }
 
@@ -2399,6 +2412,7 @@ namespace Ziarno.Agents
         private async Task<AgentRunRecord?> MarkToolCallStartedAsync(
             AgentRunRecord run, Guid fence, AgentRunActiveToolCall call, DateTimeOffset extendUntil, CancellationToken callerCt)
         {
+            callerCt.ThrowIfCancellationRequested();
             using var saveCts = new CancellationTokenSource(SaveWindow, _time);
             using var storeCts = CancellationTokenSource.CreateLinkedTokenSource(callerCt, saveCts.Token);
             try
