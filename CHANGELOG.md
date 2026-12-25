@@ -40,6 +40,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - A price in parentheses after a quoted name keeps its positive sign. Small negative amounts and temperatures are checked even after a word. Opening a new English quote no longer extends a Polish quotation. A tall heading does not merge adjacent text rows into one highlight.
 
+- While the in-memory budget still holds an expired reservation, it checks the payer on restoration. Anonymization retains the tenant association without restoring user counters.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

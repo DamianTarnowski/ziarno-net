@@ -10,6 +10,51 @@ public sealed class BudgetTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    [Theory]
+    [InlineData("user:1", "firma-b", "user:1")]
+    [InlineData("user:1", "firma-a", "user:2")]
+    [InlineData("user:1", "firma-a", null)]
+    [InlineData(null, "firma-b", null)]
+    [InlineData(null, "firma-a", "user:1")]
+    public async Task Releasing_an_expired_reservation_does_not_change_its_payer(string? originalUser, string tenant, string? user)
+    {
+        var time = new Clock(new DateTimeOffset(2026, 5, 4, 8, 0, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m), time);
+        ILlmBudget budget = memory;
+        var request = Request(1.50m, "firma-a", originalUser) with { TimeToLive = TimeSpan.FromMinutes(15) };
+        var state = budget.ExportDurableState(await budget.ReserveAsync(request, Ct))!;
+        time.Now += TimeSpan.FromHours(3);
+        Assert.Equal(0m, memory.Spent("firma-a").Today);
+
+        Assert.Null(budget.RestoreDurableReservation(Request(1.50m, tenant, user), state));
+
+        var restored = Assert.IsType<BudgetReservation>(budget.RestoreDurableReservation(request, state));
+        Assert.Equal(BudgetSettlement.SettledWithoutReservation, await budget.SettleDurableAsync(restored, 0.30m, Ct));
+        Assert.Equal((0.30m, 0m), (memory.Spent("firma-a").Today, memory.Spent("firma-b").Today));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Anonymized_expired_handles_still_belong_to_the_original_tenant(bool eraseFirst)
+    {
+        var time = new Clock(new DateTimeOffset(2026, 5, 4, 8, 0, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m), time);
+        ILlmBudget budget = memory;
+        var request = Request(1.50m) with { TimeToLive = TimeSpan.FromMinutes(15) };
+        var state = budget.ExportDurableState(await budget.ReserveAsync(request, Ct))!;
+        if (eraseFirst) memory.AnonymizeUser("firma-a", "user:1");
+        time.Now += TimeSpan.FromHours(3);
+        Assert.Equal(0m, memory.Spent("firma-a").Today);
+        if (!eraseFirst) memory.AnonymizeUser("firma-a", "user:1");
+
+        Assert.Null(budget.RestoreDurableReservation(Request(1.50m, "firma-b"), state));
+        var restored = Assert.IsType<BudgetReservation>(budget.RestoreDurableReservation(request, state));
+        await budget.SettleDurableAsync(restored, 0.30m, Ct);
+        Assert.Equal(0.30m, memory.Spent("firma-a").Today);
+        Assert.Equal(0m, memory.Spent("firma-a", "user:1").Today);
+    }
+
     private sealed class Clock(DateTimeOffset now) : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = now;

@@ -538,7 +538,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
     private const int SettledMemory = 16_384;
     private readonly HashSet<Guid> _settledIds = [];
     private readonly Queue<Guid> _settledOrder = new();
-    private readonly Dictionary<Guid, (string Tenant, string? User)> _expired = [];   // reservations given back; the user is null once deleted
+    private readonly Dictionary<Guid, (string Tenant, string? User, bool Anonymized)> _expired = [];   // reservations given back; the user is null once deleted
 
     private (BudgetSettlement Settlement, IReadOnlyList<BudgetThresholdCrossing>? Crossings) Settle(
         BudgetReservation reservation, decimal actualCost, BudgetLimits? restoredLimits = null)
@@ -780,6 +780,13 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             {
                 return null;
             }
+
+            // Expiry releases the estimate, not the payer association. Erasure removes the user but leaves the tenant.
+            if (_expired.TryGetValue(id, out var expired) && (expired.Tenant != request.Subject.Tenant
+                || (!expired.Anonymized && expired.User != request.Subject.User)))
+            {
+                return null;
+            }
         }
 
         var day = parts[1];
@@ -827,7 +834,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
 
             foreach (var (id, expired) in _expired.Where(r => r.Value.User == user && (tenant is null || BudgetTier.BelongsTo(r.Value.Tenant, tenant))).ToList())
             {
-                _expired[id] = (expired.Tenant, null);
+                _expired[id] = (expired.Tenant, null, true);
             }
 
             // Inside _lock (after removing from _spent): a later Settle sees that the user key is missing and does not add it to the monitor again.
@@ -951,10 +958,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             if (active.Reservation is { State: InMemoryState { Durable: true } state, Request: var request })
             {
                 _activeReservations.Remove(id);
-                if (request.Subject.User is not null)
-                {
-                    _expired[id] = (active.Tenant, active.User);
-                }
+                _expired[id] = (active.Tenant, active.User, active.User is null && request.Subject.User is not null);
 
                 Apply(state, -Math.Max(0, request.EstimatedCost), 0m, request.Subject, request.Currency, trackAlerts: false, null,
                     withUser: active.User is not null, closesUnknown: request.CostUnknown);
