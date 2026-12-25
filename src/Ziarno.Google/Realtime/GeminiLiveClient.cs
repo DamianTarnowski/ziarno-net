@@ -1286,6 +1286,11 @@ internal sealed partial class GeminiLiveSession : IRealtimeClientSession
                 }
             }
         }
+        catch (Exception ex) when (cancellationToken.IsCancellationRequested && ex is WebSocketException or ObjectDisposedException)
+        {
+            // A cancellation that hit the end of the previous receive broke the socket only after it. It is still a cancellation, not a provider failure.
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);

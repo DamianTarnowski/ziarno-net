@@ -2655,6 +2655,50 @@ public sealed class GeminiRealtimeTests
         Assert.Single(usage.Records, r => r.Operation == "realtime");
     }
 
+    /// <summary>
+    /// The app cancels reading just after the socket broke. Nothing is resumed for a reader that has left; the next one finds the broken
+    /// connection and resumes the conversation. The usage received before the cancellation is billed once.
+    /// </summary>
+    [Fact]
+    public async Task Reader_cancelled_on_a_broken_connection_leaves_the_resumption_to_the_next_one()
+    {
+        var handle = FixtureLines("gemini-live-vad.jsonl").First(l => l.Contains("sessionResumptionUpdate", StringComparison.Ordinal));
+        await using var server = new ReplayServer(async (connection, ct) =>
+        {
+            await connection.ReplyToSetupAsync(ct);
+            var usage = connection.Index == 0 ? ",\"usageMetadata\":{\"promptTokenCount\":100,\"totalTokenCount\":100}" : "";
+            await connection.SendAsync([handle, "{\"serverContent\":{\"modelTurn\":{\"parts\":[{\"text\":\"ok\"}]}}" + usage + "}"], ct);
+            await connection.HoldAsync(ct);
+        });
+        using var provider = Host(server.Port);
+        using var usage = UsageScope.Begin();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using (var session = await provider.GetRequiredService<IZiarno>().Realtime("glos").CreateSessionAsync(cancellationToken: Ct))
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            {
+                await foreach (var message in session.GetStreamingResponseAsync(stop.Token))
+                {
+                    if (message.Type == RealtimeServerMessageType.OutputTextDelta)
+                    {
+                        ((GeminiLiveSession)session.GetService(typeof(GeminiLiveSession))!).DropConnectionForTest();
+                        await stop.CancelAsync();
+                    }
+                }
+            });
+
+            Assert.Single(server.Connections);
+            Assert.Equal(100, Assert.Single(usage.Records, r => r.Operation == "realtime").InputTokens);
+
+            var next = await ReadUntilAsync(session, m => m.Type == RealtimeServerMessageType.OutputTextDelta, count: 1);
+
+            Assert.Single(next, m => m.Type == ZiarnoRealtimeMessageTypes.SessionResumed);
+            Assert.Equal(2, server.Connections.Count);
+        }
+
+        Assert.Equal(100, usage.Records.Where(r => r.Operation == "realtime").Sum(r => r.InputTokens));
+    }
+
     private static CreateConversationItemRealtimeClientMessage RealtimeLiveText(string text) =>
         new(new RealtimeConversationItem([new TextContent(text)], role: ChatRole.User));
 
