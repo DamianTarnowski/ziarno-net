@@ -617,7 +617,22 @@ public sealed partial class Toolbox
                 ? Execution.ToolArgumentsSnapshot.Create(arguments).Json
                 : ZiarnoJson.SerializeArguments(arguments);
             if (owner.IsExternal(Name))
-                await AuthorizeExternalAsync(serialized, started, operation, cancellationToken).ConfigureAwait(false);
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var authorization = AuthorizeExternalAsync(serialized, started, operation, cancellationToken).AsTask();
+                try
+                {
+                    await authorization.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // The denial audit may still finish. Nothing in that task can invoke the tool.
+                    _ = authorization.ContinueWith(static late => late.Exception, CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    throw;
+                }
+            }
             if (AiPseudonymizationSession.HasUnrestoredValue(serialized))
                 throw new LlmException(LlmErrorKind.InvalidRequest, "The tool requires arguments without unresolved placeholders.");
             var privateRead = AiPseudonymizationSession.ReadToolFor(arguments, this, serialized, writes || _journaled);

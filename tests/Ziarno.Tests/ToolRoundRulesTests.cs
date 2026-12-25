@@ -14,6 +14,133 @@ namespace Ziarno.Tests;
 /// </summary>
 public sealed class ToolRoundRulesTests
 {
+    [Theory]
+    [InlineData("info")]
+    [InlineData("bad")]
+    [InlineData("blank")]
+    [InlineData("null")]
+    public async Task A_protected_read_checks_the_call_before_restoring_values(string form)
+    {
+        using var payer = new ZiarnoContext("company", "user") { Scope = "case" }.Use();
+        using var actor = new Ziarno.Audit.AiAuditContext("company", "user", "case") { Role = "buyer" }.Use();
+        using var operation = AiOperationScope.Begin("read");
+        var services = new ServiceCollection();
+        services.AddZiarno(o =>
+        {
+            o.Transport.LiteLlmOnlyEndpoint = "http://127.0.0.1:1/";
+            o.Transport.LiteLlmDataClasses = new()
+            {
+                Classes = ["local"],
+                LocalClasses = ["local"],
+                LocalApiKey = "unused-local",
+                Deployments = [new()
+                {
+                    Pin = new() { Alias = "read", DeploymentId = "read-1", UpstreamModel = "read",
+                        ModelRevision = "r1", ConfigurationRevision = "v1", GatewayVersion = "1.112.2" },
+                    ApiBase = "http://127.0.0.1:1/v1", Zone = LiteLlmDataZone.Local, Classes = ["local"],
+                }],
+            };
+            o.Providers["local"] = new() { Type = "OpenAICompatible", Endpoint = "http://127.0.0.1:1/v1", ApiKey = "unused" };
+            o.Models["task"] = new() { Provider = "local", Model = "read" };
+            o.Tasks["classification"] = new() { Model = "task" };
+        }).AddOpenAI();
+        await using var host = services.BuildServiceProvider();
+        using var map = new AiPseudonymizationSession();
+        var classifier = new AiContentClassifier(host.GetRequiredService<IZiarno>(), new());
+        var marker = map.Protect("address", "reader@example.org");
+        var prompt = "Read the contact for " + marker;
+        var classification = await map.ClassifyAsync(classifier, "local", prompt, Ct);
+        Assert.Equal("declared", classification.Reason);
+
+        var audit = new Audit();
+        var read = AIFunctionFactory.Create((string? address = null) =>
+        {
+            _ran.Add(address ?? "omitted");
+            return address;
+        }, "contact");
+        var tool = Assert.Single(new Toolbox().Read(read, trusted: true).For(new ToolContext("company", "user"), audit).OfType<AIFunction>());
+        using var schema = JsonDocument.Parse("""{"type":"object","properties":{"address":{"type":"string"}},"additionalProperties":false}""");
+        var declaration = AIFunctionFactory.CreateDeclaration("contact", "Read a contact.", schema.RootElement);
+        using var bound = map.UseForRequest(classification, prompt, declaration, tool);
+        var json = JsonSerializer.Serialize(new { address = marker });
+        var call = ZiarnoJson.CreateFunctionCall("id", "contact", form switch
+        {
+            "info" => json,
+            "bad" => "{",
+            "blank" => " ",
+            _ => "null",
+        });
+        if (form == "info") call.InformationalOnly = true;
+        var fields = new Dictionary<string, AiPseudonymizationField> { ["/address"] = new("address", "Email") };
+
+        await Assert.ThrowsAsync<LlmException>(() => map.InvokeReadToolAsync(tool, call,
+            form == "info" ? fields : new Dictionary<string, AiPseudonymizationField>(), Ct).AsTask());
+        Assert.Empty(_ran);
+        Assert.Empty(audit.Records);
+
+        await map.InvokeReadToolAsync(tool, ZiarnoJson.CreateFunctionCall("id", "contact", json), fields, Ct);
+        Assert.Equal(["reader@example.org"], _ran);
+        var saved = Assert.Single(audit.Records);
+        Assert.DoesNotContain("reader@example.org", saved.Arguments, StringComparison.Ordinal);
+        Assert.Contains(marker, saved.Arguments, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("early")]
+    [InlineData("late")]
+    [InlineData("audit")]
+    public async Task Cancellation_while_waiting_for_external_authorization_never_enters_the_tool(string phase)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        using var payer = new ZiarnoContext("company", "user") { Scope = "case" }.Use();
+        using var actor = new Ziarno.Audit.AiAuditContext("company", "user", "case") { Role = "buyer" }.Use();
+        using var operation = AiOperationScope.Begin("analysis");
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var box = new Toolbox().Read(Tool("registry"));
+        box.SealCatalog(new Dictionary<string, Uri> { ["registry"] = new("https://registry.example/") }, (_, _, _, _) =>
+        {
+            if (phase == "audit") return ValueTask.FromResult(false);
+            reached.TrySetResult();
+            if (phase == "late")
+            {
+                stop.Cancel();
+                return ValueTask.FromResult(true);
+            }
+
+            return new ValueTask<bool>(gate.Task);
+        });
+        var audit = new HeldDenial(reached, gate.Task);
+        var tool = Assert.Single(box.For(new ToolContext("company", "user"), audit).OfType<AIFunction>());
+        var call = tool.InvokeAsync(new AIFunctionArguments(), stop.Token).AsTask();
+        try
+        {
+            await reached.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call.WaitAsync(TimeSpan.FromSeconds(3), Ct));
+        }
+        finally
+        {
+            gate.TrySetResult(true);
+        }
+
+        Assert.Empty(_ran);
+        if (phase == "audit") await audit.Saved.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+    }
+
+    private sealed class HeldDenial(TaskCompletionSource reached, Task release) : IToolAuditSink
+    {
+        public TaskCompletionSource Saved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask RecordAsync(ToolAuditRecord record, CancellationToken cancellationToken)
+        {
+            if (record.Error != "external_tool_access_denied") return;
+            reached.TrySetResult();
+            await release;
+            Saved.TrySetResult();
+        }
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private readonly List<string> _ran = [];

@@ -64,6 +64,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - If the session time limit cuts off an answer before the provider reports usage, the usage record has `Success = false`, `Error = Timeout` and no cost amount. An idle session creates no such record. Open charges also survive a clock adjustment across midnight.
 
+- Cancelling an external tool call stops the wait for authorization, even if the application has not responded. A pending audit can still finish without starting the tool.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.
