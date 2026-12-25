@@ -11,6 +11,61 @@ namespace Ziarno.Tools.Execution;
 public sealed class JournaledAIFunction : DelegatingAIFunction
 {
     internal static readonly TimeSpan FinalizeTimeout = TimeSpan.FromSeconds(10);
+
+    // Use the same upper bound as a run checkpoint. An earlier deadline or cancellation still wins.
+    private static readonly TimeSpan ClaimWindow = TimeSpan.FromMinutes(2);
+
+    internal static Task<ToolExecutionClaim> ClaimNewAsync(IToolExecutionJournal journal, ToolExecutionRequest request, TimeSpan lease,
+        CancellationToken cancellationToken, TimeProvider? clock = null) =>
+        WaitForClaimAsync(ct => journal.ClaimAsync(request, lease, ct), cancellationToken, clock, async grant =>
+        {
+            // Only a new, unused grant can be returned. Never release a replay, a recovery or another call's lease.
+            if (grant.Action != ToolExecutionAction.Execute || grant.Fence is not { } fence || fence == Guid.Empty
+                || !grant.Snapshot.Request.HasSameIdentity(request)) return;
+
+            using var finish = new CancellationTokenSource(FinalizeTimeout, clock ?? TimeProvider.System);
+            await journal.ReleaseAsync(request.Tenant, request.ExecutionId, fence, finish.Token).WaitAsync(finish.Token).ConfigureAwait(false);
+        });
+
+    internal static Task<ToolExecutionClaim?> ClaimExistingAsync(IExistingToolExecutionJournal journal, ToolExecutionRequest request, TimeSpan lease,
+        CancellationToken cancellationToken, TimeProvider? clock = null) =>
+        WaitForClaimAsync(ct => journal.ClaimExistingAsync(request, lease, ct), cancellationToken, clock);
+
+    private static async Task<T> WaitForClaimAsync<T>(Func<CancellationToken, Task<T>> start, CancellationToken caller,
+        TimeProvider? clock, Func<T, Task>? returnUnused = null)
+    {
+        caller.ThrowIfCancellationRequested();
+        using var timeout = new CancellationTokenSource(ClaimWindow, clock ?? TimeProvider.System);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, caller);
+        Task<T>? pending = null;
+        try
+        {
+            pending = start(linked.Token);
+            var result = await pending.WaitAsync(linked.Token).ConfigureAwait(false);
+            timeout.Token.ThrowIfCancellationRequested();
+            return result;
+        }
+        catch (OperationCanceledException error) when (linked.IsCancellationRequested)
+        {
+            if (pending is { IsCompleted: true }) await ObserveLateClaimAsync(pending, returnUnused).ConfigureAwait(false);
+            else if (pending is not null) _ = ObserveLateClaimAsync(pending, returnUnused);
+            caller.ThrowIfCancellationRequested();
+            throw new TimeoutException("The tool journal did not confirm the claim within two minutes.", error);
+        }
+    }
+
+    private static async Task ObserveLateClaimAsync<T>(Task<T> pending, Func<T, Task>? returnUnused)
+    {
+        try
+        {
+            var grant = await pending.ConfigureAwait(false);
+            if (returnUnused is not null) await returnUnused(grant).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // The caller has returned. If release fails, the journal remains authoritative on the next attempt.
+        }
+    }
     private readonly IToolExecutionJournal _journal;
     private readonly ToolJournalOptions _options;
 
@@ -110,18 +165,18 @@ public sealed class JournaledAIFunction : DelegatingAIFunction
         if (caller.ResumesStartedCall)
         {
             onClaim?.Invoke(false);
-            claim = await ClaimStartedAsync(_journal, request, _options.Lease, cancellationToken).ConfigureAwait(false)
+            claim = await ClaimStartedAsync(_journal, request, _options.Lease, cancellationToken, clock).ConfigureAwait(false)
                 ?? throw new ToolExecutionException(ToolExecutionErrorKind.Uncertain);
         }
         else if (accepted)
         {
-            claim = (await BeforeStartAsync(async () => await _journal.ClaimAsync(request, _options.Lease, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false))!;
+            claim = (await BeforeStartAsync(async () => await ClaimNewAsync(_journal, request, _options.Lease, cancellationToken, clock).ConfigureAwait(false)).ConfigureAwait(false))!;
         }
         else
         {
             // No step is created, but exact history written by an earlier version can still be replayed or recovered.
             if (_journal is not IExistingToolExecutionJournal existing) throw InvalidArguments();
-            claim = await BeforeStartAsync(() => existing.ClaimExistingAsync(request, _options.Lease, cancellationToken)).ConfigureAwait(false) ?? throw InvalidArguments();
+            claim = await BeforeStartAsync(() => ClaimExistingAsync(existing, request, _options.Lease, cancellationToken, clock)).ConfigureAwait(false) ?? throw InvalidArguments();
             if (claim.Action == ToolExecutionAction.Execute) throw InvalidArguments(); // Also defends against a faulty capability.
         }
         // The journal may have answered only after the approval window, the turn or the call had ended.
@@ -190,10 +245,10 @@ public sealed class JournaledAIFunction : DelegatingAIFunction
     /// (<see cref="IExistingToolExecutionJournal"/>), so the outcome is unknown and the call must not run again.
     /// </summary>
     internal static async Task<ToolExecutionClaim?> ClaimStartedAsync(
-        IToolExecutionJournal journal, ToolExecutionRequest request, TimeSpan lease, CancellationToken cancellationToken)
+        IToolExecutionJournal journal, ToolExecutionRequest request, TimeSpan lease, CancellationToken cancellationToken, TimeProvider? clock = null)
     {
         var claim = journal is IExistingToolExecutionJournal existing
-            ? await existing.ClaimExistingAsync(request, lease, cancellationToken).ConfigureAwait(false)
+            ? await ClaimExistingAsync(existing, request, lease, cancellationToken, clock).ConfigureAwait(false)
             : null;
         return claim is { Action: ToolExecutionAction.Execute } ? null : claim;
     }

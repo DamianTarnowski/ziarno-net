@@ -46,6 +46,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - `FixedIssues` reports repairs confirmed by a local check even when a separate validator or reviewer is unavailable. Replacing saved turn context clears stale copies from completed approvals.
 
+- A tool journal claim can wait at most two minutes before timing out. Cancellation and shorter deadlines still apply. The runner returns unused grants and reconciles unconfirmed start markers. A new claim blocked by a pending grant reports `InProgress` and can be retried.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

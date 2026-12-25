@@ -1291,7 +1291,11 @@ public sealed class DurableAgentRunModelTurnTests
             AssertDeadline(result.Run, "max_duration");
         }
 
-        if (journal)
+        if (journal && late == "marker")
+        {
+            Assert.Empty(steps.Claimed);   // The deadline expired before the journal was called.
+        }
+        else if (journal)
         {
             Assert.Null(await steps.GetAsync(result.Run.Tenant, Assert.Single(steps.Claimed), Ct));   // nothing to recover
         }
@@ -1403,6 +1407,295 @@ public sealed class DurableAgentRunModelTurnTests
         {
             wait();
             return ValueTask.CompletedTask;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_late_journal_grant_is_returned_without_holding_the_run_or_starting_the_tool(bool cancel)
+    {
+        var clock = Clock();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var writes = 0;
+        var store = new InMemoryAgentRunStore(clock);
+        var journal = new HeldClaimJournal();
+        var request = Request() with { Limits = new AgentRunLimits { LeaseDuration = TimeSpan.FromMinutes(10) } };
+        var runner = new DurableAgentRunner(Client(host), store, new Toolbox().Write(WriteFunction(() => writes++), trusted: true),
+            toolJournal: journal, time: clock);
+        var running = runner.StartOrResumeAsync(request, stop.Token);
+        try
+        {
+            await journal.Started.Task.WaitAsync(Wait, Ct);
+            if (cancel) await stop.CancelAsync();
+            else clock.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(1));
+            var error = await Record.ExceptionAsync(() => running.WaitAsync(Wait, Ct));
+            Assert.True(running.IsCompleted, "The journal ignored cancellation and held the run.");
+            Assert.True(cancel ? error is OperationCanceledException : error is TimeoutException, $"{error}");
+            Assert.Equal(0, writes);
+            Assert.Null(Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct)).ActiveToolCall);
+
+            var busy = await Assert.ThrowsAsync<ToolExecutionException>(() => runner.StartOrResumeAsync(request, Ct).WaitAsync(Wait, Ct));
+            Assert.Equal(ToolExecutionErrorKind.InProgress, busy.Kind);
+            Assert.False(Assert.Single(await store.ListRunsAsync("firma", cancellationToken: Ct)).IsTerminal);
+        }
+        finally
+        {
+            journal.Deliver.TrySetResult();
+        }
+
+        Assert.True(await journal.Released.Task.WaitAsync(Wait, Ct));
+        var done = await runner.StartOrResumeAsync(request, Ct);
+        Assert.Equal((AgentRunStatus.Completed, 1, 2), (done.Run.Status, writes, provider.Connections));
+    }
+
+    [Fact]
+    public async Task A_journal_that_ignores_cancellation_does_not_hold_an_existing_claim()
+    {
+        var journal = new HeldClaimJournal();
+        var request = new ToolExecutionRequest("company", "step", "buyer", "read", "v1", new string('a', 64), TimeSpan.FromDays(1));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var pending = JournaledAIFunction.ClaimStartedAsync(journal, request, TimeSpan.FromMinutes(2), stop.Token);
+        try
+        {
+            await journal.Started.Task.WaitAsync(Wait, Ct);
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(Wait, Ct));
+        }
+        finally
+        {
+            journal.Deliver.TrySetResult();
+        }
+
+        Assert.False(journal.Released.Task.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_shorter_store_timeout_while_undoing_a_start_mark_keeps_the_lease(bool canceled)
+    {
+        var clock = Clock();
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var inner = new InMemoryAgentRunStore(clock);
+        var saving = new HeldSave();
+        var store = new FirstSaveStore(inner, save =>
+        {
+            _ = saving.RunAsync(save);
+            return Task.FromException<AgentRunRecord?>(canceled ? new OperationCanceledException() : new TimeoutException());
+        }, held: 2);
+        var journal = new ClaimRecorder(new InMemoryToolExecutionJournal(), () => { }, () => throw new IOException("Journal unavailable."));
+        var request = Request() with { Limits = new AgentRunLimits { LeaseDuration = TimeSpan.FromMinutes(10) } };
+        var toolbox = new Toolbox().Write(WriteFunction(() => writes++), trusted: true);
+        var runner = new DurableAgentRunner(Client(host), store, toolbox, toolJournal: journal, time: clock);
+        try
+        {
+            await Assert.ThrowsAsync<IOException>(() => runner.StartOrResumeAsync(request, Ct));
+            var held = Assert.Single(await inner.ListRunsAsync("firma", cancellationToken: Ct));
+            Assert.NotNull(held.LeaseOwner);
+            Assert.NotNull(held.ActiveToolCall);
+            Assert.Equal(0, writes);
+        }
+        finally
+        {
+            saving.Release.TrySetResult();
+        }
+
+        Assert.NotNull(await saving.Saved.Task.WaitAsync(Wait, Ct));
+        clock.Advance(TimeSpan.FromMinutes(15));
+        var resumed = await new DurableAgentRunner(Client(host), inner, toolbox, time: clock).StartOrResumeAsync(request, Ct);
+        Assert.Equal((AgentRunStatus.Completed, 1, 2), (resumed.Run.Status, writes, provider.Connections));
+    }
+
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("lost")]
+    [InlineData("cancel")]
+    public async Task A_saved_start_mark_without_a_reply_does_not_turn_a_pending_tool_into_an_uncertain_one(string cause)
+    {
+        var clock = Clock();
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var inner = new InMemoryAgentRunStore(clock);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var store = new StoredMarkerWithoutReply(inner);
+        var toolbox = new Toolbox().Write(WriteFunction(() => writes++), trusted: true);
+        var request = Request() with { Limits = new AgentRunLimits { LeaseDuration = TimeSpan.FromMinutes(10) } };
+        var running = new DurableAgentRunner(Client(host), store, toolbox, time: clock).StartOrResumeAsync(request, stop.Token);
+        try
+        {
+            await store.Stored.Task.WaitAsync(Wait, Ct);
+            if (cause == "lost")
+            {
+                store.Reply.TrySetException(new IOException("Connection interrupted."));
+                await Assert.ThrowsAsync<IOException>(() => running.WaitAsync(Wait, Ct));
+            }
+            else if (cause == "cancel")
+            {
+                await stop.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(Wait, Ct));
+            }
+            else
+            {
+                clock.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(1));
+                await AssertSaveUnknownAsync(running);
+            }
+
+            Assert.Equal(0, writes);
+        }
+        finally
+        {
+            store.Reply.TrySetResult();
+        }
+
+        var done = await new DurableAgentRunner(Client(host), inner, toolbox, time: clock).StartOrResumeAsync(request, Ct);
+        Assert.Equal((AgentRunStatus.Completed, 1, 2), (done.Run.Status, writes, provider.Connections));
+    }
+
+    private sealed class StoredMarkerWithoutReply(IAgentRunStore inner) : DelegatingAgentRunStore(inner)
+    {
+        public TaskCompletionSource Stored { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task<AgentRunRecord?> MarkToolCallStartedAsync(string tenant, string runId, int expectedVersion, Guid leaseFence,
+            AgentRunActiveToolCall activeToolCall, DateTimeOffset? extendLeaseUntilUtc = null, CancellationToken cancellationToken = default)
+        {
+            var stored = await base.MarkToolCallStartedAsync(tenant, runId, expectedVersion, leaseFence, activeToolCall, extendLeaseUntilUtc, cancellationToken);
+            Stored.TrySetResult();
+            await Reply.Task;
+            return stored;
+        }
+    }
+
+    private sealed class HeldClaimJournal : IExistingToolExecutionJournal
+    {
+        private readonly InMemoryToolExecutionJournal inner = new();
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Deliver { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<ToolExecutionClaim> ClaimAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default)
+        {
+            var claim = await inner.ClaimAsync(request, lease, ct);
+            if (claim.Action == ToolExecutionAction.Blocked) return claim;
+            Started.TrySetResult();
+            await Deliver.Task;
+            return claim;
+        }
+
+        public async Task<ToolExecutionClaim?> ClaimExistingAsync(ToolExecutionRequest request, TimeSpan lease, CancellationToken ct = default)
+        {
+            Started.TrySetResult();
+            await Deliver.Task;
+            return await inner.ClaimExistingAsync(request, lease, ct);
+        }
+
+        public async Task<bool> ReleaseAsync(string tenant, string executionId, Guid fence, CancellationToken ct = default)
+        {
+            var result = await inner.ReleaseAsync(tenant, executionId, fence, ct);
+            Released.TrySetResult(result);
+            return result;
+        }
+
+        public Task<ToolExecutionClaim> ClaimUndoAsync(string tenant, string executionId, string? actor, TimeSpan lease, CancellationToken ct = default) =>
+            inner.ClaimUndoAsync(tenant, executionId, actor, lease, ct);
+
+        public Task CompleteAsync(string tenant, string executionId, Guid fence, ToolStoredResult result, CancellationToken ct = default) =>
+            inner.CompleteAsync(tenant, executionId, fence, result, ct);
+
+        public Task MarkUncertainAsync(string tenant, string executionId, Guid fence, ToolExecutionFailure failure, CancellationToken ct = default) =>
+            inner.MarkUncertainAsync(tenant, executionId, fence, failure, ct);
+
+        public Task<ToolExecutionSnapshot?> GetAsync(string tenant, string executionId, CancellationToken ct = default) => inner.GetAsync(tenant, executionId, ct);
+
+        public Task<IReadOnlyList<ToolExecutionEvent>> GetEventsAsync(string tenant, string executionId, CancellationToken ct = default) =>
+            inner.GetEventsAsync(tenant, executionId, ct);
+
+        public Task<int> PurgeResultsAsync(string tenant, DateTimeOffset olderThan, CancellationToken ct = default) => inner.PurgeResultsAsync(tenant, olderThan, ct);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Losing_the_lease_only_marks_a_call_uncertain_if_the_tool_started(bool started, bool taken)
+    {
+        var clock = Clock();
+        var store = new InMemoryAgentRunStore(clock);
+        var journal = new InMemoryToolExecutionJournal(clock);
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+
+        async Task Hold(CancellationToken ct)
+        {
+            entered.TrySetResult(ct);
+            await Task.Delay(Timeout.Infinite, ct);
+        }
+
+        var tool = AIFunctionFactory.Create(async (string pozycja, string ilosc, string uzasadnienie, CancellationToken ct) =>
+        {
+            writes++;
+            if (started) await Hold(ct);
+            return pozycja;
+        }, WriteTool);
+        var request = Request() with
+        {
+            Limits = new AgentRunLimits { LeaseDuration = TimeSpan.FromMinutes(10) },
+            WritePolicyVerifierAsync = async (_, ct) =>
+            {
+                if (!started && !entered.Task.IsCompleted) await Hold(ct);
+                return new ToolWritePolicySnapshot(ToolWriteMode.AutoExecute, "v1");
+            },
+        };
+        var runner = new DurableAgentRunner(Client(host), store, new Toolbox().Write(tool, trusted: true), toolJournal: journal, time: clock);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var running = runner.StartOrResumeAsync(request, stop.Token);
+        try
+        {
+            var step = await entered.Task.WaitAsync(Wait, Ct);
+            var held = Assert.Single(await store.ListRunsAsync(request.Tenant, cancellationToken: Ct));
+            var active = Assert.IsType<AgentRunActiveToolCall>(held.ActiveToolCall);
+            await store.ReleaseLeaseAsync(held.Tenant, held.RunId, held.LeaseFence, Ct);
+            var other = taken ? await store.TryAcquireLeaseAsync(held.Tenant, held.RunId, "another", TimeSpan.FromMinutes(10), Ct) : null;
+            for (var i = 0; i < 10 && !step.IsCancellationRequested; i++)
+            {
+                clock.Advance(TimeSpan.FromSeconds(31));
+                await Task.Delay(20, Ct);
+            }
+
+            await running.WaitAsync(Wait, Ct);
+
+            Assert.Equal(started ? 1 : 0, writes);
+            var saved = await journal.GetAsync(request.Tenant, active.ExecutionId, Ct);
+            if (started) Assert.Equal(ToolExecutionState.Uncertain, saved!.State);
+            else
+            {
+                Assert.Null(saved);
+                if (taken)
+                {
+                    Assert.NotNull(other);
+                    var current = await store.GetAsync(held.Tenant, held.RunId, Ct);
+                    Assert.Equal(other.Fence, current!.LeaseFence);
+                    Assert.Equal(other.Version, current.Version);
+                    Assert.Equal(active.ExecutionId, current.ActiveToolCall!.ExecutionId);
+                }
+                else
+                {
+                    var resumed = await runner.StartOrResumeAsync(request, Ct);
+                    Assert.Equal((AgentRunStatus.Completed, 1, 2), (resumed.Run.Status, writes, provider.Connections));
+                }
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
         }
     }
 

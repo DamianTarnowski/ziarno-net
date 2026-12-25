@@ -158,7 +158,7 @@ public sealed class AiActionAuthorization
             throw;
         }
         var request = Execution(action);
-        var claim = await journal.ClaimAsync(request, TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
+        var claim = await JournaledAIFunction.ClaimNewAsync(journal, request, TimeSpan.FromMinutes(2), cancellationToken, _clock).ConfigureAwait(false);
         if (!claim.Snapshot.Request.HasSameIdentity(request)) throw new ToolExecutionException(ToolExecutionErrorKind.Conflict);
         if (claim.Action == ToolExecutionAction.Replay)
             return claim.Snapshot.ExecuteResult ?? throw new ToolExecutionException(ToolExecutionErrorKind.ResultUnavailable);
@@ -228,7 +228,7 @@ public sealed class AiActionAuthorization
         }
 
         var request = Execution(action);
-        var claim = await journal.ClaimExistingAsync(request, TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false)
+        var claim = await JournaledAIFunction.ClaimExistingAsync(journal, request, TimeSpan.FromMinutes(2), cancellationToken, _clock).ConfigureAwait(false)
             ?? throw new ToolExecutionException(ToolExecutionErrorKind.NotFound);
         if (!claim.Snapshot.Request.HasSameIdentity(request)) throw new ToolExecutionException(ToolExecutionErrorKind.Conflict);
         var result = claim.Action == ToolExecutionAction.Replay

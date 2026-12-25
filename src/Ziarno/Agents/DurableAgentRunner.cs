@@ -1016,11 +1016,12 @@ namespace Ziarno.Agents
         /// If the journal wrote an entry despite the error, the journal decides then. When the store has not answered, <paramref name="leaving"/>, the
         /// exception on its way to the caller, says so: a late removal is accepted only under the same lease.
         /// </summary>
-        private async Task UnmarkToolCallAsync(AgentRunRecord run, Guid fence, AgentRunToolCallSnapshot call, Exception leaving, CancellationToken callerCt)
+        private async Task UnmarkToolCallAsync(AgentRunRecord run, Guid fence, AgentRunToolCallSnapshot call, Exception? leaving, CancellationToken callerCt,
+            string? unconfirmedExecution = null, bool lostLease = false)
         {
             try
             {
-                await AppendCheckpointAsync(run, new AgentRunCheckpoint
+                var checkpoint = new AgentRunCheckpoint
                 {
                     ExpectedVersion = run.Version,
                     LeaseFence = fence,
@@ -1029,7 +1030,7 @@ namespace Ziarno.Agents
                         0,
                         AgentRunStepKind.ToolCall,
                         _time.GetUtcNow().ToUniversalTime(),
-                        Summary: "The tool did not start, because the execution journal did not accept the call. The call waits until the run is resumed.",
+                        Summary: "The tool did not start. Its call remains pending until the run resumes.",
                         ToolName: call.ToolName,
                         CallId: call.CallId),
                     PendingApproval = run.PendingApproval,
@@ -1041,17 +1042,73 @@ namespace Ziarno.Agents
                     TotalInputTokens = run.TotalInputTokens,
                     TotalOutputTokens = run.TotalOutputTokens,
                     StepsCompleted = run.StepsCompleted,
-                }, callerCt).ConfigureAwait(false);
+                };
+                if (lostLease)
+                {
+                    await ClearUnusedMarkerAsync(run, checkpoint).ConfigureAwait(false);
+                    return;
+                }
+
+                if (unconfirmedExecution is null)
+                {
+                    await AppendCheckpointAsync(run, checkpoint, callerCt).ConfigureAwait(false);
+                    return;
+                }
+
+                // Advance the expected version to reject a marker still in transit. If it was saved first,
+                // remove only our marker under the same lease. This worker has not invoked the tool.
+                using var limit = new CancellationTokenSource(SaveTimeout, _time);
+                if (await WithinAsync(SaveCheckpointAsync(run, checkpoint, limit.Token), limit.Token).ConfigureAwait(false) is not null)
+                    return;
+                var stored = await WithinAsync(_store.GetAsync(run.Tenant, run.RunId, limit.Token), limit.Token).ConfigureAwait(false);
+                if (stored is { ActiveToolCall: { } marker, Status: AgentRunStatus.Running } && stored.LeaseFence == fence
+                    && stored.Version == run.Version + 1 && marker.ExecutionId == unconfirmedExecution
+                    && marker.CallId == call.CallId && marker.ToolName == call.ToolName)
+                {
+                    await WithinAsync(SaveCheckpointAsync(stored, checkpoint with { ExpectedVersion = stored.Version }, limit.Token),
+                        limit.Token).ConfigureAwait(false);
+                }
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 LogJournalFinalizeFailed(_logger, run.RunId, run.Tenant, call.ToolName, LoggedException.From(ex));
-                if (IsSaveUnknown(ex, run)) leaving.Data[SaveUnknownKey] = run.RunId;
+                if (leaving is not null && (IsSaveUnknown(ex, run) || ex is TimeoutException or OperationCanceledException))
+                    leaving.Data[SaveUnknownKey] = run.RunId;
             }
         }
 
         /// <summary>The deadline by the configured clock: its timer can be late, and a caller's callback can ignore the cancellation.</summary>
         private bool DeadlineReached(AgentRunRecord run) => _time.GetUtcNow() >= run.DeadlineUtc;
+
+        // This worker did not invoke the tool. A fresh, short lease may clear its marker only if
+        // no worker has taken the run in the meantime. Each acquisition increments the version.
+        private async Task ClearUnusedMarkerAsync(AgentRunRecord run, AgentRunCheckpoint checkpoint)
+        {
+            using var limit = new CancellationTokenSource(SaveTimeout, _time);
+            var lease = await WithinAsync(_store.TryAcquireLeaseAsync(run.Tenant, run.RunId, $"cleanup-{Guid.NewGuid():N}",
+                SaveTimeout, limit.Token), limit.Token).ConfigureAwait(false);
+            if (lease is null) return;
+
+            try
+            {
+                var current = lease.Run;
+                if (current.Status != AgentRunStatus.Running || current.Version != run.Version + 1
+                    || current.LeaseFence != lease.Fence || current.ActiveToolCall is not { } marker
+                    || run.ActiveToolCall is not { } original || marker.ExecutionId != original.ExecutionId
+                    || marker.CallId != original.CallId || marker.ToolName != original.ToolName
+                    || marker.ArgumentsJson != original.ArgumentsJson || marker.IsApprovedWrite != original.IsApprovedWrite) return;
+
+                await WithinAsync(SaveCheckpointAsync(current, checkpoint with
+                {
+                    ExpectedVersion = current.Version,
+                    LeaseFence = lease.Fence,
+                }, limit.Token), limit.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                await WithinAsync(_store.ReleaseLeaseAsync(run.Tenant, run.RunId, lease.Fence, limit.Token), limit.Token).ConfigureAwait(false);
+            }
+        }
 
         /// <summary>Closes a run whose step was interrupted by an activity cutoff or, when the activity goes on, by the run deadline.</summary>
         private async Task<StepResult> StopInterruptedAsync(
@@ -1163,11 +1220,16 @@ namespace Ziarno.Agents
                 try
                 {
                     claim = wasAlreadyActive
-                        ? await JournaledAIFunction.ClaimStartedAsync(_toolJournal, journalRequest, run.Limits.LeaseDuration, stepCt).ConfigureAwait(false)
-                        : await _toolJournal.ClaimAsync(journalRequest, run.Limits.LeaseDuration, stepCt).ConfigureAwait(false);
+                        ? await JournaledAIFunction.ClaimStartedAsync(_toolJournal, journalRequest, run.Limits.LeaseDuration, stepCt, _time).ConfigureAwait(false)
+                        : await JournaledAIFunction.ClaimNewAsync(_toolJournal, journalRequest, run.Limits.LeaseDuration, stepCt, _time).ConfigureAwait(false);
+                    if (!wasAlreadyActive && claim is { Action: ToolExecutionAction.Blocked, BlockReason: ToolExecutionErrorKind.InProgress })
+                    {
+                        throw new ToolExecutionException(ToolExecutionErrorKind.InProgress);
+                    }
                 }
                 catch (OperationCanceledException) when (leaseLostCts.IsCancellationRequested && !callerCt.IsCancellationRequested)
                 {
+                    if (!wasAlreadyActive) await UnmarkToolCallAsync(run, fence, call, null, callerCt, lostLease: true).ConfigureAwait(false);
                     return GuardedToolExecution.Stop(run, StepResult.Lost());
                 }
                 catch (OperationCanceledException) when (stepCt.IsCancellationRequested && !callerCt.IsCancellationRequested)
@@ -1235,6 +1297,8 @@ namespace Ziarno.Agents
                     await FinishJournalAsync(run, call, limit => journalOutcome.NotStarted
                         ? _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, limit)
                         : _toolJournal.MarkUncertainAsync(run.Tenant, activeCall.ExecutionId, journalFence, ToolExecutionFailure.Canceled, limit)).ConfigureAwait(false);
+                    if (journalOutcome.NotStarted && journalOutcome.TerminalResult.Value.LeaseLost)
+                        await UnmarkToolCallAsync(run, fence, call, null, callerCt, lostLease: true).ConfigureAwait(false);
                     return GuardedToolExecution.Stop(run, journalOutcome.TerminalResult.Value);
                 }
 
@@ -1267,6 +1331,8 @@ namespace Ziarno.Agents
             var directOutcome = await InvokeToolSafelyAsync(run, fence, tool, call, wasAlreadyActive, activity, leaseLostCts, stepCt, callerCt).ConfigureAwait(false);
             if (directOutcome.TerminalResult is not null)
             {
+                if (directOutcome.NotStarted && directOutcome.TerminalResult.Value.LeaseLost)
+                    await UnmarkToolCallAsync(run, fence, call, null, callerCt, lostLease: true).ConfigureAwait(false);
                 return GuardedToolExecution.Stop(run, directOutcome.TerminalResult.Value);
             }
 
@@ -1852,9 +1918,12 @@ namespace Ziarno.Agents
                 var touchedUntrusted = !isTrusted && !string.IsNullOrEmpty(formatted);
                 return new ToolInvokeOutcome(formatted, IsError: false, TouchedUntrusted: touchedUntrusted, null);
             }
-            catch (OperationCanceledException) when (leaseLostCts.IsCancellationRequested && !callerCt.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (leaseLostCts.IsCancellationRequested && !callerCt.IsCancellationRequested)
             {
-                return new ToolInvokeOutcome("", true, false, StepResult.Lost());
+                return new ToolInvokeOutcome("", true, false, StepResult.Lost())
+                {
+                    NotStarted = !startedEarlier && (!invoked || ToolStart.NeverRan(ex, tool)),
+                };
             }
             catch (OperationCanceledException ex) when (stepCt.IsCancellationRequested && !callerCt.IsCancellationRequested)
             {
@@ -2324,23 +2393,31 @@ namespace Ziarno.Agents
         }
 
         /// <summary>
-        /// Saves the start marker of a tool. A cancellation by the caller reaches the store at once, because the tool has not started yet. For the same
-        /// reason the lease is released after the limit: a late marker can no longer be saved and does not block a resume.
+        /// Forward cancellation immediately. If the store times out, reconcile the marker under the original lease before
+        /// releasing it, so a call that never started can be retried.
         /// </summary>
         private async Task<AgentRunRecord?> MarkToolCallStartedAsync(
             AgentRunRecord run, Guid fence, AgentRunActiveToolCall call, DateTimeOffset extendUntil, CancellationToken callerCt)
         {
             using var saveCts = new CancellationTokenSource(SaveWindow, _time);
-            using var saveLimit = callerCt.UnsafeRegister(static cts => ((CancellationTokenSource)cts!).CancelAfter(SaveTimeout), saveCts);
             using var storeCts = CancellationTokenSource.CreateLinkedTokenSource(callerCt, saveCts.Token);
             try
             {
                 return await WithinAsync(_store.MarkToolCallStartedAsync(
-                    run.Tenant, run.RunId, run.Version, fence, call, extendUntil, storeCts.Token), saveCts.Token).ConfigureAwait(false);
+                    run.Tenant, run.RunId, run.Version, fence, call, extendUntil, storeCts.Token), storeCts.Token).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OutOfMemoryException && saveCts.IsCancellationRequested && !callerCt.IsCancellationRequested)
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                throw SaveUnknown(run, ex, keepLease: false);
+                var snapshot = new AgentRunToolCallSnapshot(call.CallId, call.ToolName, call.ArgumentsJson);
+                if (saveCts.IsCancellationRequested && !callerCt.IsCancellationRequested)
+                {
+                    var unknown = SaveUnknown(run, ex, keepLease: false);
+                    await UnmarkToolCallAsync(run, fence, snapshot, unknown, callerCt, call.ExecutionId).ConfigureAwait(false);
+                    throw unknown;
+                }
+
+                await UnmarkToolCallAsync(run, fence, snapshot, ex, callerCt, call.ExecutionId).ConfigureAwait(false);
+                throw;
             }
         }
 
