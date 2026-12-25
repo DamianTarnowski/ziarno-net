@@ -399,7 +399,12 @@ internal sealed class AnthropicSegment
             return BilledUsage.Attach(error, null);
         }
 
-        segment = new AnthropicSegment();
+        segment = new AnthropicSegment
+        {
+            StopReason = root.TryGetProperty("stop_reason", out var reason) && reason.ValueKind == JsonValueKind.String ? reason.GetString() : null,
+            StopDetails = root.TryGetProperty("stop_details", out var details) && details.ValueKind == JsonValueKind.Object
+                ? JsonNode.Parse(details.GetRawText())!.AsObject() : null,
+        };
         segment.ReadUsage(JsonNode.Parse(usage.GetRawText()));
         if (segment.FallbackAttempts is not null && root.TryGetProperty("content", out var blocks) && blocks.ValueKind == JsonValueKind.Array)
         {

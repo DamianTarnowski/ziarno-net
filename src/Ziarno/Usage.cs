@@ -691,14 +691,23 @@ internal sealed class UsageReporter(
     private readonly SinkUsageReporter _sinks = new(sinks, logger, defaultPayer, telemetryEnabled, audit);
 
     // A server fallback is still one request to the same provider. Only an unambiguous price in the payer’s currency can replace the route price.
-    internal ModelRoute ForBilledModel(ModelRoute route, string model)
+    internal decimal? CostForBilledModel(ModelRoute route, string model, Pipeline.ChatAccounting charge)
     {
-        if (route.Pricing is null || string.Equals(route.ModelId, model, StringComparison.OrdinalIgnoreCase)) return route;
-        var aliases = catalog.Options.Models.Where(p => string.Equals(p.Value.Provider, route.Provider, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(p.Value.Model, model, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
-        if (aliases.Count != 1 || catalog.PricingFor(aliases[0].Key) is not { } pricing
-            || !string.Equals(pricing.Currency, route.Pricing.Currency, StringComparison.OrdinalIgnoreCase)) return route;
-        return route with { Pricing = pricing };
+        if (route.Pricing is null || string.Equals(route.ModelId, model, StringComparison.OrdinalIgnoreCase)) return charge.Cost;
+        decimal? price = null;
+        UsageDetails? usage = null;
+        foreach (var (alias, entry) in catalog.Options.Models)
+        {
+            if (!string.Equals(entry.Provider, route.Provider, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(entry.Model, model, StringComparison.OrdinalIgnoreCase)
+                || catalog.PricingFor(alias) is not { } rate
+                || !string.Equals(rate.Currency, route.Pricing.Currency, StringComparison.OrdinalIgnoreCase)) continue;
+            var cost = rate.Calculate(usage ??= charge.ToUsage());
+            if (price is not null && price != cost) return charge.Cost;
+            price = cost;
+        }
+
+        return price ?? charge.Cost;
     }
 
     public LlmUsageRecord Success(

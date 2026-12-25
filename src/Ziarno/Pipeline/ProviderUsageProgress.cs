@@ -194,7 +194,7 @@ public sealed class ProviderUsageProgress
                 snapshot.Usage.OutputTokenCount = null;
                 snapshot.Usage.TotalTokenCount = null;
             }
-            var part = ChatUsageAccounting.Resolve(AttemptRoute(route, snapshot), snapshot.Usage, estimatedInput, output, useConfiguredPricing);
+            var part = ResolveAttempt(route, snapshot, estimatedInput, output, useConfiguredPricing);
             result = result is { } prior ? Combine(prior, part) : part;
         }
         return result;
@@ -215,7 +215,7 @@ public sealed class ProviderUsageProgress
         }
 
         if (requests.Count == 0 || (requests.Count == 1 && requests[0].BilledModel is null)) return null;
-        var parts = requests.ConvertAll(r => ChatUsageAccounting.Resolve(AttemptRoute(route, r), r.Usage, estimatedInput, expectedOutput, useConfiguredPricing));
+        var parts = requests.ConvertAll(r => ResolveAttempt(route, r, estimatedInput, expectedOutput, useConfiguredPricing));
         if (requests.Exists(static r => r.BilledModel is not null)) return parts.Aggregate(Combine);
         if (parts.TrueForAll(static part => part.Source == UsageTokenSource.Provider)) return Together();
 
@@ -348,8 +348,13 @@ public sealed class ProviderUsageProgress
         }
     }
 
-    private ModelRoute AttemptRoute(ModelRoute route, Snapshot snapshot) =>
-        snapshot.BilledModel is { } id && _reporter is not null ? _reporter.ForBilledModel(route, id) : route;
+    private ChatAccounting ResolveAttempt(ModelRoute route, Snapshot snapshot, long estimatedInput, long expectedOutput, bool useConfiguredPricing)
+    {
+        var charge = ChatUsageAccounting.Resolve(route, snapshot.Usage, estimatedInput, expectedOutput, useConfiguredPricing);
+        return snapshot.BilledModel is { } id && _reporter is not null
+            ? charge with { Cost = _reporter.CostForBilledModel(route, id, charge) }
+            : charge;
+    }
 
     private static IEnumerable<Snapshot> Snapshots(Request request)
     {

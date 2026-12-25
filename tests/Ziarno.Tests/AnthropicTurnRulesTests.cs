@@ -11,18 +11,45 @@ namespace Ziarno.Tests;
 public sealed class AnthropicTurnRulesTests
 {
     [Theory]
+    [InlineData("USD", false)]
+    [InlineData("USD", true)]
+    [InlineData("PLN", false)]
+    [InlineData(null, false)]
+    public async Task Extra_aliases_do_not_hide_an_unambiguous_serving_price(string? currency, bool different)
+    {
+        var reply = ProviderUsageFixture.Reply("Anthropic", false, usage => AddAttemptCounters(usage!.AsObject(), sticky: true));
+        await using var server = new FaultyProvider(reply);
+        var budget = new ChatUsageBudget();
+        using var host = FallbackHost(server, budget, "USD", extraAlias: true, extraCurrency: currency, differentRate: different);
+        using var payer = Ziarno.Budgets.LlmBudget.For(new("provider-usage"));
+        using var scope = UsageScope.Begin();
+
+        var response = await ProviderUsageFixture.Call(host, stream: false);
+
+        var expected = (different ? 2 * 14655 + 4 * 722 : 14655 + 722) / 1_000_000m;
+        Assert.Equal(expected, response.GetCost());
+        Assert.Equal(expected, Assert.Single(scope.Records).Cost);
+        Assert.Equal(expected, Assert.Single(budget.Settled));
+    }
+
+    [Theory]
     [InlineData(true, "general_harms", false)]
     [InlineData(false, "general_harms", false)]
     [InlineData(true, "bio", true)]
     [InlineData(false, "bio", true)]
     [InlineData(true, null, false)]
     [InlineData(false, null, false)]
-    public async Task The_last_refusal_in_a_chain_is_billed_only_when_applicable(bool sticky, string? category, bool charged)
+    [InlineData(false, "general_harms", false, true)]
+    [InlineData(true, "general_harms", false, true)]
+    [InlineData(true, "unlisted", false)]
+    [InlineData(false, "unlisted", false)]
+    public async Task The_last_refusal_in_a_chain_is_billed_only_when_applicable(bool sticky, string? category, bool charged, bool malformed = false)
     {
         var root = JsonNode.Parse(ProviderUsageFixture.Read("anthropic-thinking-tool.json"))!;
         root["stop_reason"] = "refusal";
         root["stop_details"] = category is null ? null : new JsonObject { ["category"] = category };
-        root["content"] = new JsonArray();
+        if (malformed) root.AsObject().Remove("content");
+        else root["content"] = new JsonArray();
         var counters = root["usage"]!.AsObject();
         counters["output_tokens"] = 0;
         counters.Remove("output_tokens_details");
@@ -33,14 +60,22 @@ public sealed class AnthropicTurnRulesTests
         using var payer = Ziarno.Budgets.LlmBudget.For(new("provider-usage"));
         using var scope = UsageScope.Begin();
 
-        var response = await ProviderUsageFixture.Call(host, stream: false);
+        if (malformed)
+        {
+            await Assert.ThrowsAsync<LlmException>(() => ProviderUsageFixture.Call(host, stream: false));
+        }
+        else
+        {
+            var response = await ProviderUsageFixture.Call(host, stream: false);
+            Assert.Equal(ChatFinishReason.ContentFilter, response.FinishReason);
+            Assert.Equal((719L, 0L), (response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount));
+            Assert.Equal(((sticky ? 0 : 529 * 2 + 476 * 4) + (charged ? 719 : 0)) / 1_000_000m, response.GetCost());
+        }
 
         Assert.Single(server.Requests);
-        Assert.Equal(ChatFinishReason.ContentFilter, response.FinishReason);
-        Assert.Equal((719L, 0L), (response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount));
-        var record = Assert.Single(scope.Records);
+        var record = Assert.Single(scope.Records, r => r.Operation == (malformed ? "abandoned" : "chat"));
         Assert.Equal(((sticky ? 0L : 529L) + (charged ? 719L : 0L), sticky ? 0L : 476L), (record.InputTokens, record.OutputTokens));
-        Assert.Equal(((sticky ? 0 : 529 * 2 + 476 * 4) + (charged ? 719 : 0)) / 1_000_000m, response.GetCost());
+        Assert.Equal(((sticky ? 0 : 529 * 2 + 476 * 4) + (charged ? 719 : 0)) / 1_000_000m, record.Cost);
         Assert.Equal(record.Cost, Assert.Single(budget.Settled));
     }
 
@@ -235,7 +270,8 @@ public sealed class AnthropicTurnRulesTests
         usage["iterations"] = sticky ? new JsonArray(last) : new JsonArray(first, last);
     }
 
-    private static ServiceProvider FallbackHost(FaultyProvider server, ChatUsageBudget budget, string? otherCurrency, bool threshold = false)
+    private static ServiceProvider FallbackHost(FaultyProvider server, ChatUsageBudget budget, string? otherCurrency, bool threshold = false,
+        bool extraAlias = false, string? extraCurrency = null, bool differentRate = false)
     {
         var services = new ServiceCollection();
         services.AddZiarno(options =>
@@ -264,6 +300,18 @@ public sealed class AnthropicTurnRulesTests
                     {
                         Currency = otherCurrency, InputPerMillion = 1m, CachedInputPerMillion = 1m,
                         CacheWriteInputPerMillion = 1m, OutputPerMillion = 1m,
+                    },
+                };
+            }
+            if (extraAlias)
+            {
+                options.Models["other"] = new()
+                {
+                    Provider = "capture", Model = "claude-haiku-5-5", MaxOutputTokens = 128,
+                    Pricing = extraCurrency is null ? null : new()
+                    {
+                        Currency = extraCurrency, InputPerMillion = 1m, CachedInputPerMillion = 1m,
+                        CacheWriteInputPerMillion = 1m, OutputPerMillion = differentRate ? 3m : 1m,
                     },
                 };
             }

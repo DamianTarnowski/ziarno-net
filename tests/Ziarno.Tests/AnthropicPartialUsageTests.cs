@@ -10,6 +10,31 @@ namespace Ziarno.Tests;
 public sealed class AnthropicPartialUsageTests
 {
     [Fact]
+    public void With_a_server_fallback_the_following_HTTP_still_gets_its_own_output_reservation()
+    {
+        var progress = new ProviderUsageProgress("p", "claude-haiku-5-5");
+        using var entered = progress.Enter();
+        var invocation = ProviderUsageProgress.BeginInvocation("p", "claude-haiku-5-5")!;
+        var first = SseUsage();
+        var continuation = JsonUsage();
+        continuation.OutputTokenCount = null;
+        continuation.ReasoningTokenCount = null;
+        continuation.TotalTokenCount = null;
+        invocation.BeginHttp().UpdateBilledAttempts([("claude-haiku-5-5", first)], completed: true);
+        invocation.BeginHttp().Update(continuation, "claude-haiku-5-5", completed: true);
+        invocation.Return();
+
+        var route = Model();
+        var whole = ChatUsageAccounting.Resolve(route, progress.ReturnedUsage, 800, 600);
+        var cost = progress.Returned(route, whole, 800, 600, useConfiguredPricing: false)!.Value;
+
+        Assert.Equal(UsageTokenSource.Mixed, cost.Source);
+        Assert.Equal(719L + 14655, cost.Input);
+        Assert.Equal(first.OutputTokenCount + 600, cost.Output);
+        Assert.Equal(route.Pricing!.Calculate(first) + route.Pricing.Calculate(14655, 2861, 600, 11788), cost.Cost);
+    }
+
+    [Fact]
     public void Completed_segment_and_rejected_HTTP_keep_the_exact_known_cost()
     {
         var progress = new ProviderUsageProgress("p", "claude-haiku-5-5");

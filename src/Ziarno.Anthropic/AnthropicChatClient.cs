@@ -716,19 +716,21 @@ internal sealed partial class AnthropicChatClient(
             var category = hop < hops.Count && hops[hop]["trigger"] is JsonObject trigger ? AnthropicParser.Str(trigger["category"]) : null;
             hop++;
             var output = AnthropicParser.UsageCount(attempt["output_tokens"]);
-            if (output is not > 0 && category is not ("bio" or "frontier_llm" or "reasoning_extraction")) continue;
+            if (output is not > 0 && !BilledBeforeOutput(category)) continue;
             var earlier = new AnthropicSegment();
             earlier.ReadUsage(attempt);
             earlier.Output ??= 0;
             billed.Add((model, SegmentUsage(earlier)));
         }
         if (segment.StopReason == "refusal" && segment.Output == 0
-            && AnthropicParser.Str(segment.StopDetails?["category"]) is null or "cyber" or "cryptanalysis" or "general_harms")
+            && !BilledBeforeOutput(AnthropicParser.Str(segment.StopDetails?["category"])))
         {
             usage = new UsageDetails { InputTokenCount = 0, OutputTokenCount = 0, TotalTokenCount = 0 };
         }
         billed.Add((segment.Model, usage));
         request.UpdateBilledAttempts(billed, completed);
+
+        static bool BilledBeforeOutput(string? category) => category is "bio" or "frontier_llm" or "reasoning_extraction";
     }
 
     internal static UsageDetails SegmentUsage(AnthropicSegment segment) => AnthropicParser.Usage(

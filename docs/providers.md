@@ -54,7 +54,7 @@ When a Claude model refuses a request, Anthropic can let another model answer it
 
 `ChatResponse.Usage` describes the returned message. When Anthropic reports a `fallback_message` in `usage.iterations`, the chat usage record and budget include the billed attempts. A refusal after some output is billable. A refusal before output depends on the [category in Anthropic’s billing rules](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/pricing). Ordinary search iterations are already in the answer’s usage. They are counted once.
 
-Each attempt is priced separately. To use the fallback model’s rate, configure one alias for that model under the same provider in the requested model’s currency. If the matching price is missing or ambiguous, the estimate uses the requested model’s rate. Ziarno cannot infer omitted attempts. If the provider or gateway leaves out the [attempt breakdown](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/pricing), compare with the provider’s bill or disable server-side fallback.
+Each attempt is priced separately. Ziarno checks the fallback model’s prices under the same provider and in the requested model’s currency. It uses the charge if all matching prices give the same amount for that attempt. If no price matches or the amounts differ, the estimate uses the requested model’s rate. Ziarno cannot infer omitted attempts. If the provider or gateway leaves out the [attempt breakdown](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/pricing), compare with the provider’s bill or disable server-side fallback.
 
 ## Google
 
