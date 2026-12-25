@@ -24,9 +24,14 @@ public sealed partial class AiPseudonymizationSession : IDisposable
 {
     private const int MaxCharacters = 384_000;
     private const int MaxValues = 2048;
+    private const int MaxJsonDepth = 8;
     private const string Prefix = "[[ZP_";
     private const string Suffix = "]]";
+    private const string OtherKind = "term";   // a value in other letters than in the dictionary, or more than one value under one marker
     private static readonly object RestoredToolKey = new();
+    // A text with a credential is refused before any replacement. Looked for again next to markers, a credential would only be a marker itself
+    // ("password: [[ZP_…]]"), and its value could not be restored.
+    private static readonly PiiMaskOptions Numbers = PiiMaskOptions.StrictPrivacy with { Credentials = false, Tokens = false };
     private readonly AiAuditContext _origin;
     private readonly object _sync = new();
     private readonly Dictionary<string, Entry> _tokens = new(StringComparer.Ordinal);
@@ -60,23 +65,13 @@ public sealed partial class AiPseudonymizationSession : IDisposable
             RequireCurrent();
             if (PiiMasker.Audit(text, PiiMaskOptions.Secrets).HasMatches)
                 throw Refused("A credential requires local processing.");
-            var protectedTerms = ReplaceTerms(text, sourceField, terms);
-            var masked = PiiMasker.Mask(protectedTerms, PiiMaskOptions.StrictPrivacy,
-                (kind, value) => Token(sourceField, kind.ToString(), value));
-            foreach (var (kind, count) in masked.CountsByKind)
-                AddCount(kind.ToString(), count);
-
-            return DocumentNumber().ReplaceWithRetry(masked.RedactedText, match =>
-            {
-                AddCount("document", 1);
-                return match.Groups[1].Value + Token(sourceField, "document", match.Groups[2].Value);
-            });
+            return ReplaceFound(text, sourceField, ReadTerms(terms));
         }
     }
 
-    private string ReplaceTerms(string text, string field, IReadOnlyList<AiPseudonymizationTerm>? terms)
+    private static Dictionary<string, string> ReadTerms(IReadOnlyList<AiPseudonymizationTerm>? terms)
     {
-        if (terms is null || terms.Count == 0) return text;
+        terms ??= [];
         if (terms.Count > 128) throw Refused("The limit of case dictionary values was exceeded.");
         var dictionary = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var term in terms)
@@ -86,14 +81,111 @@ public sealed partial class AiPseudonymizationSession : IDisposable
                 || term.Value.Contains(Prefix, StringComparison.Ordinal) || !dictionary.TryAdd(term.Value, term.Kind))
                 throw Refused("Invalid case dictionary value.");
         }
-        var pattern = string.Join("|", dictionary.Keys.OrderByDescending(value => value.Length).Select(Regex.Escape));
-        return new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)).ReplaceWithRetry(text, match =>
-        {
-            var kind = dictionary[match.Value];
-            AddCount(kind, 1);
-            return Token(field, kind, match.Value);
-        });
+        return dictionary;
     }
+
+    private string ReplaceFound(string text, string field, Dictionary<string, string> dictionary, int depth = 0)
+    {
+        // A marker can hide behind an escape sequence, and every level of JSON inside JSON doubles the length of the result.
+        if (depth > MaxJsonDepth || text.Contains(Prefix, StringComparison.Ordinal)) throw Refused("The content or the field name does not fit the pseudonymization contract.");
+        // Strings with escape sequences in JSON are replaced decoded, as in PiiMasker, and then the whole text.
+        text = ReplaceOnce(JsonEscapes.Replace(text, value => ReplaceFound(value, field, dictionary, depth + 1)), field, dictionary);
+        // Once more for what only now stands alone: "601 234 567" right after the address "ul. Polna 12".
+        return ReplaceOnce(text, field, dictionary);
+    }
+
+    /// <summary>
+    /// Replaces the numbers, the e-mail addresses and the dictionary values. All of them are looked for in the same text, and the ones that
+    /// overlap get one marker: "Jan" from the dictionary would otherwise cut "jan@kowalski.pl", and the rest of the address would stay.
+    /// </summary>
+    private string ReplaceOnce(string text, string field, Dictionary<string, string> dictionary)
+    {
+        var found = FindNumbers(text);
+        if (dictionary.Count > 0)
+        {
+            var search = TermRegex(string.Join("|", dictionary.Keys.OrderByDescending(value => value.Length).Select(TermPattern)));
+            var from = 0;
+            foreach (Match marker in Marker().Matches(text))
+            {
+                FindTerms(from, marker.Index);
+                from = marker.Index + marker.Length;
+            }
+
+            FindTerms(from, text.Length);
+
+            void FindTerms(int start, int end)
+            {
+                if (start < end) found.AddRange(search.MatchesWithRetry(text[start..end]).Select(match => (start + match.Index, start + match.Index + match.Length, OtherKind)));
+            }
+        }
+
+        found.Sort();
+        var result = new StringBuilder(text.Length);
+        var copied = 0;
+        for (var i = 0; i < found.Count;)
+        {
+            var (start, end, kind) = found[i];
+            for (i++; i < found.Count && found[i].Start < end; i++)
+            {
+                if (found[i].Start == start && found[i].End == end) kind = kind == OtherKind ? found[i].Kind : kind;
+                else if (found[i].End > end) (end, kind) = (found[i].End, found[i].Start == start ? found[i].Kind : OtherKind);
+            }
+
+            // A value from the dictionary has the category of the application, which restores fields by it.
+            var value = text[start..end];
+            result.Append(text, copied, start - copied).Append(Replace(field, dictionary.GetValueOrDefault(value, kind), value));
+            copied = end;
+        }
+
+        return result.Append(text, copied, text.Length - copied).ToString();
+    }
+
+    private string Replace(string field, string kind, string value)
+    {
+        AddCount(kind, 1);
+        return Token(field, kind, value);
+    }
+
+    /// <summary>The places of the numbers and the e-mail addresses. The masker gives only their values, so the places are counted from its result.</summary>
+    private static List<(int Start, int End, string Kind)> FindNumbers(string text)
+    {
+        var values = new Dictionary<string, (string Kind, string Value)>(StringComparer.Ordinal);
+        var masked = PiiMasker.Mask(text, Numbers, (kind, value) => Mark(kind.ToString(), value), decodeJson: false).RedactedText;
+        masked = DocumentNumber().ReplaceWithRetry(masked, match => match.Groups[1].Value + Mark("document", match.Groups[2].Value));
+
+        var found = new List<(int Start, int End, string Kind)>(values.Count);
+        var removed = 0;
+        foreach (var marker in Marker().Matches(masked).Select(match => (match.Index, match.Value)))
+        {
+            if (!values.TryGetValue(marker.Value, out var number)) continue;   // a marker that was already in the text
+            var (kind, value) = number;
+            var start = marker.Index + removed;
+            if (string.CompareOrdinal(text, start, value, 0, value.Length) != 0) throw Refused("The text could not be masked.");
+            found.Add((start, start + value.Length, kind));
+            removed += value.Length - marker.Value.Length;
+        }
+
+        return found;
+
+        string Mark(string kind, string value)
+        {
+            var marker = Prefix + string.Create(20, values.Count, static (letters, number) =>
+            {
+                for (var i = letters.Length - 1; i >= 0; i--, number /= 26) letters[i] = (char)('a' + number % 26);
+            }) + Suffix;
+            values.Add(marker, (kind, value));
+            return marker;
+        }
+    }
+
+    /// <summary>A value of up to 4 characters ("Rak", "Mały") matches only as a separate word, also with a Polish case ending: "brakuje" and "kontrakt" are not a surname. In JSON a word can follow an escape such as \n.</summary>
+    private static string TermPattern(string value) => !IsShortWord(value) ? Regex.Escape(value)
+        : $@"(?:(?<![\p{{L}}\p{{N}}])|(?<=\\[bfnrt])){Regex.Escape(value)}(?=(?:i?(?:a|owi|owie|em|ej|e|u|ę|ą|o|ów|om|ami|ach|mi?|ch|ego|emu)|i|y|ym|go|mu)?(?![\p{{L}}\p{{N}}]))";
+
+    private static bool IsShortWord(string value) => value.Length <= 4 && value.All(char.IsLetterOrDigit);
+
+    private static Regex TermRegex(string pattern) =>
+        new(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     /// <summary>Supplements the rules and the dictionary with literal values recognized in the text by a local model.</summary>
     public async Task<string> ProtectAsync(IZiarno ai, string task, string sourceField, string text,
@@ -387,7 +479,8 @@ public sealed partial class AiPseudonymizationSession : IDisposable
         ArgumentNullException.ThrowIfNull(text);
         _ = ReplaceMarkers(text, null, validateOnly: true);
         var plain = Marker().Replace(text, "");
-        if (_values.Keys.Any(entry => plain.Contains(entry.Value, StringComparison.OrdinalIgnoreCase))
+        if (_values.Keys.Any(entry => plain.Contains(entry.Value, StringComparison.OrdinalIgnoreCase)
+                && (!IsShortWord(entry.Value) || TermRegex(TermPattern(entry.Value)).MatchWithRetry(plain).Success))
             || PiiMasker.Audit(plain, PiiMaskOptions.StrictPrivacy).HasMatches || DocumentNumber().MatchWithRetry(plain).Success)
             throw Refused("The content prepared for sending contains an unprotected value.");
     }
@@ -458,7 +551,8 @@ public sealed partial class AiPseudonymizationSession : IDisposable
 
     private static bool HasPartialMarker(ReadOnlySpan<char> text)
     {
-        for (var len = 1; len < Prefix.Length; len++)
+        // A single "[" at the end is ordinary text, for example the interval [0, 5[.
+        for (var len = 2; len < Prefix.Length; len++)
             if (text.EndsWith(Prefix.AsSpan(0, len), StringComparison.Ordinal)) return true;
         return false;
     }

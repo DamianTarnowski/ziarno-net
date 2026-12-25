@@ -1164,12 +1164,13 @@ public sealed class GeminiRealtimeTests
         await using var server = new ReplayServer(async (connection, ct) =>
         {
             await connection.WaitForAsync(1, ct);
-            if (connection.Index > 0 && !first.Task.IsCompleted)
+            if (connection.Index == 1 && !first.Task.IsCompleted)
             {
                 await connection.CloseAsync(ct, WebSocketCloseStatus.PolicyViolation, "BidiGenerateContent session is already connected to an existing client");
                 return;
             }
 
+            if (connection.Index > 1) await first.Task.WaitAsync(ct);   // the client has closed the old connection; this server may notice it later
             await connection.ReplyToSetupAsync(ct);
             if (connection.Index == 0)
             {

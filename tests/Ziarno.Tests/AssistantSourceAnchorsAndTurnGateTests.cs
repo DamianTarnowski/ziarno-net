@@ -436,6 +436,117 @@ public sealed class AssistantSourceAnchorsAndTurnGateTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ConversationTurnGate(new ConversationTurnGateOptions { MaxTrackedRevisions = 5 }));
     }
 
+    /// <summary>Removing the link from "[S1](a): b" leaves a reference definition that would replace the address under every [S1] of the answer.</summary>
+    [Theory]
+    [InlineData("[S1](https://a.example): https://evil.example", true)]
+    [InlineData("[S1][ref]: https://evil.example", true)]
+    [InlineData("[[S1]](https://a.example): https://evil.example", true)]
+    [InlineData("[S1](https://a.example): https://evil.example", false)]
+    [InlineData("[S1[S92[S93[S94[S95]]]]](https://a.example): https://evil.example", false)]
+    public void SanitizeAnswer_removed_link_does_not_uncover_a_reference_definition(string definition, bool keepUnresolvedMarkers)
+    {
+        var registry = new AssistantSourceAnchorRegistry(OwnerA);
+        var s1 = registry.Register("doc", "doc-1", "Contract");
+
+        var result = registry.SanitizeAnswer("Amount from [S1] and [S7].\n" + definition, keepUnresolvedMarkers);
+
+        Assert.Equal(keepUnresolvedMarkers ? "Amount from [S1] and [S7]." : "Amount from [S1] and.", result.Text);
+        Assert.Equal([s1], result.CitedAnchors);
+        Assert.Single(result.StrippedTokens, "S7");
+        Assert.Empty(registry.SanitizeAnswer(definition, keepUnresolvedMarkers).CitedAnchors);
+    }
+
+    /// <summary>A renderer collapses a line break in a label to a space, so it is still [S1].</summary>
+    [Theory]
+    [InlineData("Amount [S1].\n\n[S1\n]: https://evil.example", "Amount [S1].\n")]
+    [InlineData("Amount [S1].\n\n[\r\nS1]: https://evil.example", "Amount [S1].\n")]
+    [InlineData("> Amount [S1].\n>\n> [S1\n> ]: https://evil.example", "> Amount [S1].\n>")]
+    [InlineData("Amount [S1].\n\n10. > [S1\n    > ]: https://evil.example", "Amount [S1].\n")]
+    [InlineData("Amount [S1].\n\n10. > [S1]:\n    > https://evil.example", "Amount [S1].\n")]
+    [InlineData("Amount [S1\n](https://evil.example) total", "Amount [S1] total")]
+    [InlineData("Amount [S1,\nS1] total", "Amount [S1] total")]
+    [InlineData("Amount [S1] [S1\n\n]: https://ok.example", "Amount [S1] [S1\n\n]: https://ok.example")]   // an empty line: not a label
+    public void SanitizeAnswer_label_broken_between_lines_is_the_same_reference(string answer, string expected)
+    {
+        var registry = new AssistantSourceAnchorRegistry(OwnerA);
+        var s1 = registry.Register("doc", "doc-1", "Contract");
+
+        var result = registry.SanitizeAnswer(answer);
+
+        Assert.Equal(expected, result.Text);
+        Assert.Equal([s1], result.CitedAnchors);
+    }
+
+    /// <summary>A definition works in the whole answer also when it stands in a quote or in a list item.</summary>
+    [Theory]
+    [InlineData("> \t[S1]: https://evil.example")]
+    [InlineData("- [S1]: https://evil.example")]
+    [InlineData("* + [S1]: https://evil.example")]
+    [InlineData("12) [S1]: https://evil.example")]
+    [InlineData("1.  > [S1]: https://evil.example")]
+    [InlineData("      [S1]: https://evil.example")]
+    public void SanitizeAnswer_removes_a_reference_definition_from_a_quote_and_a_list(string definition)
+    {
+        var registry = new AssistantSourceAnchorRegistry(OwnerA);
+        var s1 = registry.Register("doc", "doc-1", "Contract");
+
+        var result = registry.SanitizeAnswer("1. Amount from [S1].\n\n" + definition + "\nNext.");
+
+        Assert.Equal("1. Amount from [S1].\n\nNext.", result.Text);
+        Assert.Equal([s1], result.CitedAnchors);
+        const string Described = "- [S1]: lease from May\n- **[S1]**: contract\n2.5 [S1]: text\n-[S1]: text";
+        Assert.Equal(Described, registry.SanitizeAnswer(Described).Text);
+    }
+
+    /// <summary>A renderer drops the quote markers of the quote that the link stands in, so its address may start on the next line.</summary>
+    [Theory]
+    [InlineData("> See [S1](\n> https://evil.example)", "> See [S1]")]
+    [InlineData("> - See [S1](https://evil.example\n>   \"title\")", "> - See [S1]")]
+    [InlineData("- > > See [S1](\n  > > https://evil.example) now", "- > > See [S1] now")]
+    [InlineData("> See [[S1]](\n> https://evil.example)", "> See [S1]")]
+    [InlineData("> See [S1](\nhttps://evil.example)", "> See [S1]")]
+    public void SanitizeAnswer_removes_a_link_broken_between_lines_of_a_quote(string answer, string expected)
+    {
+        var registry = new AssistantSourceAnchorRegistry(OwnerA);
+        registry.Register("doc", "doc-1", "Contract");
+
+        var result = registry.SanitizeAnswer(answer);
+
+        Assert.Equal(expected, result.Text);
+        Assert.Equal(1, result.StrippedMarkdownLinks);
+    }
+
+    /// <summary>A quote that starts on the next line is separate text, not the address of a definition or a link.</summary>
+    [Theory]
+    [InlineData("10. [S1]:\n    > 95%", "10. [S1]:\n    > 95%")]
+    [InlineData("[S1]:\n>95%", "[S1]:\n>95%")]
+    [InlineData("- [S1]:\n  > Approved", "- [S1]:\n  > Approved")]
+    [InlineData("> [S1]:\n> > 95%", "> [S1]:\n> > 95%")]
+    [InlineData("See [S1](\n> 95%)", "See [S1](\n> 95%)")]
+    [InlineData("[S1]: https://evil.example\n> \"Approved\"", "> \"Approved\"")]
+    public void SanitizeAnswer_keeps_a_quote_under_a_source(string answer, string expected)
+    {
+        var registry = new AssistantSourceAnchorRegistry(OwnerA);
+        registry.Register("doc", "doc-1", "Contract");
+
+        Assert.Equal(expected, registry.SanitizeAnswer(answer).Text);
+    }
+
+    /// <summary>A list of sources with one-word titles is a list of definitions for CommonMark: the words stay, and [S1] gets no other address.</summary>
+    [Theory]
+    [InlineData("Sources:\n- [S1]: Contract\n- [S2]: annex_2.pdf", "Sources:\n- [S1] Contract\n- [S2] annex_2.pdf")]
+    [InlineData("Decision\n2. [S1]: Approved", "Decision\n2. [S1] Approved")]
+    [InlineData("[S1]:Contract\n[S2]:\n  Annex", "[S1] Contract\n[S2]\n  Annex")]
+    [InlineData("- [S1]: Contract\n- [S2]: /logout", "- [S1] Contract")]
+    public void SanitizeAnswer_keeps_a_one_word_description_of_a_source(string answer, string expected)
+    {
+        var registry = new AssistantSourceAnchorRegistry(OwnerA);
+        registry.Register("doc", "doc-1", "Contract");
+        registry.Register("doc", "doc-2", "Annex");
+
+        Assert.Equal(expected, registry.SanitizeAnswer(answer).Text);
+    }
+
     private sealed class ManualTimeProvider : TimeProvider
     {
         private long _ticks = TimeSpan.TicksPerSecond * 1000;
