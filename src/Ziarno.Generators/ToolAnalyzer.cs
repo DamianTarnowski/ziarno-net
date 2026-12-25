@@ -280,21 +280,19 @@ internal sealed partial class ToolAnalyzer
                 continue;
             }
 
-            var special = SpecialArgument(parameter);
+            // A null default in nullable-oblivious code also permits an explicit null argument.
+            var nullByDefault = parameter.Type.IsReferenceType && parameter.HasExplicitDefaultValue && parameter.ExplicitDefaultValue is null;
+            var parameterType = nullByDefault ? parameter.Type.WithNullableAnnotation(NullableAnnotation.Annotated) : parameter.Type;
+            arguments.Add(nullByDefault ? local + "!" : local);
+            var special = SpecialArgument(parameterType);
             if (special is not null)
             {
-                body.Append(parameter.Type.ToDisplayString(AnnotatedFormat)).Append(' ').Append(local).Append(" = ").Append(special).AppendLine(";");
-                arguments.Add(local);
+                body.Append(parameterType.ToDisplayString(AnnotatedFormat)).Append(' ').Append(local).Append(" = ").Append(special).AppendLine(";");
                 continue;
             }
 
             var nameLiteral = Literal(parameter.Name);
             var element = "a" + i.ToString(CultureInfo.InvariantCulture);
-            // `string filter = null` without an annotation (code without #nullable): null is allowed, so schema and reading are as for `string?`
-            // (otherwise there would be "default": null next to "type": "string", and an explicit null from the model would end in an exception).
-            var nullByDefault = parameter.Type.IsReferenceType && parameter.HasExplicitDefaultValue && parameter.ExplicitDefaultValue is null;
-            var parameterType = nullByDefault ? parameter.Type.WithNullableAnnotation(NullableAnnotation.Annotated) : parameter.Type;
-            arguments.Add(nullByDefault ? local + "!" : local);
             var value = Value(parameterType, element, nameLiteral, 0);
             if (value is null)
             {
@@ -480,7 +478,8 @@ internal sealed partial class ToolAnalyzer
             SpecialType.System_Boolean => $"BooleanResult({variable})",
             SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64 => $"NumberResult((long){variable})",
             SpecialType.System_Byte or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64 => $"NumberResult((ulong){variable})",
-            SpecialType.System_Single or SpecialType.System_Double => $"NumberResult((double){variable})",
+            SpecialType.System_Single => $"NumberResult((float){variable})",
+            SpecialType.System_Double => $"NumberResult((double){variable})",
             SpecialType.System_Decimal => $"NumberResult({variable})",
             SpecialType.System_DateTime => $"{variable}.ToString(\"O\", global::System.Globalization.CultureInfo.InvariantCulture)",
             _ => type.ToDisplayString() switch
@@ -494,17 +493,17 @@ internal sealed partial class ToolAnalyzer
         };
     }
 
-    private string? SpecialArgument(IParameterSymbol parameter)
+    private static string? SpecialArgument(ITypeSymbol parameterType)
     {
-        // CancellationToken? (Nullable) and ToolContext? are also outside the schema; an optional ToolContext? gets null when there is no context.
-        var type = NullableUnderlying(parameter.Type) ?? parameter.Type;
-        var optional = parameter.NullableAnnotation == NullableAnnotation.Annotated || NullableUnderlying(parameter.Type) is not null;
+        // Keep context, service and cancellation parameters out of the model schema.
+        var type = NullableUnderlying(parameterType) ?? parameterType;
+        var optional = parameterType.NullableAnnotation == NullableAnnotation.Annotated;
         return type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat.WithMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.None)) switch
         {
             "Ziarno.Tools.ToolContext" => optional ? "FindToolContext(arguments)" : "GetToolContext(arguments)",
             "System.Threading.CancellationToken" => "cancellationToken",
             "Microsoft.Extensions.AI.AIFunctionArguments" => "arguments",
-            "System.IServiceProvider" => parameter.NullableAnnotation == NullableAnnotation.Annotated ? "arguments.Services" : "GetServices(arguments, Name)",
+            "System.IServiceProvider" => optional ? "arguments.Services" : "GetServices(arguments, Name)",
             _ => null,
         };
     }
@@ -710,13 +709,13 @@ internal sealed partial class ToolAnalyzer
         {
             schema = StjUnionSchema(union, visiting);
         }
-        else if (StjScalar(plain) is { } scalar)
-        {
-            schema = scalar;
-        }
         else if (IsConverted(plain))
         {
             schema = new JObj();   // only the converter of the application knows the JSON shape: no constraints, as in AIFunctionFactory
+        }
+        else if (StjScalar(plain) is { } scalar)
+        {
+            schema = scalar;
         }
         else if (DictionaryValue(plain) is { } value)
         {
@@ -814,10 +813,13 @@ internal sealed partial class ToolAnalyzer
                 schema.Set("description", JNode.Str(description));
             }
 
-            var nullable = property.Type.IsReferenceType && property.Type.NullableAnnotation == NullableAnnotation.Annotated;
+            // Allow null in nullable-oblivious code. A default alone does not override an explicit non-nullable annotation.
+            var nullByDefault = hasDefault && property.Type.IsReferenceType && parameter!.ExplicitDefaultValue is null;
+            var nullable = property.Type.IsReferenceType && (property.Type.NullableAnnotation == NullableAnnotation.Annotated
+                || (nullByDefault && property.Type.NullableAnnotation == NullableAnnotation.None));
             var custom = IsConverted(property.Symbol, property.Type);
             Merge(schema, custom ? new JObj() : StjSchema(property.Type, nullable, visiting, HasStringEnumConverter(property.Symbol)));
-            if (!custom && hasDefault
+            if (!custom && hasDefault && (nullable || !nullByDefault)
                 && DefaultJson(parameter!.Type, parameter.ExplicitDefaultValue, stjEnums: true, propertyStringEnum: HasStringEnumConverter(property.Symbol)) is { } json)
             {
                 schema.Set("default", json);
@@ -1140,7 +1142,7 @@ internal sealed partial class ToolAnalyzer
             double number when double.IsNaN(number) || double.IsInfinity(number) => null,   // JSON has no NaN/Infinity
             float number when float.IsNaN(number) || float.IsInfinity(number) => null,
             double number => JNode.Raw(number.ToString("R", CultureInfo.InvariantCulture)),
-            float number => JNode.Raw(((double)number).ToString("R", CultureInfo.InvariantCulture)),
+            float number => JNode.Raw(number.ToString("R", CultureInfo.InvariantCulture)),
             char letter => JNode.Str(letter.ToString()),
             IFormattable number => JNode.Raw(number.ToString(null, CultureInfo.InvariantCulture)),
             _ => null,
@@ -1221,10 +1223,13 @@ internal sealed partial class ToolAnalyzer
         return null;
     }
 
-    /// <summary>Item of any collection (implements IEnumerable&lt;T&gt;, except text), for the schema of types read by STJ.</summary>
+    /// <summary>
+    /// Element of a collection or memory buffer as read by System.Text.Json.
+    /// </summary>
     private static ITypeSymbol? EnumerableElement(ITypeSymbol type) =>
         type.SpecialType == SpecialType.System_String
             ? null
+            : type.OriginalDefinition.ToDisplayString() is "System.Memory<T>" or "System.ReadOnlyMemory<T>" ? ((INamedTypeSymbol)type).TypeArguments[0]
             : type.AllInterfaces.FirstOrDefault(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)?.TypeArguments[0];
 
     private static ITypeSymbol? DictionaryValue(ITypeSymbol type) => DictionaryTypes(type)?.Value;
@@ -1261,7 +1266,7 @@ internal sealed partial class ToolAnalyzer
     {
         for (var current = type; current is not null; current = current.BaseType)
         {
-            if (current.ToDisplayString() is "Microsoft.Extensions.AI.AIContent" or "System.Text.Json.JsonElement" or "System.Text.Json.Nodes.JsonNode")
+            if (current.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString() is "Microsoft.Extensions.AI.AIContent" or "System.Text.Json.JsonElement" or "System.Text.Json.Nodes.JsonNode")
             {
                 return true;
             }

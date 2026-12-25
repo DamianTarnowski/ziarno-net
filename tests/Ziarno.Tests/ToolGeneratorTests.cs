@@ -709,6 +709,133 @@ public sealed class ToolGeneratorTests
         Assert.Contains("\\\"Stage\\\":{}", source, StringComparison.Ordinal);   // the converter reads text, so a number in the schema would be wrong
     }
 
+    /// <summary>Without [JsonConstructor], the struct would silently discard the amount.</summary>
+    [Theory]
+    [InlineData("public Amount(decimal value) { Value = value; } public decimal Value { get; }", true)]
+    [InlineData("public Amount(decimal value) { Value = value; } public Amount(int value) { Value = value; } public decimal Value { get; }", true)]
+    [InlineData("[JsonConstructor] public Amount(decimal value) { Value = value; } public decimal Value { get; }", false)]
+    [InlineData("public Amount(decimal value) { Value = value; } public decimal Value { get; init; }", false)]
+    [InlineData("public decimal Net { get; init; } public decimal Value => Net * 2;", false)]
+    public void A_struct_that_discards_JSON_values_produces_a_diagnostic(string members, bool refused)
+    {
+        var (generator, _, _) = Run($$"""
+            public readonly struct Amount { {{members}} }
+
+            public sealed record LineItem(string Name, Amount Price);
+
+            [JsonSerializable(typeof(LineItem))]
+            public sealed class AppJson() : JsonSerializerContext(null)
+            {
+                public static AppJson Default { get; } = new();
+
+                protected override System.Text.Json.JsonSerializerOptions? GeneratedSerializerOptions => null;
+
+                public override System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type) => null;
+            }
+
+            [ZiarnoToolJson(typeof(AppJson))]
+            public static partial class Narzedzia
+            {
+                [ZiarnoTool, Description("x")] public static string Save(LineItem item) => "";
+            }
+            """);
+
+        Assert.Equal(refused, generator.Any(d => d.Id == "ZTG002" && d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("Amount.Value", StringComparison.Ordinal)));
+    }
+
+    /// <summary>Use the format the serializer accepts in the schema.</summary>
+    [Fact]
+    public void Schemas_cover_list_converters_memory_and_default_null()
+    {
+        var (generator, compilation, source) = Run("""
+            public sealed class Minutes : JsonConverter<TimeSpan>
+            {
+                public override TimeSpan Read(ref System.Text.Json.Utf8JsonReader reader, Type type, System.Text.Json.JsonSerializerOptions options) => TimeSpan.FromMinutes(reader.GetInt32());
+                public override void Write(System.Text.Json.Utf8JsonWriter writer, TimeSpan value, System.Text.Json.JsonSerializerOptions options) => writer.WriteNumberValue(value.TotalMinutes);
+            }
+
+            public sealed class Line
+            {
+                public List<TimeSpan> Breaks { get; set; } = [];
+                public ReadOnlyMemory<float> Measurements { get; set; }
+                public Memory<byte> File { get; set; }
+            }
+
+            #nullable disable
+            public sealed record Filter(string Client = null);
+            #nullable restore
+            public sealed record Strict(string Client = null!);
+
+            [JsonSourceGenerationOptions(Converters = new[] { typeof(Minutes) })]
+            [JsonSerializable(typeof(Line))]
+            [JsonSerializable(typeof(Filter))]
+            [JsonSerializable(typeof(Strict))]
+            public sealed class AppJson() : JsonSerializerContext(null)
+            {
+                public static AppJson Default { get; } = new();
+
+                protected override System.Text.Json.JsonSerializerOptions? GeneratedSerializerOptions => null;
+
+                public override System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type) => null;
+            }
+
+            [ZiarnoToolJson(typeof(AppJson))]
+            public static partial class Narzedzia
+            {
+                [ZiarnoTool, Description("x")] public static string Save(Line line, Filter filter, Strict strict) => "";
+            }
+            """);
+
+        Assert.Empty(generator);
+        Assert.True(compilation.IsEmpty, string.Join(Environment.NewLine, compilation));
+        var plain = source.Replace("\\\"", "'", StringComparison.Ordinal);
+        Assert.Contains("'Breaks':{'type':'array','items':{}},"
+            + "'Measurements':{'type':'array','items':{'type':'number'}},'File':{'type':'string','description':'bytes in base64'}}", plain, StringComparison.Ordinal);
+        Assert.Contains("'filter':{'type':'object','properties':{'Client':{'type':['string','null'],'default':null}}}", plain, StringComparison.Ordinal);
+        Assert.Contains("'strict':{'type':'object','properties':{'Client':{'type':'string'}}}", plain, StringComparison.Ordinal);
+    }
+
+    /// <summary>Optional image and JSON node results need no JSON context.</summary>
+    [Fact]
+    public void Nullable_content_and_JSON_node_results_are_supported()
+    {
+        var (generator, compilation, source) = Run("""
+            public static partial class Narzedzia
+            {
+                [ZiarnoTool, Description("x")] public static Task<AIContent?> Image() => Task.FromResult<AIContent?>(null);
+                [ZiarnoTool, Description("x")] public static System.Text.Json.Nodes.JsonNode? Node() => null;
+                [ZiarnoTool, Description("x")] public static IReadOnlyList<AIContent?> ListItems() => [];
+            }
+            """);
+
+        Assert.Empty(generator);
+        Assert.True(compilation.IsEmpty, string.Join(Environment.NewLine, compilation));
+        Assert.DoesNotContain("JsonResult(", source, StringComparison.Ordinal);
+    }
+
+    /// <summary>In nullable-oblivious code a null default makes a context or service optional.</summary>
+    [Fact]
+    public void Context_and_service_parameters_with_default_null_are_optional()
+    {
+        var (generator, compilation, source) = Run("""
+            #nullable disable
+            public static partial class Narzedzia
+            {
+                [ZiarnoTool, Description("x")] public static string A(ToolContext context = null, IServiceProvider services = null) => "";
+                [ZiarnoTool, Description("x")] public static string B(ToolContext context, IServiceProvider services) => "";
+            }
+            """);
+
+        Assert.Empty(generator);
+        Assert.True(compilation.IsEmpty, string.Join(Environment.NewLine, compilation));
+        var optional = source[source.IndexOf("class __ZiarnoTool_A", StringComparison.Ordinal)..source.IndexOf("class __ZiarnoTool_B", StringComparison.Ordinal)];
+        Assert.Contains("= FindToolContext(arguments);", optional, StringComparison.Ordinal);
+        Assert.Contains("= arguments.Services;", optional, StringComparison.Ordinal);
+        var needed = source[source.IndexOf("class __ZiarnoTool_B", StringComparison.Ordinal)..];
+        Assert.Contains("= GetToolContext(arguments);", needed, StringComparison.Ordinal);
+        Assert.Contains("= GetServices(arguments, Name);", needed, StringComparison.Ordinal);
+    }
+
 #if NET11_0_OR_GREATER
     /// <summary>Derived types chosen by the JSON generator or by code of the application: their values could not be checked before the call.</summary>
     [Theory]

@@ -9,6 +9,9 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - A temporary failure in `ValidateAsync` preserves the candidate and reports that validation could not finish. An issue raised by a critic counts as fixed only after a new review. Critic and repair requests keep the selected union case.
 
+- Generated tools keep single precision for `float` values and defaults. `GeneratedAIFunction.NumberResult(float)` is the new overload used by generated code. Update the generator and runtime together.
+- Tool schemas handle memory buffers, list converters, nullable content and optional context or service parameters. A struct member that would silently lose its value on deserialization now gives a diagnostic.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

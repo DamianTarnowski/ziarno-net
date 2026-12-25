@@ -127,6 +127,13 @@ internal sealed partial class ToolAnalyzer
                     break;
                 }
 
+                if (IsLostInStruct(property, plain))
+                {
+                    Error(ToolDiagnostics.UnsupportedParameter, _checkedArgument,
+                        $"{property.Symbol.ToDisplayString()} would keep its default value because System.Text.Json skips the struct constructor. Use [JsonConstructor] or an init accessor");
+                    break;
+                }
+
                 // STJ skips a property that it cannot set, whatever its value, unless it adds to the object or collection that the property holds.
                 var populated = parameter is null && !property.Settable;
                 if (populated && !IsPopulated(property, plain))
@@ -154,6 +161,12 @@ internal sealed partial class ToolAnalyzer
 
         return index;
     }
+
+    /// <summary>A get-only struct member set solely by a constructor that System.Text.Json does not invoke.</summary>
+    private bool IsLostInStruct(JsonMember property, ITypeSymbol owner) =>
+        !property.Settable && owner is INamedTypeSymbol { IsValueType: true } named && !named.InstanceConstructors.Any(IsMarkedConstructor)
+        && named.InstanceConstructors.SelectMany(c => c.Parameters)
+            .Any(p => string.Equals(p.Name, property.Symbol.Name, StringComparison.OrdinalIgnoreCase) && IsSameAtRunTime(p.Type, property.Type));
 
     /// <summary>
     /// System.Text.Json fills the property without a setter in place: the property, its type or the context asks for

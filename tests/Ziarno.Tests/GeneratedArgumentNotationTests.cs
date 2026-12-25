@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Ziarno.Tools;
 
@@ -57,6 +58,9 @@ public static partial class ArgumentNotationTools
 
     [ZiarnoTool("ratios"), Description("Ratios.")]
     public static string Ratios(float[] value) => string.Join("|", value.Select(v => v.ToString(CultureInfo.InvariantCulture)));
+
+    [ZiarnoTool("price"), Description("Price.")]
+    public static float? Price(float discount = 0.1f) => discount < 0 ? float.NaN : 19.99f;
 }
 
 /// <summary>
@@ -72,6 +76,17 @@ public sealed class GeneratedArgumentNotationTests
     private static AIFunctionArguments Value(string json) => GeneratedArgumentPreflightTests.Arguments("{\"value\":" + json + "}");
 
     private static async Task<string?> Invoke(string tool, string json) => (await Tool(tool).InvokeAsync(Value(json), Ct))?.ToString();
+
+    /// <summary>Preserve the single-precision representation in both the result and the schema default.</summary>
+    [Fact]
+    public async Task Float_results_and_defaults_keep_single_precision_notation()
+    {
+        var tool = Tool("price");
+
+        Assert.Equal("19.99", Assert.IsType<JsonElement>(await tool.InvokeAsync([], Ct)).GetRawText());
+        Assert.Equal("NaN", (await tool.InvokeAsync(new AIFunctionArguments { ["discount"] = -1 }, Ct))?.ToString());
+        Assert.Equal("0.1", tool.JsonSchema.GetProperty("properties").GetProperty("discount").GetProperty("default").GetRawText());
+    }
 
     [Theory]
     [InlineData("day", "\"05.12.2026\"")]

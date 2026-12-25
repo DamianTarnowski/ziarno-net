@@ -696,6 +696,11 @@ public abstract partial class GeneratedAIFunction : AIFunction
     [EditorBrowsable(EditorBrowsableState.Never)]
     protected static object NumberResult(ulong value) => Write(value, "result");
 
+    /// <summary>Preserve single precision. Widening 19.99f to <c>double</c> would send 19.989999771118164.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    protected static object NumberResult(float value) =>
+        float.IsFinite(value) ? Write(value, "result") : value.ToString(CultureInfo.InvariantCulture);
+
     [EditorBrowsable(EditorBrowsableState.Never)]
     protected static object NumberResult(double value) =>
         double.IsFinite(value) ? Write(value, "result") : value.ToString(CultureInfo.InvariantCulture);   // JSON has no NaN/Infinity
