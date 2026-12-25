@@ -12,6 +12,7 @@
     <Project Path="tests/Ziarno.LiveTests/Ziarno.LiveTests.csproj" />
   </Folder>
   <Folder Name="/samples/">
+    <Project Path="samples/Budget/Budget.csproj" />
     <Project Path="samples/Quickstart/Quickstart.csproj" />
     <Project Path="samples/SafeTools/SafeTools.csproj" />
   </Folder>

@@ -1,16 +1,63 @@
 # Ziarno
 
-A .NET library that puts one predictable layer between your application and language models.
+[Run without a key](#try-a-budget-without-a-key) · [Connect a model](#connect-a-model) · [Packages](#packages) · [Tools](docs/tools.md) · [Documentation](#documentation)
 
-Your code asks for a task, such as `assistant` or `read-invoice`. Configuration decides which model answers, what happens when it fails, how much it may cost and which data it may see. The interfaces are the ones from [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai), so `IChatClient` stays `IChatClient`.
+**One named task can use several model providers.** Your .NET application asks for `assistant` or `read-invoice`. Configuration picks the model, fallback order and data residency. Your application sets spending limits. The client in your application is still `IChatClient` from Microsoft.Extensions.AI.
+
+[Follow a request](docs/architecture.md) · [Task configuration](docs/configuration.md) · [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai)
+
+## Try a budget without a key
+
+A shop has **one US dollar** for the day. It has spent 20 cents and reserved another 60 for an export. A caption job needs an estimate of 35 cents. What happens if it arrives just as the export reservation expires?
+
+[![The shop has 20 cents available at minute four. When the 60 cent hold expires at minute five, it has 80 cents available.](samples/Budget/timeline.svg)](samples/Budget/README.md)
+
+From the repository root, with the .NET 11 SDK, run the two commands in the same terminal.
+
+1. `cd samples/Budget`
+2. `dotnet run`
+
+Compare the two lines labelled **Before the next job**. At minute four the budget refuses the caption. At minute five it can reserve the full amount. Both timelines end with the export receipt arriving twice. The counter changes only once.
+
+The example uses `InMemoryLlmBudget` with an adjustable clock. After package restore the example runs offline. No request goes to a model.
+
+[Change the time](samples/Budget/README.md) · [Source](samples/Budget/Program.cs) · [Budget tests](tests/Ziarno.Tests/BudgetTests.cs) · [Limits and settlement](docs/budgets.md#limit-spending)
+
+## Connect a model
+
+Register the providers you use. Then inject `IZiarno` into the service that handles the task.
 
 ```csharp
-builder.Services.AddZiarno(builder.Configuration).AddOpenAI().AddAnthropic();
-
-// later, with IZiarno ai from dependency injection
-var answer = await ai.Chat("assistant").GetResponseAsync("Why do bakers let dough rest?");
-Console.WriteLine($"{answer.Text} ({answer.GetModelAlias()}, {answer.GetCost():0.000000} USD)");
+var config =
+    builder.Configuration;
+builder.Services
+    .AddZiarno(config)
+    .AddOpenAI()
+    .AddAnthropic();
 ```
+
+```csharp
+var task = "assistant";
+var client = ai.Chat(task);
+var answer = await client
+    .GetResponseAsync(
+        "Why let dough rest?");
+
+var alias =
+    answer.GetModelAlias();
+var cost = answer.GetCost();
+Console.WriteLine(
+    answer.Text);
+Console.WriteLine(alias);
+Console.WriteLine(cost);
+```
+
+The cost can be unknown. Check for `null` before displaying a total.
+
+[Complete program](samples/Quickstart/Program.cs) · [Example settings](samples/Quickstart/appsettings.json) · [Provider setup](docs/providers.md)
+
+<details>
+<summary>Show the task and its fallback model</summary>
 
 ```json
 {
@@ -21,82 +68,71 @@ Console.WriteLine($"{answer.Text} ({answer.GetModelAlias()}, {answer.GetCost():0
       "anthropic": { "Type": "Anthropic" }
     },
     "Models": {
-      "gpt": { "Provider": "openai", "Model": "gpt-6-luna", "Reasoning": "low" },
-      "claude": { "Provider": "anthropic", "Model": "claude-haiku-5-5" }
+      "gpt": {
+        "Provider": "openai",
+        "Model": "gpt-6-luna",
+        "Reasoning": "low"
+      },
+      "claude": {
+        "Provider": "anthropic",
+        "Model": "claude-haiku-5-5"
+      }
     },
     "Tasks": {
-      "assistant": { "Model": "gpt", "Fallback": [ "claude" ] }
+      "assistant": {
+        "Model": "gpt",
+        "Fallback": [ "claude" ]
+      }
     }
   }
 }
 ```
 
-*Ziarno* is Polish for *grain*. Say "ZHAR-no".
+</details>
 
 ## What it does
 
-**Tasks instead of model names.** Swapping a model, adding a fallback or changing the reasoning level is a configuration change. The configuration is checked when the application starts, so a model that is not defined or a missing key shows up then and not with the first customer. `CheckAsync` asks every task a short question, which also finds a wrong key or a model that the provider does not have.
+- **Routing.** Configuration maps a task to a model, its alternatives and reasoning settings. Startup validation finds incomplete references. A live `CheckAsync` also asks the configured models a short question, which can incur a charge.
+- **Retries and fallback.** Retries respect `Retry-After`. The routing policy can move to the next model and temporarily skip one that keeps failing.
+- **Cost.** Usage includes tool rounds and embeddings. Per-user and per-tenant limits are checked before dispatch. Multiple application instances need a shared budget store.
+- **Tools.** The application chooses which calls can run, which need approval and which tools stay unavailable. It can hold writes after a tool has read untrusted content. The source generator builds JSON schemas at compile time.
+- **Runtime.** Providers use HTTP directly. Generated tools can run under Native AOT. The library also handles batches, compaction, token counting, voice, speech and images.
 
-**Failures handled once.** Retries respect `Retry-After`. When a provider is down, out of quota or rejects the key, the next model from the list answers. A model that keeps failing is skipped for a while.
-
-**Costs you can see and limit.** Ziarno calculates the cost of every call to a model with a known price, including tool rounds and embeddings. A budget per tenant and per user is checked before the request is sent. The built-in one counts in memory; for several instances you connect your own store.
-
-**Tools that are safe to give to a model.**
-- Text that a tool in a `Toolbox` returns reaches the model marked as data, not as instructions, unless you declare the tool as trusted.
-- A writing tool can run directly, wait for the user's approval or be left out, and you decide this per request.
-- After a turn has read untrusted data, writes can be held by code, whatever the model was talked into.
-- When the provider reports that the answer was cut off, a tool call from it never runs with half of its arguments.
-
-**No vendor SDKs, ready for Native AOT.** The providers speak HTTP directly. Tools written with the source generator need no reflection at run time.
-
-It also covers batches, conversation compaction, token counting, realtime voice, speech and images. Some areas are still marked as [experimental](docs/experimental-apis.md).
+[Routing](docs/configuration.md) · [Tools](docs/tools.md) · [Costs](docs/budgets.md) · [Experimental APIs](docs/experimental-apis.md)
 
 ## Packages
 
-| Package | What it contains |
-|---|---|
-| `Ziarno` | Tasks, routing, retries, failover, costs, budgets, tools, structured extraction |
-| `Ziarno.OpenAI` | OpenAI and Azure OpenAI (Responses API), servers with an OpenAI-compatible `chat/completions` endpoint, Azure Speech |
-| `Ziarno.Anthropic` | Claude (Messages API) |
-| `Ziarno.Google` | Gemini on Vertex AI and through the Gemini API |
-| `Ziarno.Ollama` | Local models in Ollama, whisper.cpp and Piper |
-| `Ziarno.Generators` | Source generator for `[ZiarnoTool]` methods |
+The libraries target .NET 10 and .NET 11. Install the core and the providers you use. Keep the same version across packages. NuGet can report incompatible versions as warning `NU1608`.
 
-The libraries target .NET 10 and .NET 11.
+- **Ziarno** handles tasks, routing, retries, costs, budgets, tools and structured extraction.
+- **Ziarno.OpenAI** supports OpenAI, Azure OpenAI, compatible chat endpoints and Azure Speech.
+- **Ziarno.Anthropic** supports Anthropic Messages.
+- **Ziarno.Google** supports Gemini on Vertex AI and through the Gemini API.
+- **Ziarno.Ollama** supports local Ollama models, whisper.cpp and Piper.
+- **Ziarno.Generators** generates tools from `[ZiarnoTool]` methods.
 
-Install the core and the providers you use. The example above needs:
+[Core](src/Ziarno/) · [OpenAI](src/Ziarno.OpenAI/) · [Anthropic](src/Ziarno.Anthropic/) · [Google](src/Ziarno.Google/) · [Ollama](src/Ziarno.Ollama/) · [Generator](src/Ziarno.Generators/)
 
-```sh
-dotnet add package Ziarno
-dotnet add package Ziarno.OpenAI
-dotnet add package Ziarno.Anthropic
-```
+For the two-provider example above, run these commands inside your application project.
 
-Use the same version of all Ziarno packages. NuGet reports a mix, sometimes only as the warning NU1608.
+1. `dotnet add package Ziarno`
+2. `dotnet add package Ziarno.OpenAI`
+3. `dotnet add package Ziarno.Anthropic`
 
 ## Try it
 
-You need the .NET 11 SDK, the .NET 10 runtime and one API key.
+The budget example works without a provider. The two samples below require the .NET 11 SDK, the .NET 10 runtime and a configured provider. Live model calls can incur charges.
 
-```sh
-git clone https://github.com/DamianTarnowski/ziarno-net
-cd ziarno-net
-dotnet user-secrets set "Ziarno:Providers:openai:ApiKey" "<key>" --project samples/Quickstart
-dotnet run --project samples/Quickstart
-```
+- **Quickstart** shows a plain answer, streaming, a typed result and a local-only task. From the repository root, run `cd samples/Quickstart`. Set the key using `dotnet user-secrets set "Ziarno:Providers:openai:ApiKey" "<key>"`, then use `dotnet run`.
+- **SafeTools** demonstrates how a support desk handles tool calls after reading an email. It also builds as a native executable. The tool guide covers write modes and the source generator.
 
-[`samples/Quickstart`](samples/Quickstart/Program.cs) shows a plain answer, streaming, a typed result and a task that accepts only local models. [`samples/SafeTools`](samples/SafeTools/Program.cs) lets a model read an e-mail that tries to make it close every support ticket, and shows how writes are held and approved. It also compiles to a native executable.
+[Quickstart](samples/Quickstart/Program.cs) · [SafeTools](samples/SafeTools/Program.cs) · [Tool guide](docs/tools.md)
 
 ## Documentation
 
-- [Getting started](docs/getting-started.md)
-- [Configuration](docs/configuration.md): tasks, models, retries, failover, data residency
-- [Providers](docs/providers.md)
-- [Tools](docs/tools.md): write modes, untrusted data, the source generator
-- [Costs and budgets](docs/budgets.md)
-- [Architecture](docs/architecture.md): why it is built this way
-- [Experimental APIs](docs/experimental-apis.md)
-- [Testing](docs/testing.md): how the library is tested, also against real models
+[Getting started](docs/getting-started.md) · [Configuration](docs/configuration.md) · [Providers](docs/providers.md) · [Testing](docs/testing.md)
+
+[Tools](docs/tools.md) · [Costs and budgets](docs/budgets.md) · [Architecture](docs/architecture.md) · [Experimental APIs](docs/experimental-apis.md)
 
 ## Do you need it?
 
@@ -104,10 +140,14 @@ If your application talks to one model from one place, use the provider's own cl
 
 ## Status
 
-Version 0.x. Ziarno began as a private library for the author's own applications, where it has been in production since November 2026. That is a short time, so expect rough edges. The public version is a cleaned-up part of it. Until 1.0 a minor version may contain breaking changes, and each one is listed in the [changelog](CHANGELOG.md). What comes next is in the [roadmap](ROADMAP.md).
+*Ziarno* is Polish for *grain*. Say “ZHAR-no”.
 
-Bug reports and ideas are welcome. Please read [CONTRIBUTING](CONTRIBUTING.md) first, and report security problems [privately](SECURITY.md).
+Ziarno grew out of the author’s own applications. The private library has been in production since November 2026. Until 1.0, a minor release can introduce breaking changes. Review the changelog before upgrading.
+
+[Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md)
 
 ## License
 
-[Apache License 2.0](LICENSE). Copyright 2026 Damian Tarnowski.
+[Apache License 2.0](LICENSE)
+
+Copyright 2026 Damian Tarnowski.

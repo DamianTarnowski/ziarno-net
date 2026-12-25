@@ -2,6 +2,13 @@
 
 Changes in behavior are listed even when no signature changed. Before 1.0 a minor version may contain breaking changes.
 
+## Unreleased
+
+- `InMemoryLlmBudget.Spent` releases expired durable reservations on every counter view, even when no new request arrives. A late receipt reports `SettledWithoutReservation` whether or not a counter was read first. It still charges the actual amount once. Ordinary calls in progress keep their estimates.
+- A restored in-memory receipt now replaces the amount originally reserved. Exporting an ordinary call after settlement no longer reopens it. Closing the day retires its alert counters even if no new work has arrived.
+- A pending reservation keeps its original limits, including unlimited counters, when restored. A local clock adjustment cannot release yesterday’s reservation against a newly opened daily counter with the same date.
+- [Budget sample](samples/Budget) compares two requests one minute apart using the in-memory counters and an adjustable clock. No provider is needed.
+
 ## 0.2.0 (2026-12-24)
 
 First public version. The 0.1.x versions were private.

@@ -92,6 +92,23 @@ A budget does not see the calls to a model without a price; they go through with
 
 The [experimental](experimental-apis.md) `CompositeLlmBudget` (`ZIARNO006`) puts several budgets together, for example one of the tenant and one of a single case. The tiers are asked in order, and a call has to fit into every one of them. A tier in the mode `Monitor` only reports.
 
+## Read a pending balance
+
+For a working example, run `cd samples/Budget` from the repository root, followed by `dotnet run`.
+Compare the line **Before the next job** at minutes four and five. Both runs use the same amounts.
+
+- A normal call keeps its estimate until settlement, even if a time limit passes while it runs.
+- For an exported reservation with a time to live, `Spent` releases the estimate at the deadline.
+  This applies to the tenant, user and currency views. Reading a counter does not require another job.
+- A receipt for an expired hold still counts. `SettleDurableAsync` returns `SettledWithoutReservation`
+  and charges the full actual cost to counters that still exist for the original period. Submitting the same receipt again within the in-memory history
+  returns `AlreadySettled`.
+
+In-memory counters and the bounded duplicate history are local to the current process. Exporting
+reservation state alone does not persist that history. The durable reservation API is experimental.
+
+[Walk through the amounts](../samples/Budget/README.md) · [Implementation](../src/Ziarno/Budgets/LlmBudget.cs) · [Boundary tests](../tests/Ziarno.Tests/BudgetTests.cs)
+
 ## Background jobs
 
 A batch keeps the payer that was set when you sent it, or the one from `WithBudget` in the options of its requests. All its requests need the same payer. A batch sent without one charges nobody, not even the tenant that collects the results; the log warns about it.

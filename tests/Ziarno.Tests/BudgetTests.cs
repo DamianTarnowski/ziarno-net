@@ -10,13 +10,13 @@ public sealed class BudgetTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private sealed class Clock(DateTimeOffset now) : TimeProvider
+    private sealed class Clock(DateTimeOffset now, TimeZoneInfo? zone = null) : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = now;
 
         public override DateTimeOffset GetUtcNow() => Now.ToUniversalTime();
 
-        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+        public override TimeZoneInfo LocalTimeZone => zone ?? TimeZoneInfo.Utc;
     }
 
     private static BudgetRequest Request(decimal cost, string tenant = "firma-a", string? user = "user:1") =>
@@ -338,6 +338,270 @@ public sealed class BudgetTests
         Assert.Equal((LlmErrorKind.BudgetExceeded, 3m), (error.Kind, error.Budget!.Spent));
         await budget.ReserveAsync(Request(7m) with { Currency = "PLN" }, Ct);
         Assert.Equal(10m, budget.Spent("firma-a").Today);
+    }
+
+    [Theory]
+    [InlineData("tenant")]
+    [InlineData("user")]
+    [InlineData("tenant currency")]
+    [InlineData("user currency")]
+    public async Task Spent_releases_a_durable_hold_at_expiry_without_another_request(string view)
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 5, 4, 8, 0, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m, UserDaily: 10m), clock);
+        ILlmBudget budget = memory;
+        var hold = await budget.ReserveAsync(Request(6m, "shop", "alex") with { TimeToLive = TimeSpan.FromMinutes(5) }, Ct);
+        Assert.NotNull(budget.ExportDurableState(hold));
+        var running = await budget.ReserveAsync(Request(3m, "shop", "alex") with { TimeToLive = TimeSpan.FromMinutes(1) }, Ct);
+        await budget.SettleAsync(await budget.ReserveAsync(Request(1m, "shop", "alex"), Ct), 1m, Ct);
+
+        (decimal Today, decimal Month) Read() => view switch
+        {
+            "tenant" => memory.Spent("shop"),
+            "user" => memory.Spent("shop", "alex"),
+            "tenant currency" => memory.Spent("shop", null, "USD"),
+            "user currency" => memory.Spent("shop", "alex", "USD"),
+            _ => throw new ArgumentOutOfRangeException(nameof(view)),
+        };
+
+        clock.Now = clock.Now.AddMinutes(5).AddTicks(-1);
+        Assert.Equal((10m, 10m), Read());
+        clock.Now = clock.Now.AddTicks(1);
+        Assert.Equal((4m, 4m), Read());   // the in-progress call still holds three
+        Assert.Equal((4m, 4m), Read());
+        await budget.SettleAsync(running, 2m, Ct);
+        Assert.Equal((3m, 3m), Read());
+        Assert.Equal(BudgetSettlement.SettledWithoutReservation, await budget.SettleDurableAsync(hold, 4m, Ct));
+        Assert.Equal((7m, 7m), Read());
+        Assert.Equal(BudgetSettlement.AlreadySettled, await budget.SettleDurableAsync(hold, 4m, Ct));
+        Assert.Equal((7m, 7m), Read());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Expiry_at_settlement_is_independent_of_reading_the_counter(bool readFirst)
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 5, 4, 8, 0, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m), clock);
+        ILlmBudget budget = memory;
+        var request = Request(9m, "shop", user: null) with { TimeToLive = TimeSpan.FromMinutes(1) };
+        var original = await budget.ReserveAsync(request, Ct);
+        string state = Assert.IsType<string>(budget.ExportDurableState(original));
+        clock.Now = clock.Now.AddMinutes(1);
+        if (readFirst)
+        {
+            Assert.Equal(0m, memory.Spent("shop").Today);
+        }
+
+        var restored = Assert.IsType<BudgetReservation>(budget.RestoreDurableReservation(request, state));
+        Assert.Equal(BudgetSettlement.SettledWithoutReservation, await budget.SettleDurableAsync(restored, 2m, Ct));
+        Assert.Equal(BudgetSettlement.AlreadySettled, await budget.SettleDurableAsync(original, 2m, Ct));
+        Assert.Equal((2m, 2m), memory.Spent("shop"));
+    }
+
+    [Fact]
+    public async Task Export_after_the_deadline_releases_a_hold_on_the_next_read()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 5, 4, 23, 58, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m), clock);
+        ILlmBudget budget = memory;
+        var running = await budget.ReserveAsync(Request(6m, "shop") with { TimeToLive = TimeSpan.FromMinutes(1) }, Ct);
+        clock.Now = clock.Now.AddMinutes(3);
+        Assert.Equal((0m, 6m), memory.Spent("shop"));
+        Assert.NotNull(budget.ExportDurableState(running));
+        Assert.Equal((0m, 0m), memory.Spent("shop"));
+        Assert.Equal(BudgetSettlement.SettledWithoutReservation, await budget.SettleDurableAsync(running, 3m, Ct));
+        Assert.Equal((0m, 3m), memory.Spent("shop"));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    [InlineData(9)]
+    public async Task A_restored_receipt_replaces_the_original_estimate_while_it_is_held(int estimateAtCollection)
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 5, 4, 8, 0, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m, UserDaily: 10m), clock);
+        ILlmBudget budget = memory;
+        var request = Request(6m, "shop", "alex");
+        await budget.SettleAsync(await budget.ReserveAsync(request with { EstimatedCost = 2m }, Ct), 2m, Ct);
+        var original = await budget.ReserveAsync(request, Ct);
+        var durable = Assert.IsType<string>(budget.ExportDurableState(original));
+        var restored = Assert.IsType<BudgetReservation>(
+            budget.RestoreDurableReservation(request with { EstimatedCost = estimateAtCollection }, durable));
+        Assert.Equal(BudgetSettlement.Settled, await budget.SettleDurableAsync(restored, 3m, Ct));
+        Assert.Equal((5m, 5m), memory.Spent("shop"));
+        Assert.Equal((5m, 5m), memory.Spent("shop", "alex"));
+        Assert.Equal(BudgetSettlement.AlreadySettled, await budget.SettleDurableAsync(original, 3m, Ct));
+    }
+
+    [Fact]
+    public async Task Export_cannot_reopen_an_already_settled_ordinary_call()
+    {
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m));
+        ILlmBudget budget = memory;
+        var ordinary = await budget.ReserveAsync(Request(4m, "shop"), Ct);
+        await budget.SettleAsync(ordinary, 3m, Ct);
+
+        var unexpected = budget.ExportDurableState(ordinary);
+        await budget.SettleAsync(ordinary, 3m, Ct);
+        Assert.Equal(3m, memory.Spent("shop").Today);
+        Assert.Null(unexpected);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task After_local_midnight_only_open_periods_can_cross_thresholds(bool lastDay, bool anotherReservation)
+    {
+        var zone = TimeZoneInfo.CreateCustomTimeZone("UTC+2", TimeSpan.FromHours(2), "UTC+2", "UTC+2");
+        var clock = new Clock(new DateTimeOffset(2026, 5, lastDay ? 31 : 4, 21, 59, 0, TimeSpan.Zero), zone);
+        var events = new List<BudgetThresholdCrossing>();
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m, TenantMonthly: 10m), clock)
+        {
+            ThresholdAlerts = new() { OnThresholdCrossed = (crossing, _) => { events.Add(crossing); return ValueTask.CompletedTask; } },
+        };
+        ILlmBudget budget = memory;
+        var pending = await budget.ReserveAsync(Request(9m, "shop"), Ct);
+        Assert.NotNull(budget.ExportDurableState(pending));
+        clock.Now = clock.Now.AddMinutes(2);
+        if (anotherReservation)
+        {
+            await budget.SettleAsync(await budget.ReserveAsync(Request(1m, "other"), Ct), 1m, Ct);
+        }
+
+        var receipt = await budget.SettleDurableAsync(pending, 9m, Ct);
+        Assert.Equal(lastDay ? BudgetSettlement.SettledWithoutReservation : BudgetSettlement.Settled, receipt);
+        Assert.Equal((0m, lastDay ? 0m : 9m), memory.Spent("shop"));
+        if (lastDay)
+        {
+            Assert.Empty(events);
+        }
+        else
+        {
+            var crossing = Assert.Single(events);
+            Assert.Equal(BudgetCounter.TenantMonthly, crossing.Counter);
+            Assert.Equal("2026-05", crossing.Period);
+        }
+    }
+
+    [Fact]
+    public async Task Restoring_a_pending_request_preserves_its_original_unlimited_daily_counter()
+    {
+        var limits = new BudgetLimits(TenantMonthly: 100m);
+        var events = new List<BudgetThresholdCrossing>();
+        var memory = new InMemoryLlmBudget(limits)
+        {
+            TenantLimits = _ => limits,
+            ThresholdAlerts = new() { OnThresholdCrossed = (crossing, _) => { events.Add(crossing); return ValueTask.CompletedTask; } },
+        };
+        ILlmBudget budget = memory;
+        var request = Request(9m, "shop", user: null);
+        var original = await budget.ReserveAsync(request, Ct);
+        var state = Assert.IsType<string>(budget.ExportDurableState(original));
+        limits = new BudgetLimits(TenantDaily: 10m, TenantMonthly: 10m);
+        var restored = Assert.IsType<BudgetReservation>(budget.RestoreDurableReservation(request, state));
+
+        Assert.Equal(BudgetSettlement.Settled, await budget.SettleDurableAsync(restored, 9m, Ct));
+        Assert.Empty(events);
+        Assert.Equal((9m, 9m), memory.Spent("shop"));
+    }
+
+    [Fact]
+    public async Task Export_is_consistent_when_the_reservation_month_has_closed()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 5, 31, 23, 59, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantMonthly: 100m), clock);
+        ILlmBudget budget = memory;
+        var original = await budget.ReserveAsync(Request(2m, "shop"), Ct);
+        clock.Now = clock.Now.AddMinutes(2);
+        Assert.Null(budget.ExportDurableState(original));
+        Assert.Equal((0m, 0m), memory.Spent("shop"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_retired_day_cannot_release_an_estimate_from_a_recreated_daily_counter(bool export)
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 5, 4, 23, 55, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 20m), clock);
+        ILlmBudget budget = memory;
+        var original = await budget.ReserveAsync(Request(6m, "shop") with { TimeToLive = TimeSpan.FromMinutes(1) }, Ct);
+
+        clock.Now = clock.Now.AddMinutes(6);
+        await budget.SettleAsync(await budget.ReserveAsync(Request(1m, "shop"), Ct), 1m, Ct);
+        clock.Now = clock.Now.AddMinutes(-3);
+        await budget.SettleAsync(await budget.ReserveAsync(Request(4m, "shop"), Ct), 4m, Ct);
+        Assert.Equal((4m, 11m), memory.Spent("shop"));
+
+        if (export)
+        {
+            Assert.NotNull(budget.ExportDurableState(original));
+        }
+        else
+        {
+            await budget.SettleAsync(original, 0m, Ct);
+        }
+
+        Assert.Equal((4m, 5m), memory.Spent("shop"));
+        Assert.Equal((4m, 5m), memory.Spent("shop", "user:1"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_late_charge_on_a_reopened_day_agrees_for_both_receipts(bool restore)
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 5, 4, 23, 55, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 20m), clock);
+        ILlmBudget budget = memory;
+        var request = Request(6m, "shop") with { TimeToLive = TimeSpan.FromMinutes(1) };
+        var original = await budget.ReserveAsync(request, Ct);
+        var state = Assert.IsType<string>(budget.ExportDurableState(original));
+
+        clock.Now = clock.Now.AddMinutes(6);
+        Assert.Equal((0m, 0m), memory.Spent("shop"));
+        clock.Now = clock.Now.AddMinutes(-3);
+        await budget.SettleAsync(await budget.ReserveAsync(Request(4m, "shop"), Ct), 4m, Ct);
+        var receipt = restore ? Assert.IsType<BudgetReservation>(budget.RestoreDurableReservation(request, state)) : original;
+
+        Assert.Equal(BudgetSettlement.SettledWithoutReservation, await budget.SettleDurableAsync(receipt, 3m, Ct));
+        Assert.Equal((7m, 7m), memory.Spent("shop"));
+        Assert.Equal((7m, 7m), memory.Spent("shop", "user:1"));
+        Assert.Equal(BudgetSettlement.AlreadySettled, await budget.SettleDurableAsync(original, 3m, Ct));
+    }
+
+    [Theory]
+    [InlineData("ordinary")]
+    [InlineData("exported")]
+    [InlineData("restored")]
+    public async Task A_reopened_day_gets_the_actual_charge_without_releasing_an_old_estimate(string receipt)
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 5, 4, 23, 55, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 20m), clock);
+        ILlmBudget budget = memory;
+        var request = Request(6m, "shop");
+        var hold = await budget.ReserveAsync(request, Ct);
+        if (receipt != "ordinary")
+        {
+            var state = Assert.IsType<string>(budget.ExportDurableState(hold));
+            if (receipt == "restored")
+            {
+                hold = Assert.IsType<BudgetReservation>(budget.RestoreDurableReservation(request, state));
+            }
+        }
+
+        clock.Now = clock.Now.AddMinutes(6);
+        Assert.Equal((0m, 6m), memory.Spent("shop"));
+        clock.Now = clock.Now.AddMinutes(-3);
+        await budget.SettleAsync(await budget.ReserveAsync(Request(4m, "shop"), Ct), 4m, Ct);
+        await budget.SettleAsync(hold, 3m, Ct);
+        Assert.Equal((7m, 7m), memory.Spent("shop"));
+        Assert.Equal((7m, 7m), memory.Spent("shop", "user:1"));
     }
 
     /// <summary>A video handle nobody collects gives its estimate back after its time to live; collected later, it is charged in full.</summary>
