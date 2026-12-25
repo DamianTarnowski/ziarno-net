@@ -384,7 +384,7 @@ public static class Narration
             var sceneEnd = TimeSpan.FromSeconds((cumulativeBytes + pcm.Data.Length) / bytesPerSecond);
             var sceneDuration = sceneEnd - sceneStart;
 
-            var cues = BuildSceneCues(scene, sceneStart, sceneEnd, sceneAudio.Pauses);
+            var cues = BuildSceneCues(scene, ttsOptions.StripMarkdown, sceneStart, sceneEnd, sceneAudio.Pauses);
             allCues.AddRange(cues);
 
             if (sceneAudio.Cost > 0m && (totalCost == 0m || currency is null))
@@ -568,15 +568,20 @@ public static class Narration
         return copy;
     }
 
-    private static List<NarrationCue> BuildSceneCues(NarrationScene scene, TimeSpan sceneStart, TimeSpan sceneEnd, TimeSpan pauses)
+    private static List<NarrationCue> BuildSceneCues(NarrationScene scene, bool stripMarkdown, TimeSpan sceneStart, TimeSpan sceneEnd, TimeSpan pauses)
     {
-        var count = scene.Lines.Count;
+        // Build subtitles from the text sent to the narrator. Empty lines have no recorded duration.
+        var lines = scene.Lines
+            .Select((line, index) => (Index: index, Speaker: line.Speaker.Trim(), Text: stripMarkdown ? SpeechText.ToSpeakable(line.Text) : line.Text.Trim()))
+            .Where(static line => line.Text.Length > 0)
+            .ToList();
+        var count = lines.Count;
         var cues = new List<NarrationCue>(count);
         var weights = new long[count];
         long totalWeight = 0;
         for (var i = 0; i < count; i++)
         {
-            var w = Math.Max(1, CountSpokenChars(scene.Lines[i].Text));
+            var w = Math.Max(1, CountSpokenChars(lines[i].Text));
             weights[i] = w;
             totalWeight += w;
         }
@@ -602,8 +607,8 @@ public static class Narration
                 cueEnd = currentStart;
             }
 
-            var line = scene.Lines[i];
-            cues.Add(new NarrationCue(scene.Id, i, line.Speaker.Trim(), line.Text.Trim(), currentStart, cueEnd));
+            var line = lines[i];
+            cues.Add(new NarrationCue(scene.Id, line.Index, line.Speaker, line.Text, currentStart, cueEnd));
             currentStart = i < count - 1 ? TimeSpan.FromTicks(Math.Min(sceneEnd.Ticks, cueEnd.Ticks + perGapTicks)) : cueEnd;
         }
 

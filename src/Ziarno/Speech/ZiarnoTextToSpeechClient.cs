@@ -227,6 +227,14 @@ internal sealed partial class ZiarnoTextToSpeechClient(
                     finalized = true;
                     throw;
                 }
+                catch (Exception ex)
+                {
+                    // Classify faults consistently across the first and all subsequent chunks.
+                    chosenSettled = await runner.PaidFailureAsync(
+                        chosenModel, ex, chosenProgress.Usage, time.GetElapsedTime(chosen.Started), chosenActivity, chosenPayer).ConfigureAwait(false);
+                    finalized = true;
+                    throw;
+                }
                 finally
                 {
                     System.Diagnostics.Activity.Current = previousActivity;

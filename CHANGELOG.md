@@ -14,6 +14,9 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - `WaitAsync` accepts `Timeout.InfiniteTimeSpan` for an unlimited batch wait. A pinned LiteLLM Responses route rejects unsupported batch submissions before sending them.
 
+- A completed video keeps its handle if settlement is interrupted. Retrieving the video after a restart charges a budget that has no durable reservations.
+- Narration keeps mathematical notation, measures WAV duration from the audio format and times subtitles against the text actually spoken. A later speech chunk that fails is recorded as a failure with usage for the completed work.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

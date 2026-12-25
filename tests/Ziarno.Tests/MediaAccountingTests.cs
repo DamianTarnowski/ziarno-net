@@ -225,6 +225,43 @@ public sealed class MediaAccountingTests
     }
 
     [Fact]
+    public async Task Unexpected_errors_later_in_a_sentence_stream_are_recorded_as_failures()
+    {
+        await using var upstream = new FaultyProvider(FaultyReply.Body(OpenAISpeech(), "text/event-stream"));
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m));
+        await using var host = LongTextHost(budget, upstream, "gpt-4o-mini-tts", failSecondChunk: true);
+        using var payer = LlmBudget.For(Payer);
+        using var usage = UsageScope.Begin();
+        var voice = host.GetRequiredService<IZiarno>().TextToSpeech("long");
+        var options = new ZiarnoTextToSpeechOptions { StreamBySentence = true, FirstChunkMaxChars = 30, SubsequentChunkMaxChars = 60 };
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in voice.GetStreamingAudioAsync("This is the first sentence. This is the second sentence.", options, Ct))
+            {
+            }
+        });
+
+        Assert.Equal("The second request was interrupted.", error.Message);
+        Assert.Single(upstream.Bodies);
+        var record = Assert.Single(usage.Records);
+        Assert.Equal(LlmErrorKind.Unknown, record.Error);
+        Assert.Equal(47, record.OutputTokens);
+        Assert.True(record.Cost > 0m);
+        Assert.Equal(record.Cost, budget.Spent(Payer.Tenant).Today);
+    }
+
+    private sealed class InterruptSecondRequest : DelegatingHandler
+    {
+        private int _calls;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Interlocked.Increment(ref _calls) == 2
+                ? throw new InvalidOperationException("The second request was interrupted.")
+                : base.SendAsync(request, cancellationToken);
+    }
+
+    [Fact]
     public async Task Parts_of_a_repeated_synthesis_are_all_charged()
     {
         var part = FaultyReply.Body(OpenAISpeech(), "text/event-stream");
@@ -380,7 +417,7 @@ public sealed class MediaAccountingTests
     }
 
     /// <summary>Task <c>long</c> with one OpenAI or Azure Speech model that takes <see cref="LongText"/> in two parts.</summary>
-    private static ServiceProvider LongTextHost(ILlmBudget? budget, FaultyProvider upstream, string model, Action<ZiarnoOptions>? configure = null)
+    private static ServiceProvider LongTextHost(ILlmBudget? budget, FaultyProvider upstream, string model, Action<ZiarnoOptions>? configure = null, bool failSecondChunk = false)
     {
         var services = new ServiceCollection();
         if (budget is not null)
@@ -414,6 +451,8 @@ public sealed class MediaAccountingTests
             o.Speech.TextToSpeech["long"] = new() { Model = "tts", Voice = azure ? "en-US-AvaNeural" : "coral", Language = "en-US" };
             configure?.Invoke(o);
         }).AddOpenAI();
+        if (failSecondChunk)
+            services.AddHttpClient(ProviderContext.HttpClientNameFor("p")).AddHttpMessageHandler(() => new InterruptSecondRequest());
         return services.BuildServiceProvider();
     }
 

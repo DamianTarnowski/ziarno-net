@@ -55,18 +55,18 @@ public static class SpeechAudio
     /// </summary>
     public static PcmAudio ReadWav(ReadOnlySpan<byte> wav)
     {
-        var (offset, length, rate, channels) = Locate(wav);
+        var (offset, length, rate, channels, _) = Locate(wav, onlyPcm16: true);
         return new PcmAudio(wav.Slice(offset, length).ToArray(), rate, channels);
     }
 
-    /// <summary>Duration of a WAV file from its headers, without copying the samples; throws like <see cref="ReadWav"/>.</summary>
+    /// <summary>Read WAV duration from headers even for 24-bit or 32-bit samples.</summary>
     internal static TimeSpan WavDuration(ReadOnlySpan<byte> wav)
     {
-        var (_, length, rate, channels) = Locate(wav);
-        return TimeSpan.FromSeconds(length / 2.0 / channels / rate);
+        var (_, length, _, _, bytesPerSecond) = Locate(wav, onlyPcm16: false);
+        return TimeSpan.FromSeconds(length / (double)bytesPerSecond);
     }
 
-    private static (int Offset, int Length, int Rate, int Channels) Locate(ReadOnlySpan<byte> wav)
+    private static (int Offset, int Length, int Rate, int Channels, long BytesPerSecond) Locate(ReadOnlySpan<byte> wav, bool onlyPcm16)
     {
         if (wav.Length < 12 || !wav[..4].SequenceEqual("RIFF"u8) || !wav[8..12].SequenceEqual("WAVE"u8))
         {
@@ -75,6 +75,8 @@ public static class SpeechAudio
 
         int? rate = null;
         int channels = 1;
+        var frame = 2;
+        long bytesPerSecond = 0;
         var position = 12;
         while (position + 8 <= wav.Length)
         {
@@ -97,10 +99,19 @@ public static class SpeechAudio
                     throw new FormatException("WAV with a sample rate or channel count ≤ 0 (corrupted fmt header).");
                 }
 
-                if (format is not (1 or -2) || bits != 16)
+                if (onlyPcm16 && (format is not (1 or -2) || bits != 16))
                 {
                     // -2 (0xFFFE) = WAVE_FORMAT_EXTENSIBLE; with 16 bits it is still plain PCM.
                     throw new FormatException($"WAV in format {format} / {bits} bit — Ziarno concatenates only 16-bit PCM.");
+                }
+
+                // Use sample width for PCM and float, and the declared byte rate for other encodings.
+                var samples = format is 1 or 3 or -2 && bits >= 8 && bits % 8 == 0;
+                frame = samples ? channels * (bits / 8) : 1;
+                bytesPerSecond = samples ? (long)rate.Value * frame : BinaryPrimitives.ReadInt32LittleEndian(wav.Slice(body + 8, 4));
+                if (bytesPerSecond <= 0)
+                {
+                    throw new FormatException("The WAV fmt header has no byte rate.");
                 }
             }
             else if (id.SequenceEqual("data"u8))
@@ -112,8 +123,8 @@ public static class SpeechAudio
 
                 var available = wav.Length - body;
                 var length = size > (uint)available ? available : (int)size;
-                length -= length % (2 * Math.Max(channels, 1));
-                return (body, length, rate.Value, channels);
+                length -= length % frame;
+                return (body, length, rate.Value, channels, bytesPerSecond);
             }
 
             if (size > (uint)(wav.Length - body))

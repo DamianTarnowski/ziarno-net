@@ -857,11 +857,20 @@ public static partial class SpeechText
                 after[length] = true;   // StripCitations removes the brackets with the number
                 inserted += 2;
             }
-            else if (start > outputStart && !after[start] && char.IsAsciiDigit(output[start - 1])
-                && before[start] == '\0' && char.IsAsciiDigit(label[0]))
+            else if (!after[start] && before[start] == '\0' && char.IsAsciiDigit(label[0]))
             {
-                before[start] = ' ';   // footnotes stay in the text: "15[1](url)" is not "151"
-                inserted++;
+                // Emphasis in **15**[1](url) is stripped later.
+                var previous = start - 1;
+                while (previous >= outputStart && output[previous] is '*' or '_')
+                {
+                    previous--;
+                }
+
+                if (previous >= outputStart && char.IsAsciiDigit(output[previous]))
+                {
+                    before[start] = ' ';   // keep the footnote separate from the preceding number
+                    inserted++;
+                }
             }
         }
     }
@@ -924,11 +933,13 @@ public static partial class SpeechText
     {
         var lines = text.Split('\n');
         var sb = new StringBuilder(text.Length);
+        var inTable = false;
         for (var i = 0; i < lines.Length; i++)
         {
             var line = lines[i];
             if (IsTableSeparatorLine(line))
             {
+                inTable = true;
                 continue;
             }
 
@@ -953,11 +964,13 @@ public static partial class SpeechText
 
             line = BulletPrefixRegex().Replace(line, "");
 
-            // Markdown table row (| a | b |) → a, b.
-            if (line.Contains('|', StringComparison.Ordinal))
+            // When a chunk lacks the Markdown header separator, use spaces around pipes to distinguish a table from a formula.
+            var hasPipe = line.Contains('|', StringComparison.Ordinal);
+            inTable &= hasPipe;
+            if (hasPipe)
             {
                 var trimmedLine = line.Trim();
-                if (trimmedLine.StartsWith('|') || trimmedLine.EndsWith('|') || trimmedLine.Count(c => c == '|') >= 2)
+                if (inTable || (i + 1 < lines.Length && IsTableSeparatorLine(lines[i + 1])) || IsSpacedTableRow(trimmedLine))
                 {
                     var cells = trimmedLine.Trim('|').Split('|')
                         .Select(c => c.Trim())
@@ -978,6 +991,27 @@ public static partial class SpeechText
         }
 
         return sb.ToString();
+    }
+
+    private static bool IsSpacedTableRow(string line)
+    {
+        var pipes = 0;
+        for (var i = 0; i < line.Length; i++)
+        {
+            if (line[i] != '|')
+            {
+                continue;
+            }
+
+            pipes++;
+            if ((i > 0 && line[i - 1] != '|' && !char.IsWhiteSpace(line[i - 1]))
+                || (i + 1 < line.Length && line[i + 1] != '|' && !char.IsWhiteSpace(line[i + 1])))
+            {
+                return false;
+            }
+        }
+
+        return pipes >= 2 || line.StartsWith('|') || line.EndsWith('|');
     }
 
     private static bool IsTableSeparatorLine(string line)
@@ -1073,7 +1107,11 @@ public static partial class SpeechText
 
         while (i < line.Length)
         {
-            if (!MatchesExactDelimiter(line, i, delimChar, dLen))
+            // Three marks can open two spans that end separately.
+            var opening = MatchesExactDelimiter(line, i, delimChar, dLen) ? i + dLen
+                : dLen == 2 && MatchesExactDelimiter(line, i, delimChar, 3) ? i + 3
+                : 0;
+            if (opening == 0)
             {
                 sb.Append(line[i++]);
                 continue;
@@ -1082,10 +1120,10 @@ public static partial class SpeechText
             var contentStart = i + dLen;
             // An opening delimiter requires a non-whitespace character on the right and (for _) no word character on the left.
             if (unclosed
-                || contentStart >= line.Length
-                || char.IsWhiteSpace(line[contentStart])
+                || opening >= line.Length
+                || char.IsWhiteSpace(line[opening])
                 || (requireWordBoundary && i > 0 && IsWordChar(line[i - 1]))
-                || IsBetweenDigits(line, i, contentStart, delimChar))
+                || IsBetweenDigits(line, i, opening, delimChar))
             {
                 sb.Append(delimiter);
                 i += dLen;

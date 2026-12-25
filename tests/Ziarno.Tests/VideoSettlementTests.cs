@@ -400,6 +400,57 @@ public sealed class VideoSettlementTests
         Assert.Equal(cost, matter.Spent(BudgetTier.EncodeScopeTenant(Payer.Tenant, "case-77")).Today);
     }
 
+    /// <summary>When the budget store times out, the caller keeps the handle to the completed clip.</summary>
+    [Fact]
+    public async Task An_interrupted_settlement_preserves_the_completed_clip_handle()
+    {
+        var completed = FaultyReply.Body(VideoFixture("omni-text-3-completed.json"));
+        await using var omni = new FaultyProvider(completed, completed);
+        await using var veo = new FaultyProvider(FaultyReply.Body(VideoFixture("veo-1-start.json")));
+        var spent = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m));
+        var budget = new CancelledSettlementBudget(spent);
+        await using var sp = Host(omni.Url, veo.Url, budget);
+        using var _ = LlmBudget.For(Payer);
+        var video = sp.GetRequiredService<IZiarno>().Video("klip");
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => video.GenerateVideoAsync(new VideoGenerationRequest("Ruch planet."), FastPolling, cancellationToken: Ct));
+
+        Assert.Equal(0, veo.Connections);
+        budget.Cancelled = false;
+        var clip = await video.GetVideoAsync(error.PendingOperationId!, Ct);
+        Assert.Equal(VideoOperationStatus.Completed, clip.Status);
+        Assert.Equal(RecordedCost, spent.Spent(Payer.Tenant).Today);
+    }
+
+    /// <summary>A clip resumed without durable reservations is charged once and is retained even on refusal.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Resuming_a_clip_charges_a_budget_without_durable_reservations(bool refuses)
+    {
+        await using var omni = new FaultyProvider(
+            FaultyReply.Body(VideoFixture("omni-text-1-start.json")),
+            FaultyReply.Body(VideoFixture("omni-text-3-completed.json")));
+        using var _ = LlmBudget.For(Payer);
+        string handle;
+        await using (var before = Host(omni.Url, budget: new PlainBudget()))
+        {
+            handle = (await before.GetRequiredService<IZiarno>().Video("klip").StartVideoAsync(new VideoGenerationRequest("Ruch planet."), cancellationToken: Ct)).OperationId;
+        }
+
+        var budget = new PlainBudget { Refuses = refuses };
+        var sink = new RecordingSink();
+        await using var after = Host(omni.Url, budget: budget, sink: sink);
+        var video = after.GetRequiredService<IZiarno>().Video("klip");
+        Assert.Equal(VideoOperationStatus.Completed, (await video.GetVideoAsync(handle, Ct)).Status);
+        await video.GetVideoAsync(handle, Ct);
+
+        Assert.Equal(RecordedCost, Assert.Single(sink.Records).Cost);
+        var request = Assert.Single(budget.Requests);
+        Assert.Equal((Payer, 0m, true), (request.Subject, request.EstimatedCost, request.AlreadyIncurred));
+        Assert.Equal(refuses ? [] : [RecordedCost], budget.Settled);
+    }
+
     [Fact]
     public async Task Same_handle_in_two_instances_with_one_budget_is_settled_once()
     {
@@ -965,6 +1016,46 @@ public sealed class VideoSettlementTests
         public DateTimeOffset Now { get; set; } = now;
 
         public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    /// <summary>The budget store cancels settlement independently of the caller.</summary>
+    private sealed class CancelledSettlementBudget(ILlmBudget inner) : ILlmBudget
+    {
+        public bool Cancelled { get; set; } = true;
+
+        public ValueTask<BudgetReservation> ReserveAsync(BudgetRequest request, CancellationToken cancellationToken) => inner.ReserveAsync(request, cancellationToken);
+
+        public ValueTask SettleAsync(BudgetReservation reservation, decimal actualCost, CancellationToken cancellationToken) =>
+            Cancelled ? throw new OperationCanceledException("the store cancelled the operation") : inner.SettleAsync(reservation, actualCost, cancellationToken);
+
+        public string? ExportDurableState(BudgetReservation reservation) => inner.ExportDurableState(reservation);
+
+        public BudgetReservation? RestoreDurableReservation(BudgetRequest request, string durableState) => inner.RestoreDurableReservation(request, durableState);
+
+        public ValueTask<BudgetSettlement> SettleDurableAsync(BudgetReservation reservation, decimal actualCost, CancellationToken cancellationToken) =>
+            Cancelled ? throw new OperationCanceledException("the store cancelled the operation") : inner.SettleDurableAsync(reservation, actualCost, cancellationToken);
+    }
+
+    /// <summary>An application budget with only the required operations.</summary>
+    private sealed class PlainBudget : ILlmBudget
+    {
+        public bool Refuses { get; init; }
+
+        public List<BudgetRequest> Requests { get; } = [];
+
+        public List<decimal> Settled { get; } = [];
+
+        public ValueTask<BudgetReservation> ReserveAsync(BudgetRequest request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            return Refuses ? throw new LlmException(LlmErrorKind.BudgetExceeded, "limit wyczerpany") : ValueTask.FromResult(new BudgetReservation(request));
+        }
+
+        public ValueTask SettleAsync(BudgetReservation reservation, decimal actualCost, CancellationToken cancellationToken)
+        {
+            Settled.Add(actualCost);
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class RecordingSink : ILlmUsageSink

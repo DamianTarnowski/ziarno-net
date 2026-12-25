@@ -458,7 +458,7 @@ internal sealed partial class ZiarnoVideoGenerator(
             {
                 return await FinalizeStateAsync(operationId, payload, StartedOn(payload), state).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not (OutOfMemoryException or OperationCanceledException))
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 // For example the budget database is unavailable: the handle must not be lost and a fallback model must not receive a second order
                 // (kind Unknown does not trigger failover).
@@ -681,10 +681,9 @@ internal sealed partial class ZiarnoVideoGenerator(
     }
 
     /// <summary>
-    /// Settles the operation's reservation through <see cref="BudgetGuard.SettleDurableAsync"/> and returns the payer of the record. Without a
-    /// reservation (no payer or no pricing) there is no cross-process gate; only the in-process memory of settled handles remains. A durable
-    /// reservation that cannot be restored, also because this process has no budget, is an error and not a settlement: the clip stays at the
-    /// provider and can be collected once the budget is back.
+    /// Settle the durable reservation when available. After a restart a budget without durable reservations
+    /// receives the known cost as already incurred. When a durable reservation cannot be restored, the clip
+    /// stays available for collection after the budget store recovers.
     /// </summary>
     private async Task<(BudgetSettlement Outcome, BudgetSubject? Payer)> SettleOnceAsync(
         string operationId, VideoHandlePayload payload, VideoModelRoute model, decimal amount)
@@ -697,9 +696,9 @@ internal sealed partial class ZiarnoVideoGenerator(
 
         if (budget is null || ResolveReservation(operationId, payload, payer) is not { } reservation)
         {
-            return string.IsNullOrWhiteSpace(payload.DurableBudget)
-                ? (BudgetSettlement.Settled, payer)
-                : throw Pending(
+            if (!string.IsNullOrWhiteSpace(payload.DurableBudget))
+            {
+                throw Pending(
                     model,
                     LlmErrorKind.Unknown,
                     budget is null
@@ -709,11 +708,34 @@ internal sealed partial class ZiarnoVideoGenerator(
                           "budget that was configured when the operation started).",
                     operationId,
                     inner: null);
+            }
+
+            if (budget is not null && payer is not null && amount > 0m)
+            {
+                await ChargeIncurredAsync(budget, payer, payload, model, amount).ConfigureAwait(false);
+            }
+
+            return (BudgetSettlement.Settled, payer);
         }
 
         var outcome = await BudgetGuard.SettleDurableAsync(budget, reservation, amount).ConfigureAwait(false);
         _inMemoryReservations.TryRemove(operationId, out _);
         return (outcome, reservation.Request.Subject);
+    }
+
+    /// <summary>Account for a completed clip even if the budget limit has since been reached. Keep the clip on refusal.</summary>
+    private async Task ChargeIncurredAsync(ILlmBudget target, BudgetSubject payer, VideoHandlePayload payload, VideoModelRoute model, decimal amount)
+    {
+        try
+        {
+            var request = new BudgetRequest(payer, payload.Task, model.ModelAlias, 0m, payload.Currency ?? model.Pricing?.Currency ?? "USD") { AlreadyIncurred = true };
+            var reservation = await target.ReserveAsync(request, CancellationToken.None).ConfigureAwait(false);
+            await BudgetGuard.SettleDurableAsync(target, reservation, amount).ConfigureAwait(false);
+        }
+        catch (LlmException ex) when (ex.Kind == LlmErrorKind.BudgetExceeded)
+        {
+            LogBudgetRefused(logger, payload.Task, model.ModelAlias, amount, ex.Message);
+        }
     }
 
     private BudgetReservation? ResolveReservation(string operationId, VideoHandlePayload payload, BudgetSubject? payer)
@@ -1177,6 +1199,9 @@ internal sealed partial class ZiarnoVideoGenerator(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{Task}: the video operation on {Model} was settled earlier (the handle was collected elsewhere), no second record")]
     private static partial void LogAlreadySettled(ILogger logger, string task, string model);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Task}: budget declined settlement for a completed video on {Model} ({Cost}). Only the usage record has the cost. Reason: {Reason}")]
+    private static partial void LogBudgetRefused(ILogger logger, string task, string model, decimal cost, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{Task}: cancellation request for the video operation on {Model}, accepted: {Accepted}")]
     private static partial void LogCancel(ILogger logger, string task, string model, bool accepted);
