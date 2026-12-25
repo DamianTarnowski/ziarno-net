@@ -631,7 +631,9 @@ public static partial class AnswerVerifier
                 var minHeight = Math.Min(lineHeight, boxHeight);
                 var maxHeight = Math.Max(lineHeight, boxHeight);
                 // Protection against vertical banners/stamps in the margin (a tall rectangle must not pull in neighboring lines).
-                if (maxHeight > minHeight * 2.5 && maxHeight > 0.04)
+                // A short dash or superscript fits within a character. A whole row next to a tall heading does not.
+                var shorterWidth = lineHeight < boxHeight ? line.Widest : box.Width;
+                if (maxHeight > minHeight * 2.5 && (maxHeight > 0.04 || shorterWidth > maxHeight))
                 {
                     continue;
                 }
@@ -655,6 +657,7 @@ public static partial class AnswerVerifier
             {
                 var line = lines[targetIndex];
                 line.Boxes.Add(box);
+                line.Widest = Math.Max(line.Widest, box.Width);
                 line.Top = Math.Min(line.Top, box.Top);
                 line.Bottom = Math.Max(line.Bottom, box.Bottom);
             }
@@ -701,6 +704,7 @@ public static partial class AnswerVerifier
     {
         public double Top { get; set; } = first.Top;
         public double Bottom { get; set; } = first.Bottom;
+        public double Widest { get; set; } = first.Width;
         public List<PdfBoundingBox> Boxes { get; } = [first];
     }
 

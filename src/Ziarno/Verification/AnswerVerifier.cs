@@ -538,7 +538,8 @@ public static partial class AnswerVerifier
                 // Check x = -5 and 10,00 zł as amounts even with small integers disabled.
                 if (options.IgnoreSmallIntegers && number.Value is >= 0 and <= 10 && decimal.Truncate(number.Value) == number.Value && !number.Percent
                     && number.Alternative is not > 10 && !days.Contains(number.Start)
-                    && (number.Value == 0 || number.DecimalPlaces == 0) && !(negative && !IsDashAfterWord(masked, minus, amount: false)))
+                    && (number.Value == 0 || number.DecimalPlaces == 0)
+                    && !(negative && !IsDashAfterWord(masked, minus, amount: HasUnit(masked, number))))
                 {
                     continue;
                 }
@@ -825,6 +826,14 @@ public static partial class AnswerVerifier
     }
 
     private readonly record struct Span(int Start, int Length);
+
+    private static bool HasUnit(string text, NumberToken number)
+    {
+        var after = text.AsSpan(number.Start + number.Span.Length);
+        return number.CurrencyStart >= 0 || CurrencyAtStart().IsMatch(after) || Temperature(after);
+    }
+
+    private static bool Temperature(ReadOnlySpan<char> after) => after.TrimStart() is ['°', 'C' or 'F', ..];
 
     /// <summary>Date from text: full (day, month, year) or in words without a year („13 listopada”).</summary>
     /// <param name="Day">Day of the month.</param>
@@ -1208,8 +1217,10 @@ public static partial class AnswerVerifier
                 var from = Math.Max(0, span.Start - 200);
                 var before = Text.AsSpan(from, span.Start - from);
                 var after = Text.AsSpan(end, Math.Min(60, Text.Length - end));
+                // A drop to 8°C gives the resulting temperature. A drop by 8°C describes a change.
+                var temperatureReading = Temperature(after) && before.TrimEnd().EndsWith(" do", StringComparison.OrdinalIgnoreCase);
                 _mayBeNegative[span.Start] = result = HasNegativeNotation(_values, span)
-                    || NegativeWord().IsMatch(before) || NegativeWord().IsMatch(after) || InNegativeTable(span.Start);
+                    || (!temperatureReading && (NegativeWord().IsMatch(before) || NegativeWord().IsMatch(after) || InNegativeTable(span.Start)));
             }
 
             return result;
@@ -1769,7 +1780,12 @@ public static partial class AnswerVerifier
     private static bool InAccountingBracket(string text, Span span)
     {
         var from = Math.Max(0, span.Start - 16);
-        return AccountingBracketStart().IsMatch(text.AsSpan(from, span.Start - from)) && AccountingBracketEnd().IsMatch(text.AsSpan(span.Start + span.Length));
+        var before = text.AsSpan(from, span.Start - from);
+        if (!AccountingBracketStart().IsMatch(before)) return false;
+        // An amount following a quoted name describes the offer. An opening quote in a JSON field is different.
+        var label = before[..before.LastIndexOf('(')].TrimEnd();
+        if (label is [.., var last, '"' or '”' or '»'] && char.IsLetterOrDigit(last)) return false;
+        return AccountingBracketEnd().IsMatch(text.AsSpan(span.Start + span.Length));
     }
 
     [GeneratedRegex(@"\([ \u00A0\u202F]*(?:" + CurrencyExpression + @"[ \u00A0\u202F]*)?\z")]
@@ -2257,7 +2273,7 @@ public static partial class AnswerVerifier
 
     // „(120,00)” that is an amount of its own: in a cell, a column, after a colon or after a label („Razem brutto (120,00)”). After the amount in
     // words („sto złotych (100,00)”) and with a currency inside after a word („kara (120,00 zł)”) it is only a parenthesis.
-    [GeneratedRegex(@"(?:^|[|:\t""]|\)[ ]|[ ]{2})[ \u00A0*_]*\([ \u00A0]*[€$£]?\z", RegexOptions.Multiline)]
+    [GeneratedRegex(@"(?:^|[|:\t\[]|\)[ ]|[ ]{2})[ \u00A0*_]*(?:""[ \u00A0*_]*)?\([ \u00A0]*[€$£]?\z", RegexOptions.Multiline)]
     private static partial Regex NegativeBracketStart();
 
     [GeneratedRegex(@"(?<!(?i:zł|złoty|złotych|złote|groszy|grosze|pln|eur|euro|usd))(?<=\p{L})[ \u00A0*_]+\([ \u00A0]*\z")]
@@ -2646,7 +2662,7 @@ public static partial class AnswerVerifier
         {
             var rest = text.AsSpan(at + 1, Math.Min(500, text.Length - at - 1));
             return char.IsDigit(text[at - 1]) && rest.IndexOfAny(High, English, Low) is var next and >= 0 && rest[next] != Low
-                && rest[..next].IndexOf('\n') < 0;
+                && (rest[next] != English || !Opens(at + 1 + next)) && rest[..next].IndexOf('\n') < 0;
         }
 
         void Open(char kind, int at)
