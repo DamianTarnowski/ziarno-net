@@ -1966,7 +1966,7 @@ public static partial class AnswerVerifier
     private static (int From, int To) OwnClause(string text, Span span, int from, int to)
     {
         var end = span.Start + span.Length;
-        var amounts = Numbers(text[from..to], AmountPattern()).Where(n => n.DecimalPlaces == 2 || n.CurrencyStart >= 0 || CurrencyAtStart().IsMatch(text.AsSpan(from + n.Start + n.Span.Length)))
+        var amounts = Numbers(text[from..to], AmountPattern()).Where(n => n.Percent || n.DecimalPlaces == 2 || n.CurrencyStart >= 0 || CurrencyAtStart().IsMatch(text.AsSpan(from + n.Start + n.Span.Length)))
             .Select(n => from + n.Start).ToList();
         for (var i = span.Start - 1; i > from; i--)
         {
@@ -1988,7 +1988,9 @@ public static partial class AnswerVerifier
 
         return (from, to);
 
-        bool IsBoundary(int index) => text[index] is ',' or ';' && index + 1 < text.Length && char.IsWhiteSpace(text[index + 1]);
+        bool IsBoundary(int index) => index + 1 < to
+            && ((text[index] is ',' or ';' && char.IsWhiteSpace(text[index + 1]))
+                || (char.IsWhiteSpace(text[index]) && NextAmountLabel().IsMatch(text.AsSpan(index + 1, to - index - 1))));
     }
 
     /// <summary>Whether the dash before the number only marks a list item: „- 120,00 zł” at the start of a line, or one of <paramref name="listDashes"/>.</summary>
@@ -2261,6 +2263,11 @@ public static partial class AnswerVerifier
 
     [GeneratedRegex(@"\A[ \t\u00A0\u202F]*" + CurrencyExpression + @"(?!\p{L})")]
     private static partial Regex CurrencyAtStart();
+
+    // When there are two amounts, a new label can separate them even without a comma. A conjunction alone may still join two refunds.
+    [GeneratedRegex(@"\A[*_]*(?:wynik|saldo|bilans|suma|razem|zysk|dochód|marża|cena|kwota|wartość|rabat|upust|zwrot|strata"
+        + @"|result|balance|total|profit|price|amount|discount|refund|loss)(?!\p{L})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NextAmountLabel();
 
     // The second dash of a parenthetical: „− 1 200 zł − płatny z góry”.
     [GeneratedRegex(@"\A[ \t\u00A0\u202F]*(?:" + CurrencyExpression + @"[ \t\u00A0\u202F]*)?[-\u2013\u2212][ \t\u00A0\u202F]+\p{L}")]

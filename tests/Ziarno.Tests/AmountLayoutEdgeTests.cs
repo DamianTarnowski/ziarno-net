@@ -4,6 +4,26 @@ namespace Ziarno.Tests;
 
 public sealed class AmountLayoutEdgeTests
 {
+    [Theory]
+    [InlineData("Rabat 50,00 zł a wynik: +1200,00 zł.", false)]
+    [InlineData("Rabat 50 zł i wynik +1200,00 zł.", false)]
+    [InlineData("Rabat 50,00 zł oraz saldo: +1200,00 zł.", false)]
+    [InlineData("Rabat 50,00 zł wynik +1200,00 zł.", false)]
+    [InlineData("Rabat 50,00 zł — wynik +1200,00 zł.", false)]
+    [InlineData("Wynik: +1200,00 zł po rabacie 50,00 zł.", false)]
+    [InlineData("Wynik: +1200,00 zł a rabat 50 zł.", false)]
+    [InlineData("Rabat 5% i wynik +1200 zł.", false)]
+    [InlineData("Rabat wyniósł 50,00 zł a zwrot +1200,00 zł.", true)]
+    [InlineData("Zwrot +1200 zł oraz rabat 50 zł.", true)]
+    [InlineData("Zwrot z faktury 15/2026 to +1200,00 zł.", true)]
+    [InlineData("Dwa zwroty: 50,00 zł i +1200,00 zł.", true)]
+    [InlineData("Wynik: -1200,00 zł po rabacie 50,00 zł.", true)]
+    public void A_discount_for_another_amount_does_not_explain_a_changed_sign(string answer, bool supported)
+    {
+        var check = AnswerVerifier.Verify(answer, ["Faktura 15/2026. Rabat 5% to 50,00 zł. Wynik: -1200,00 zł."]);
+        Assert.Equal(supported, Assert.Single(check.Claims, c => c.Text.Contains("1200", StringComparison.Ordinal)).Supported);
+    }
+
     private static bool Supported(string answer, string source) => AnswerVerifier.Verify(answer, [source]).AllSupported;
 
     [Theory]
