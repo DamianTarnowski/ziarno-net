@@ -78,6 +78,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - A separate discount, including a percentage, no longer excuses a changed sign on a later result when there is no comma between them.
 
+- Strict tool checks recognize a field forbidden by a boolean schema and retry unresolved recursive references in another field.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

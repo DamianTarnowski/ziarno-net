@@ -13,6 +13,34 @@ namespace Ziarno.Tests;
 public sealed class StrictSchemaLimitsTests
 {
     [Theory]
+    [InlineData("false", true)]
+    [InlineData("true", false)]
+    [InlineData("""{"allOf":[false]}""", true)]
+    [InlineData("""{"$ref":"#/$defs/old"}""", true)]
+    public void Strict_mode_keeps_optional_boolean_schemas_consistent_with_references(string condition, bool omitOnly)
+    {
+        var schema = Json("""{"type":"object","properties":{"legacy":CONDITION},"$defs":{"old":false}}"""
+            .Replace("CONDITION", condition, StringComparison.Ordinal));
+        Assert.Equal(omitOnly, StrictSchema.HasParameterThatCanOnlyBeOmitted(schema));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Optional_nullability_does_not_depend_on_the_order_of_recursive_fields(bool reverse)
+    {
+        const string first = """ "first":{"anyOf":[{"$ref":"#/$defs/B"},{"type":"null"}]} """;
+        const string second = """ "second":{"$ref":"#/$defs/A"} """;
+        var schema = Json("""
+            {"type":"object","properties":{FIELDS},"$defs":{
+              "A":{"oneOf":[{"type":"null"},{"$ref":"#/$defs/B"}]},
+              "B":{"allOf":[{"$ref":"#/$defs/A"},{"type":"string"}]}}}
+            """.Replace("FIELDS", reverse ? second + "," + first : first + "," + second, StringComparison.Ordinal));
+
+        Assert.False(StrictSchema.HasParameterThatCanOnlyBeOmitted(schema));
+    }
+
+    [Theory]
     [InlineData(2, false)]
     [InlineData(19, false)]
     [InlineData(64, false)]

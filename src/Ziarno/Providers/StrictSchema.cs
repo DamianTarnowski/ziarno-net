@@ -122,6 +122,7 @@ public static class StrictSchema
     {
         var visited = new HashSet<string>(StringComparer.Ordinal);
         var nullability = new Dictionary<string, bool?>(StringComparer.Ordinal);
+        var nullChecksLeft = 100_000;
         var pending = new Stack<JsonElement>();
         pending.Push(schema);
         while (pending.TryPop(out var node))
@@ -134,8 +135,9 @@ public static class StrictSchema
                     : [];
                 foreach (var property in properties.EnumerateObject())
                 {
-                    if (!required.Contains(property.Name) && property.Value.ValueKind == JsonValueKind.Object
-                        && !property.Value.TryGetProperty("default", out _) && MayBeNull(property.Value, 0) != true)
+                    if (!required.Contains(property.Name) && (property.Value.ValueKind == JsonValueKind.False
+                        || (property.Value.ValueKind == JsonValueKind.Object && !property.Value.TryGetProperty("default", out _)
+                            && MayBeNull(property.Value, 0) != true)))
                     {
                         return true;
                     }
@@ -162,7 +164,7 @@ public static class StrictSchema
         bool? MayBeNull(JsonElement value, int depth)
         {
             if (value.ValueKind is JsonValueKind.True or JsonValueKind.False) return value.GetBoolean();
-            if (depth > 128 || value.ValueKind != JsonValueKind.Object) return null;
+            if (depth > 128 || --nullChecksLeft < 0 || value.ValueKind != JsonValueKind.Object) return null;
             if (value.TryGetProperty("type", out var type)
                 && !(type.ValueKind == JsonValueKind.Array ? type.EnumerateArray().Any(IsNull) : IsNull(type)))
             {
@@ -209,7 +211,9 @@ public static class StrictSchema
                 {
                     nullability[pointer] = null;
                     permitsNull = ResolvePointer(schema, pointer) is { } target ? MayBeNull(target, depth + 1) : null;
-                    nullability[pointer] = permitsNull;
+                    // An active cycle can be undecided here and resolved in the next field. Cache only definite answers.
+                    if (permitsNull is null) nullability.Remove(pointer);
+                    else nullability[pointer] = permitsNull;
                 }
                 allowed &= permitsNull;
             }
