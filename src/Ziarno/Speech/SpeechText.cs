@@ -543,6 +543,11 @@ public static partial class SpeechText
     /// </summary>
     private static string StripFencedCodeBlocks(string text, bool dropCodeBlocks, List<string> protectedLiterals)
     {
+        if (!text.Contains("```", StringComparison.Ordinal) && !text.Contains("~~~", StringComparison.Ordinal))
+        {
+            return text;
+        }
+
         var lines = text.Split('\n');
         var sb = new StringBuilder(text.Length);
         char fenceChar = '\0';
@@ -766,7 +771,8 @@ public static partial class SpeechText
     /// </summary>
     private static string ReplaceMarkdownLinksAndImages(string text, bool keepCitationBrackets)
     {
-        if (!text.Contains('[', StringComparison.Ordinal))
+        var separator = text.IndexOf("](", StringComparison.Ordinal);
+        if (separator < 0 || !text.Contains('[', StringComparison.Ordinal) || !text.AsSpan(separator + 2).Contains(')'))
         {
             return text;
         }
@@ -1210,7 +1216,7 @@ public static partial class SpeechText
 
     private static string StripCitations(string text)
     {
-        if (!text.Contains('[', StringComparison.Ordinal))
+        if (!text.Contains('[', StringComparison.Ordinal) || !text.Contains(']', StringComparison.Ordinal) || !text.Any(char.IsDigit))
         {
             return text;
         }
@@ -1314,10 +1320,7 @@ public static partial class SpeechText
 
         for (var i = 0; i < lines.Length; i++)
         {
-            var line = HorizontalSpaceRegex().Replace(lines[i], " ");
-            line = SpaceBeforePunctuationRegex().Replace(line, "$1");
-            line = SpaceAfterOpenBracketRegex().Replace(line, "$1");
-            line = line.Trim();
+            var line = lines[i].AsSpan().Trim();
 
             if (line.Length == 0)
             {
@@ -1334,7 +1337,24 @@ public static partial class SpeechText
                 sb.Append(pendingBlank ? "\n\n" : "\n");
             }
 
-            sb.Append(line);
+            var start = 0;
+            while (line[start..].IndexOfAny(' ', '\t') is >= 0 and var offset)
+            {
+                var space = start + offset;
+                sb.Append(line[start..space]);
+                start = space + 1;
+                while (line[start] is ' ' or '\t')
+                {
+                    start++;
+                }
+
+                if (line[space - 1] is not ('(' or '[') && line[start] is not ('.' or ',' or '!' or '?' or ';' or ':' or '…' or ')' or ']'))
+                {
+                    sb.Append(start == space + 1 ? line[space] : ' ');
+                }
+            }
+
+            sb.Append(line[start..]);
             pendingBlank = false;
         }
 
@@ -1361,15 +1381,6 @@ public static partial class SpeechText
 
     [GeneratedRegex(@"\[\s*(?:[Ss]\s*)?\d{1,4}(?:\s*[,;\-–]\s*(?:[Ss]\s*)?\d{1,4})*\s*\]", RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex CitationRegex();
-
-    [GeneratedRegex(@"[ \t]{2,}", RegexOptions.CultureInvariant, RegexTimeoutMs)]
-    private static partial Regex HorizontalSpaceRegex();
-
-    [GeneratedRegex(@"[ \t]+([.,!?;:…\)\]])", RegexOptions.CultureInvariant, RegexTimeoutMs)]
-    private static partial Regex SpaceBeforePunctuationRegex();
-
-    [GeneratedRegex(@"([\(\[])[ \t]+", RegexOptions.CultureInvariant, RegexTimeoutMs)]
-    private static partial Regex SpaceAfterOpenBracketRegex();
 
     [GeneratedRegex(@"\n{2,}", RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex ParagraphBreakRegex();

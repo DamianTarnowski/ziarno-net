@@ -82,6 +82,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Claude adapts reasoning to the final `tool_choice`. Hosted search alone does not run an application tool loop for raw declarations.
 
+- Reading long runs of incomplete Markdown links uses less memory. Line spacing is normalized without a regular expression timeout.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

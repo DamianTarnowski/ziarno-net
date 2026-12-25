@@ -86,6 +86,35 @@ public sealed class SpeechTextNumbersTests
         Assert.Equal(withoutFootnotes, SpeechText.ToSpeakable(text, new SpeechTextOptions { StripCitations = true }));
     }
 
+    [Theory]
+    [InlineData("[")]
+    [InlineData("[a")]
+    [InlineData("[a](")]
+    public void Incomplete_markup_is_read_without_allocating_a_link_map(string unit)
+    {
+        var input = string.Concat(Enumerable.Repeat(unit, 200_000 / unit.Length));
+        var settings = new SpeechTextOptions { MaxChars = 150_000 };
+        _ = SpeechText.ToSpeakable(unit, settings);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+
+        var spoken = SpeechText.ToSpeakable(input, settings);
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(input[..149_999] + "…", spoken);
+        Assert.True(allocated < 16L * input.Length, $"Allocated {allocated} bytes for {input.Length} characters.");
+    }
+
+    [Theory]
+    [InlineData("  (  A \t , \tB  )  ", "(A, B)")]
+    [InlineData("x\ty \tz", "x\ty z")]
+    [InlineData("a\t] b  …", "a] b…")]
+    [InlineData("a\u00A0b\n\t \nc\t", "a\u00A0b\n\nc")]
+    [InlineData("x [  y  ]  !", "x [y]!")]
+    [InlineData("[link](url)  i  tekst", "link i tekst")]
+    [InlineData("Zdanie ( [S1, S2] ).", "Zdanie.")]
+    public void Trimming_a_line_preserves_single_tabs_and_the_content_of_brackets(string text, string expected) =>
+        Assert.Equal(expected, SpeechText.ToSpeakable(text));
+
     public static TheoryData<string> RepeatedMarkup => ["brackets", "labels", "digits", "urls", "nested", "stars", "heading", "closers"];
 
     /// <summary>Text built to make a scanner start over at every character; each has about 200 000 characters.</summary>
