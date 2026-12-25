@@ -96,6 +96,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - A client that prepares embeddings and asks the model once in the same agent turn includes both charges in the cost limit. Chat token counts still describe the chat.
 
+- A nonempty Ollama call list with no readable calls is an error even alongside text. Empty entries can still accompany a valid call.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

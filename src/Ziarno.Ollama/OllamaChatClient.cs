@@ -40,7 +40,7 @@ internal sealed class OllamaChatClient(OllamaSettings settings, IHttpClientFacto
         }
         var contents = Contents(root, provider, model, out var hasCalls);
         if (!root.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object
-            || (contents.Count == 0 && message.TryGetProperty("tool_calls", out var calls)
+            || (!hasCalls && message.TryGetProperty("tool_calls", out var calls)
                 && calls.ValueKind == JsonValueKind.Array && calls.GetArrayLength() > 0))
         {
             throw BilledUsage.Attach(new LlmException(LlmErrorKind.ServerError,

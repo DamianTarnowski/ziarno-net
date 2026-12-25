@@ -10,6 +10,43 @@ namespace Ziarno.Tests;
 public sealed class OllamaErrorAndUsageTests
 {
     [Theory]
+    [InlineData("content", false)]
+    [InlineData("thinking", false)]
+    [InlineData("content", true)]
+    [InlineData("thinking", true)]
+    public async Task Text_or_thinking_does_not_hide_an_unusable_call_list(string field, bool emptyList)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures");
+        var body = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(path, "ollama-tool-call.json"), TestContext.Current.CancellationToken))!;
+        var text = string.Concat(File.ReadLines(Path.Combine(path, "ollama-stream.ndjson"))
+            .Where(line => line.Length > 0).Select(line => (string?)JsonNode.Parse(line)!["message"]?["content"]));
+        Assert.False(string.IsNullOrWhiteSpace(text));
+        body["message"]![field] = text;
+        body["message"]!["tool_calls"] = emptyList ? new JsonArray() : new JsonArray(new JsonObject());
+        await using var server = new FaultyProvider(FaultyReply.Body(body.ToJsonString()));
+        var budget = new ChatUsageBudget();
+        await using var host = Host(server.Url, budget);
+        using var payer = LlmBudget.For(new("company-a"));
+        using var scope = UsageScope.Begin();
+
+        if (emptyList)
+        {
+            var reply = await ChatUsageFixture.Call(host, streaming: false);
+            Assert.Equal(ChatFinishReason.Stop, reply.FinishReason);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<LlmException>(() => ChatUsageFixture.Call(host, streaming: false));
+            Assert.Equal(LlmErrorKind.ServerError, error.Kind);
+        }
+        var record = Assert.Single(scope.Records, r => r.Operation == (emptyList ? "chat" : "abandoned"));
+        Assert.Single(scope.Records, r => r.Cost is > 0m);
+        Assert.Equal((215L, 18L), (record.InputTokens, record.OutputTokens));
+        Assert.Equal(emptyList, record.Success);
+        Assert.Equal(record.Cost, Assert.Single(budget.Settled));
+    }
+
+    [Theory]
     [InlineData("error")]
     [InlineData("incomplete")]
     [InlineData("message")]
