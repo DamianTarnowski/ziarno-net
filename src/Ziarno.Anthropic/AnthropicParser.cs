@@ -369,33 +369,47 @@ internal sealed class AnthropicSegment
     public long KnownRead { get; private set; }
 
     /// <summary>A complete message. A 200 body without <c>content</c> (a wrong address, an error in the shape of the gateway) is no answer.</summary>
-    public static AnthropicSegment FromMessage(JsonElement root, string provider, string model)
+    public static AnthropicSegment FromMessage(JsonElement root, string provider, string model) =>
+        FromMessage(root, provider, model, out _);
+
+    public static AnthropicSegment FromMessage(JsonElement root, string provider, string model, out AnthropicSegment? rejected)
     {
+        rejected = null;
         if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
         {
             if (content.EnumerateArray().Any(static block => block.ValueKind != JsonValueKind.Object))
             {
                 throw Charged(new LlmException(LlmErrorKind.ServerError,
-                    $"{provider} ({model}): invalid content block.", provider, model), root);
+                    $"{provider} ({model}): invalid content block.", provider, model), root, out rejected);
             }
             return FromJson(root);
         }
 
         var reason = root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null;
         throw Charged(
-            new LlmException(LlmErrorKind.ServerError, $"{provider} ({model}): {reason ?? "the response has no content."}", provider, model) { ProviderMessage = reason }, root);
+            new LlmException(LlmErrorKind.ServerError, $"{provider} ({model}): {reason ?? "the response has no content."}", provider, model) { ProviderMessage = reason }, root, out rejected);
     }
 
     /// <summary>Adds the usage given next to an error: an answer that cannot be used can still be charged for.</summary>
-    public static LlmException Charged(LlmException error, JsonElement root)
+    public static LlmException Charged(LlmException error, JsonElement root, out AnthropicSegment? segment)
     {
+        segment = null;
         if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
         {
             return BilledUsage.Attach(error, null);
         }
 
-        var segment = new AnthropicSegment();
+        segment = new AnthropicSegment();
         segment.ReadUsage(JsonNode.Parse(usage.GetRawText()));
+        if (segment.FallbackAttempts is not null && root.TryGetProperty("content", out var blocks) && blocks.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in blocks.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("type", out var type)
+                    && type.ValueKind == JsonValueKind.String && type.ValueEquals("fallback"))
+                    segment.Blocks.Add(JsonNode.Parse(item.GetRawText())!.AsObject());
+            }
+        }
         var billed = AnthropicChatClient.SegmentUsage(segment);
         return BilledUsage.Attach(error, BilledUsage.Charged(billed) ? billed : null);
     }
@@ -432,6 +446,9 @@ internal sealed class AnthropicSegment
         return segment;
     }
 
+    internal JsonArray? FallbackAttempts { get; private set; }
+    internal List<JsonObject>? StreamedFallbacks { get; set; }
+
     public void ReadUsage(JsonNode? usage, bool finalOutput = true)
     {
         // The fields are optional and nullable (API reference), and message_delta can come more than once: a missing or null field says nothing,
@@ -441,6 +458,28 @@ internal sealed class AnthropicSegment
             return;
         }
 
+        // Only fallback_message identifies a server fallback. A tool search also has iterations, already included in the response counters.
+        if (finalOutput && u["iterations"] is JsonArray { Count: > 0 } attempts && attempts[^1] is JsonObject last
+            && AnthropicParser.Str(last["type"]) == "fallback_message" && AnthropicParser.Str(last["model"]) is { } serving
+            && !string.IsNullOrWhiteSpace(serving))
+        {
+            if (FallbackAttempts is null && (attempts.Count > 1 || Model != serving))
+            {
+                // In a stream message_start can still describe the model that declined.
+                Input = Output = ThinkingTokens = null;
+                CacheRead = CacheWrite = CacheWrite1h = 0;
+                KnownInput = KnownRead = KnownWrite = KnownWrite1h = KnownOutput = 0;
+                if (Model != serving) Speed = null;
+            }
+            Model = serving;
+            FallbackAttempts = attempts;
+            ReadCounters(last, finalOutput: true);
+        }
+        ReadCounters(u, finalOutput);
+    }
+
+    private void ReadCounters(JsonObject u, bool finalOutput)
+    {
         if (u["input_tokens"] is { } input)
         {
             Input = AnthropicParser.UsageCount(input);
@@ -552,6 +591,7 @@ internal sealed class AnthropicStreamState(string provider, string model, Func<s
             case "content_block_start" when Int(obj["index"]) is { } index && obj["content_block"] is JsonObject block:
                 _started = true;
                 _blocks[index] = new BlockState((JsonObject)block.DeepClone());
+                if (AnthropicParser.Str(block["type"]) == "fallback") (Segment.StreamedFallbacks ??= []).Add(block);
                 // Announce the start of a web search right away, so the application can show "searching the web" before the results arrive.
                 // The query comes in input_json deltas and is emitted after content_block_stop under the same identifier.
                 return AnthropicParser.Str(block["type"]) == "server_tool_use" && AnthropicParser.IsWebSearch(block)

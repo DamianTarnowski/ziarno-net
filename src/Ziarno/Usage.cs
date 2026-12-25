@@ -690,6 +690,17 @@ internal sealed class UsageReporter(
 {
     private readonly SinkUsageReporter _sinks = new(sinks, logger, defaultPayer, telemetryEnabled, audit);
 
+    // A server fallback is still one request to the same provider. Only an unambiguous price in the payer’s currency can replace the route price.
+    internal ModelRoute ForBilledModel(ModelRoute route, string model)
+    {
+        if (route.Pricing is null || string.Equals(route.ModelId, model, StringComparison.OrdinalIgnoreCase)) return route;
+        var aliases = catalog.Options.Models.Where(p => string.Equals(p.Value.Provider, route.Provider, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(p.Value.Model, model, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+        if (aliases.Count != 1 || catalog.PricingFor(aliases[0].Key) is not { } pricing
+            || !string.Equals(pricing.Currency, route.Pricing.Currency, StringComparison.OrdinalIgnoreCase)) return route;
+        return route with { Pricing = pricing };
+    }
+
     public LlmUsageRecord Success(
         TaskRoute route,
         AdditionalPropertiesDictionary? properties,

@@ -60,7 +60,7 @@ internal sealed partial class ModelCostChatClient(
         var reservation = await ReserveAsync(history, options, cancellationToken, estimatedInput).ConfigureAwait(false);
         var started = Stopwatch.GetTimestamp();
         decimal? actual = 0;
-        var progress = new ProviderUsageProgress(model.Provider, model.ModelId);
+        var progress = new ProviderUsageProgress(model.Provider, model.ModelId, reporter);
         using var observed = progress.Enter();
         try
         {
@@ -80,10 +80,12 @@ internal sealed partial class ModelCostChatClient(
                     : unreported || progress.ReturnedSeveral ? estimator.EstimateForBudget([.. response.Messages], null) : 0;
                 var billing = ChatUsageAccounting.Resolve(model, response.Usage, inputEstimate, outputEstimate, transport.HasLiteLlm);
                 var inputConfirmed = billing.InputConfirmed;
-                if (transport.ResolveLiteLlmCost(response.Usage, model.Pricing, streaming: false) is { } gatewayCost)
-                    billing = billing with { Cost = gatewayCost, Currency = "USD" };
-                else if (billing.Cost is not null && progress.Returned(model, billing, inputEstimate, outputEstimate, transport.HasLiteLlm) is { } byRequest)
+                var direct = transport.ResolveLiteLlmCost(response.Usage, model.Pricing, streaming: false);
+                if (((direct is null && billing.Cost is not null) || progress.HasBilledAttempts)
+                    && progress.Returned(model, billing, inputEstimate, outputEstimate, transport.HasLiteLlm) is { } byRequest)
                     billing = byRequest;
+                if (direct is { } gatewayCost)
+                    billing = billing with { Cost = gatewayCost, Currency = "USD" };
                 if (prior is { } earlier)
                     billing = ProviderUsageProgress.Combine(earlier, billing);
                 actual = billing.Cost;
@@ -170,7 +172,7 @@ internal sealed partial class ModelCostChatClient(
         var output = new OutputText();   // of the current request
         var answer = new OutputText();
         var sampledRequest = 0L;
-        var progress = new ProviderUsageProgress(model.Provider, model.ModelId);
+        var progress = new ProviderUsageProgress(model.Provider, model.ModelId, reporter);
         IAsyncEnumerator<ChatResponseUpdate>? updates = null;
 
         // The cost of a finished answer, the same when the caller reads the stream to its end and when it stops at the last update. Null when the
@@ -189,11 +191,12 @@ internal sealed partial class ModelCostChatClient(
             var outputEstimate = accounting ? reservedOutput : unreported || progress.ReturnedSeveral ? answer.Estimate(estimator) : 0;
             var charge = ChatUsageAccounting.Resolve(model, sawUsage ? usage : null, inputEstimate, outputEstimate, transport.HasLiteLlm);
             inputConfirmed = charge.InputConfirmed;
-            if (transport.ResolveLiteLlmCost(sawUsage ? usage : null, model.Pricing, streaming: true) is { } gatewayCost)
-                charge = charge with { Cost = gatewayCost, Currency = "USD" };
-            else if (charge.Cost is not null
+            var direct = transport.ResolveLiteLlmCost(sawUsage ? usage : null, model.Pricing, streaming: true);
+            if (((direct is null && charge.Cost is not null) || progress.HasBilledAttempts)
                 && progress.Returned(model, charge, inputEstimate, outputEstimate, transport.HasLiteLlm) is { } byRequest)
                 charge = byRequest;
+            if (direct is { } gatewayCost)
+                charge = charge with { Cost = gatewayCost, Currency = "USD" };
             return prior is { } earlier ? ProviderUsageProgress.Combine(earlier, charge) : charge;
         }
 

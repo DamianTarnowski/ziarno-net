@@ -60,7 +60,7 @@ internal sealed partial class AnthropicChatClient(
             var liteLlm = AnthropicLiteLlm.Enabled(settings.LiteLlmErrors, response);
             acceptedViaLiteLlm |= liteLlm;
             var segment = await ReadMessageAsync(response, received.Progress, liteLlm, model, cancellationToken).ConfigureAwait(false);
-            received.Progress?.Update(SegmentUsage(segment), segment.Model, completed: true);
+            Report(received.Progress, segment, completed: true);
             segments.Add(segment);
             if (!Continue(segments, body, ref paused))
             {
@@ -97,7 +97,7 @@ internal sealed partial class AnthropicChatClient(
             {
                 // A gateway answered a streaming request with plain JSON (an error or a whole message), which the SSE reader would skip.
                 var whole = await ReadMessageAsync(response, received.Progress, liteLlm, model, cancellationToken).ConfigureAwait(false);
-                received.Progress?.Update(SegmentUsage(whole), whole.Model, completed: true);
+                Report(received.Progress, whole, completed: true);
                 segments.Add(whole);
                 messageId ??= whole.Id;
                 foreach (var content in whole.Blocks.Select(AnthropicParser.Content))
@@ -140,13 +140,13 @@ internal sealed partial class AnthropicChatClient(
                 {
                     if (state.ErrorReceived)
                     {
-                        SettleFailure(e, received.Progress, state.RefusedAtStart);
+                        SettleFailure(e, received.Progress, state.RefusedAtStart, state.Segment);
                     }
 
                     if (liteLlm && e.ChatRecovery != ChatRecoveryMode.Stop) throw e.WithoutRecovery();
                     throw;
                 }
-                received.Progress?.Update(SegmentUsage(state.Segment), state.Segment.Model, completed: false);
+                Report(received.Progress, state.Segment, completed: false);
                 foreach (var delta in deltas)
                 {
                     // Calls wait until the whole turn, with its continuations, is accepted; they come from the assembled response below.
@@ -163,7 +163,7 @@ internal sealed partial class AnthropicChatClient(
                 }
             }
 
-            received.Progress?.Update(SegmentUsage(state.Segment), state.Segment.Model, completed: true);
+            Report(received.Progress, state.Segment, completed: true);
             segments.Add(state.Segment);
             if (!Continue(segments, body, ref paused))
             {
@@ -200,6 +200,7 @@ internal sealed partial class AnthropicChatClient(
         HttpResponseMessage response, ProviderUsageProgress.Request? progress, bool liteLlm, string model, CancellationToken cancellationToken)
     {
         var refused = false;
+        AnthropicSegment? rejected = null;
         try
         {
             var payload = await ProviderHttp.ReadStringAsync(response, settings.RequestTimeout, settings.ProviderName, model, cancellationToken)
@@ -209,13 +210,13 @@ internal sealed partial class AnthropicChatClient(
                 refused = root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object;
                 if (refused)
                     throw AnthropicSegment.Charged((liteLlm ? AnthropicLiteLlm.Map(null, response.Headers, payload, settings.ProviderName, model) : null)
-                        ?? AnthropicErrors.FromResponseError(liteLlm ? default : error, settings.ProviderName, model), root);
-                return AnthropicSegment.FromMessage(root, settings.ProviderName, model);
+                        ?? AnthropicErrors.FromResponseError(liteLlm ? default : error, settings.ProviderName, model), root, out rejected);
+                return AnthropicSegment.FromMessage(root, settings.ProviderName, model, out rejected);
             });
         }
         catch (LlmException e)
         {
-            SettleFailure(e, progress, refused && !liteLlm);
+            SettleFailure(e, progress, refused && !liteLlm, rejected);
 
             if (liteLlm && e.ChatRecovery != ChatRecoveryMode.Stop)
             {
@@ -226,12 +227,16 @@ internal sealed partial class AnthropicChatClient(
         }
     }
 
-    private static void SettleFailure(LlmException e, ProviderUsageProgress.Request? progress, bool refused)
+    private static void SettleFailure(LlmException e, ProviderUsageProgress.Request? progress, bool refused, AnthropicSegment? rejected)
     {
         // This request is settled from the progress; usage left on the error as well would be charged next to the estimate of the same request.
         if (progress is not null && BilledUsage.TakeAll(e) is { Answered: true } answer)
         {
-            if (answer.Billed is { } billed)
+            if (rejected?.FallbackAttempts is not null)
+            {
+                Report(progress, rejected, completed: true);
+            }
+            else if (answer.Billed is { } billed)
             {
                 progress.Update(billed, null, completed: true);
             }
@@ -689,6 +694,42 @@ internal sealed partial class AnthropicChatClient(
                 ? json.SchemaName + ":" + schema.GetRawText().GetHashCode(StringComparison.Ordinal).ToString(System.Globalization.CultureInfo.InvariantCulture)
                 : "format",
             string.Join(",", report.DemotedTools));
+
+    private static void Report(ProviderUsageProgress.Request? request, AnthropicSegment segment, bool completed)
+    {
+        if (request is null) return;
+        var usage = SegmentUsage(segment);
+        if (segment.FallbackAttempts is not { } attempts || string.IsNullOrWhiteSpace(segment.Model))
+        {
+            request.Update(usage, segment.Model, completed);
+            return;
+        }
+
+        // The last entry repeats the counters of the returned message. Earlier entries have their own cache and speed.
+        var hops = segment.StreamedFallbacks ?? segment.Blocks.Where(b => AnthropicParser.Str(b["type"]) == "fallback").ToList();
+        List<(string Model, UsageDetails Usage)> billed = [];
+        var hop = 0;
+        for (var i = 0; i + 1 < attempts.Count; i++)
+        {
+            if (attempts[i] is not JsonObject attempt || AnthropicParser.Str(attempt["type"]) != "message"
+                || AnthropicParser.Str(attempt["model"]) is not { } model || string.IsNullOrWhiteSpace(model)) continue;
+            var category = hop < hops.Count && hops[hop]["trigger"] is JsonObject trigger ? AnthropicParser.Str(trigger["category"]) : null;
+            hop++;
+            var output = AnthropicParser.UsageCount(attempt["output_tokens"]);
+            if (output is not > 0 && category is not ("bio" or "frontier_llm" or "reasoning_extraction")) continue;
+            var earlier = new AnthropicSegment();
+            earlier.ReadUsage(attempt);
+            earlier.Output ??= 0;
+            billed.Add((model, SegmentUsage(earlier)));
+        }
+        if (segment.StopReason == "refusal" && segment.Output == 0
+            && AnthropicParser.Str(segment.StopDetails?["category"]) is null or "cyber" or "cryptanalysis" or "general_harms")
+        {
+            usage = new UsageDetails { InputTokenCount = 0, OutputTokenCount = 0, TotalTokenCount = 0 };
+        }
+        billed.Add((segment.Model, usage));
+        request.UpdateBilledAttempts(billed, completed);
+    }
 
     internal static UsageDetails SegmentUsage(AnthropicSegment segment) => AnthropicParser.Usage(
         segment.Input, segment.CacheRead, segment.CacheWrite, segment.Output,

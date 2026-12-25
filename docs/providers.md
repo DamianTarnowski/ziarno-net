@@ -50,7 +50,11 @@ Servers differ in what they accept. `StructuredOutput` chooses how a JSON schema
 
 Prompt caching is on by default. Thinking blocks and their signatures are kept between tool rounds. Claude limits how complex the schemas of strict tools may be. If a request goes over the limit, Ziarno sends it again with fewer strict tools and remembers which set worked. The limits depend on the model; `Settings:MaxStrictTools`, `MaxStrictUnionParameters` and `MaxStrictOptionalParameters` replace the built-in ones.
 
-When a newer Claude model refuses a request for safety reasons, Anthropic can let another Claude model answer it. Ziarno asks for that by default. The usage record then holds the tokens of the model that answered, at the prices of the model you configured. When the first model refuses partway through its answer, Anthropic charges for that part as well, and Ziarno does not count it. If your budget must cover every attempt, set `Settings:RefusalFallback` to `false`; the refusal then ends the answer, and `FinishReason` is `ContentFilter`.
+When a Claude model refuses a request, Anthropic can let another model answer it. Ziarno asks for this by default. To turn this off, set `Settings:RefusalFallback` to `false`. A refusal then ends the answer with `FinishReason` set to `ContentFilter`.
+
+`ChatResponse.Usage` describes the returned message. When Anthropic reports a `fallback_message` in `usage.iterations`, the chat usage record and budget include the billed attempts. A refusal after some output is billable. A refusal before output depends on the [category in Anthropic’s billing rules](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/pricing). Ordinary search iterations are already in the answer’s usage. They are counted once.
+
+Each attempt is priced separately. To use the fallback model’s rate, configure one alias for that model under the same provider in the requested model’s currency. If the matching price is missing or ambiguous, the estimate uses the requested model’s rate. Ziarno cannot infer omitted attempts. If the provider or gateway leaves out the [attempt breakdown](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/pricing), compare with the provider’s bill or disable server-side fallback.
 
 ## Google
 

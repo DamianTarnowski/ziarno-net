@@ -12,6 +12,7 @@ public sealed class ProviderUsageProgress
 {
     private readonly string _provider;
     private readonly string _model;
+    private readonly UsageReporter? _reporter;
     private static readonly AsyncLocal<ProviderUsageProgress?> Current = new();
     private readonly Lock _gate = new();
     private readonly List<Invocation> _invocations = [];
@@ -19,8 +20,9 @@ public sealed class ProviderUsageProgress
     private long _retried;   // the last request of the attempts that a retry has replaced
     private UsageDetails? _unread;
 
-    internal ProviderUsageProgress(string provider, string model)
+    internal ProviderUsageProgress(string provider, string model, UsageReporter? reporter = null)
     {
+        _reporter = reporter;
         _provider = provider;
         _model = model;
     }
@@ -57,6 +59,8 @@ public sealed class ProviderUsageProgress
     }
 
     internal bool HasReturned { get { lock (_gate) return _invocations.Exists(value => value.Returned); } }
+
+    internal bool HasBilledAttempts { get { lock (_gate) return _invocations.LastOrDefault(i => i.Returned)?.Requests.Exists(r => r.Attempts is not null) == true; } }
 
     /// <summary>The provider reported the current attempt here itself, so an interruption is not added separately.</summary>
     internal bool CurrentAttemptCounted
@@ -172,7 +176,7 @@ public sealed class ProviderUsageProgress
             var returned = previousOnly ? _invocations.LastOrDefault(value => value.Returned) : null;
             snapshots = _invocations.Where(value => value != returned)
                 .SelectMany(value => value.Requests).Where(value => !value.Rejected)
-                .Select(value => new Snapshot(value.Id, value.Completed, ChatUsageAccounting.Copy(value.Usage))).ToList();
+                .SelectMany(Snapshots).ToList();
         }
         ChatAccounting? result = null;
         foreach (var snapshot in snapshots)
@@ -190,7 +194,7 @@ public sealed class ProviderUsageProgress
                 snapshot.Usage.OutputTokenCount = null;
                 snapshot.Usage.TotalTokenCount = null;
             }
-            var part = ChatUsageAccounting.Resolve(route, snapshot.Usage, estimatedInput, output, useConfiguredPricing);
+            var part = ChatUsageAccounting.Resolve(AttemptRoute(route, snapshot), snapshot.Usage, estimatedInput, output, useConfiguredPricing);
             result = result is { } prior ? Combine(prior, part) : part;
         }
         return result;
@@ -203,29 +207,30 @@ public sealed class ProviderUsageProgress
     /// </summary>
     internal ChatAccounting? Returned(ModelRoute route, ChatAccounting whole, long estimatedInput, long expectedOutput, bool useConfiguredPricing)
     {
-        List<UsageDetails> requests;
+        List<Snapshot> requests;
         lock (_gate)
         {
             requests = [.. (_invocations.LastOrDefault(value => value.Returned)?.Requests ?? [])
-                .Where(value => value is { Rejected: false, Usage: not null }).Select(value => ChatUsageAccounting.Copy(value.Usage))];
+                .Where(value => value is { Rejected: false, Usage: not null }).SelectMany(Snapshots)];
         }
 
-        if (requests.Count < 2) return null;
-        var parts = requests.ConvertAll(usage => ChatUsageAccounting.Resolve(route, usage, estimatedInput, expectedOutput, useConfiguredPricing));
+        if (requests.Count == 0 || (requests.Count == 1 && requests[0].BilledModel is null)) return null;
+        var parts = requests.ConvertAll(r => ChatUsageAccounting.Resolve(AttemptRoute(route, r), r.Usage, estimatedInput, expectedOutput, useConfiguredPricing));
+        if (requests.Exists(static r => r.BilledModel is not null)) return parts.Aggregate(Combine);
         if (parts.TrueForAll(static part => part.Source == UsageTokenSource.Provider)) return Together();
 
         if (ChatUsageAccounting.Applies(route)) return parts.Aggregate(Combine);
 
         // An application's own provider: the missing output is estimated from the text of the whole answer, which cannot be divided between the
         // requests. What they do not tell goes to the last one without the counter, and the input of each keeps its own price.
-        parts = requests.ConvertAll(usage => ChatUsageAccounting.Resolve(route, usage, 0, 0, useConfiguredPricing));
+        parts = requests.ConvertAll(r => ChatUsageAccounting.Resolve(route, r.Usage, 0, 0, useConfiguredPricing));
         if (parts.Exists(static part => part is { InputConfirmed: false } or { Input: <= 0 })) return null;
         var known = parts.Aggregate(0L, static (sum, part) => Sum(sum, part.Output));
-        var open = requests.FindLastIndex(static usage => usage is { OutputTokenCount: null, TotalTokenCount: null });
+        var open = requests.FindLastIndex(static r => r.Usage is { OutputTokenCount: null, TotalTokenCount: null });
         if (open < 0 && whole.Output > known) return null;
         if (open >= 0 && (whole.Output > known ? whole.Output : expectedOutput) - known is > 0 and var missing)
         {
-            parts[open] = ChatUsageAccounting.Resolve(route, requests[open], 0, Sum(parts[open].Output, missing), useConfiguredPricing);
+            parts[open] = ChatUsageAccounting.Resolve(route, requests[open].Usage, 0, Sum(parts[open].Output, missing), useConfiguredPricing);
         }
 
         return Together();
@@ -288,6 +293,34 @@ public sealed class ProviderUsageProgress
         internal bool Rejected { get; private set; }
         public void Accept() { lock (_owner._gate) Accepted = true; }
         public void Reject() { lock (_owner._gate) Rejected = true; }
+        internal (string Model, UsageDetails Usage)[]? Attempts { get; private set; }
+
+        /// <summary>
+        /// The billed attempts of one request, in order, including the serving model. Each update replaces the previous snapshot.
+        /// Only the last attempt may still be in progress. The provider has already excluded any unbilled refusals.
+        /// </summary>
+        public void UpdateBilledAttempts(IReadOnlyList<(string Model, UsageDetails Usage)> attempts, bool completed)
+        {
+            ArgumentNullException.ThrowIfNull(attempts);
+            if (attempts.Count == 0) throw new ArgumentException("An attempt is required.", nameof(attempts));
+            var copy = new (string Model, UsageDetails Usage)[attempts.Count];
+            for (var i = 0; i < copy.Length; i++)
+            {
+                var (model, usage) = attempts[i];
+                ArgumentException.ThrowIfNullOrWhiteSpace(model);
+                ArgumentNullException.ThrowIfNull(usage);
+                copy[i] = (model, ChatUsageAccounting.Copy(usage));
+            }
+            if (completed) ModelTransportObservation.MarkAnswered();
+            lock (_owner._gate)
+            {
+                Attempts = copy;
+                (Model, Usage) = copy[^1];
+                Accepted = true;
+                Completed |= completed;
+            }
+        }
+
         public void Update(UsageDetails usage, string? model, bool completed)
         {
             if (completed) ModelTransportObservation.MarkAnswered();
@@ -315,7 +348,25 @@ public sealed class ProviderUsageProgress
         }
     }
 
-    private sealed record Snapshot(long Id, bool Completed, UsageDetails Usage);
+    private ModelRoute AttemptRoute(ModelRoute route, Snapshot snapshot) =>
+        snapshot.BilledModel is { } id && _reporter is not null ? _reporter.ForBilledModel(route, id) : route;
+
+    private static IEnumerable<Snapshot> Snapshots(Request request)
+    {
+        if (request.Attempts is not { } attempts)
+        {
+            yield return new Snapshot(request.Id, request.Completed, ChatUsageAccounting.Copy(request.Usage), null);
+            yield break;
+        }
+
+        for (var i = 0; i < attempts.Length; i++)
+        {
+            var (model, usage) = attempts[i];
+            yield return new Snapshot(request.Id, i < attempts.Length - 1 || request.Completed, ChatUsageAccounting.Copy(usage), model);
+        }
+    }
+
+    private sealed record Snapshot(long Id, bool Completed, UsageDetails Usage, string? BilledModel);
     private sealed class Restore(ProviderUsageProgress? previous) : IDisposable
     {
         public void Dispose() => Current.Value = previous;

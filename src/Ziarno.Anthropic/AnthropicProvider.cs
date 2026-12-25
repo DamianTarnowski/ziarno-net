@@ -11,9 +11,9 @@ namespace Ziarno.Anthropic;
 /// <item><c>ApiVersion</c> (<c>2026-10-21</c>): the <c>anthropic-version</c> header,</item>
 /// <item><c>PromptCaching</c> (true): automatic prefix cache (<c>cache_control</c> at request level),</item>
 /// <item><c>PromptCacheTtl</c> (<c>5m</c>): lifetime of the prompt cache (<c>5m</c> or <c>1h</c>); <c>1h</c> adds <c>ttl: "1h"</c> to the <c>cache_control</c> markers,</item>
-/// <item><c>RefusalFallback</c> (true): server-side fallback on refusal (<c>fallbacks: "default"</c>) for models that have it. The usage
-/// record then holds the tokens of the model that answered, at the prices of the configured one; Anthropic also bills an attempt refused
-/// partway through, which is not counted here. Set false when the budget must cover every attempt,</item>
+/// <item><c>RefusalFallback</c> (true) enables server-side fallback on supported models. With a reported <c>fallback_message</c>,
+/// the usage record includes the billed attempts. An unambiguous price for the serving model at this provider in the same currency
+/// takes precedence over the requested model's rate. Set this option to false to prevent this fallback.</item>
 /// <item><c>StrictTools</c> (true): tools with <c>strict: true</c> when the schema allows it,</item>
 /// <item><c>MaxStrictTools</c> (20, or 256 for models later than Claude 5.5): maximum number of strict tools per request (API limit); tools
 /// above the limit are sent without strict, with priority given by <c>ZiarnoKeys.StrictToolPriority</c>, then by tool order; 0 means no limit,</item>

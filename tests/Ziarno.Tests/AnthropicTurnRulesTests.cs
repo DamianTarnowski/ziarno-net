@@ -10,6 +10,325 @@ namespace Ziarno.Tests;
 /// <summary>What of an Anthropic turn counts: after a server-side fallback, in the usage counters, and in the next request.</summary>
 public sealed class AnthropicTurnRulesTests
 {
+    [Theory]
+    [InlineData(true, "general_harms", false)]
+    [InlineData(false, "general_harms", false)]
+    [InlineData(true, "bio", true)]
+    [InlineData(false, "bio", true)]
+    [InlineData(true, null, false)]
+    [InlineData(false, null, false)]
+    public async Task The_last_refusal_in_a_chain_is_billed_only_when_applicable(bool sticky, string? category, bool charged)
+    {
+        var root = JsonNode.Parse(ProviderUsageFixture.Read("anthropic-thinking-tool.json"))!;
+        root["stop_reason"] = "refusal";
+        root["stop_details"] = category is null ? null : new JsonObject { ["category"] = category };
+        root["content"] = new JsonArray();
+        var counters = root["usage"]!.AsObject();
+        counters["output_tokens"] = 0;
+        counters.Remove("output_tokens_details");
+        AddAttemptCounters(counters, sticky);
+        await using var server = new FaultyProvider(FaultyReply.Body(root.ToJsonString()));
+        var budget = new ChatUsageBudget();
+        await using var host = FallbackHost(server, budget, "USD");
+        using var payer = Ziarno.Budgets.LlmBudget.For(new("provider-usage"));
+        using var scope = UsageScope.Begin();
+
+        var response = await ProviderUsageFixture.Call(host, stream: false);
+
+        Assert.Single(server.Requests);
+        Assert.Equal(ChatFinishReason.ContentFilter, response.FinishReason);
+        Assert.Equal((719L, 0L), (response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount));
+        var record = Assert.Single(scope.Records);
+        Assert.Equal(((sticky ? 0L : 529L) + (charged ? 719L : 0L), sticky ? 0L : 476L), (record.InputTokens, record.OutputTokens));
+        Assert.Equal(((sticky ? 0 : 529 * 2 + 476 * 4) + (charged ? 719 : 0)) / 1_000_000m, response.GetCost());
+        Assert.Equal(record.Cost, Assert.Single(budget.Settled));
+    }
+
+    [Theory]
+    [InlineData("compaction")]
+    [InlineData("search")]
+    [InlineData("null")]
+    [InlineData("missing")]
+    public async Task A_billed_decline_uses_its_own_hop_even_when_the_report_is_partial(string variant)
+    {
+        var events = CallThenFallback();
+        var hop = events.Single(e => e["content_block"] is JsonObject block && (string?)block["type"] == "fallback")["content_block"]!;
+        hop["trigger"]!["category"] = "bio";
+        hop["to"]!["model"] = "claude-haiku-5-5";
+        var counters = events.Single(e => (string)e["type"]! == "message_delta")["usage"]!.AsObject();
+        AddAttemptCounters(counters, sticky: false);
+        var attempts = counters["iterations"]!.AsArray();
+        attempts[0]!["output_tokens"] = 0;
+        if (variant is "compaction" or "search")
+        {
+            var extra = JsonNode.Parse(ProviderUsageFixture.Read("anthropic-search-waits-for-tool.json"))!["usage"]!["iterations"]![0]!.DeepClone();
+            if (variant == "compaction") extra["type"] = "compaction";
+            attempts.Insert(0, extra);
+        }
+        else if (variant == "null") attempts[0]!["output_tokens"] = null;
+        else attempts[0]!.AsObject().Remove("output_tokens");
+
+        await using var server = new FaultyProvider(Stream(events));
+        var budget = new ChatUsageBudget();
+        await using var host = FallbackHost(server, budget, "USD");
+        using var payer = Ziarno.Budgets.LlmBudget.For(new("provider-usage"));
+        using var scope = UsageScope.Begin();
+
+        var response = await ProviderUsageFixture.Call(host, stream: true);
+
+        var record = Assert.Single(scope.Records);
+        Assert.Equal((2108L, 342L), (record.InputTokens, record.OutputTokens));
+        Assert.Equal((1579 + 342 + 529 * 2) / 1_000_000m, response.GetCost());
+        Assert.Equal(record.Cost, Assert.Single(budget.Settled));
+    }
+
+    [Fact]
+    public async Task Sticky_routing_keeps_input_and_cache_counters_from_message_start()
+    {
+        var reply = ProviderUsageFixture.Reply("Anthropic", true, usage =>
+        {
+            if (usage is not JsonObject u || (long)u["output_tokens"]! <= 4) return;
+            foreach (var counter in (string[])["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation"])
+                u.Remove(counter);
+            AddAttemptCounters(u, sticky: true);
+        });
+        await using var server = new FaultyProvider(reply);
+        var budget = new ChatUsageBudget();
+        await using var host = FallbackHost(server, budget, "USD");
+        using var scope = UsageScope.Begin();
+
+        var response = await ProviderUsageFixture.Call(host, stream: true);
+
+        var record = Assert.Single(scope.Records);
+        Assert.Equal((719L, 286L), (response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount));
+        Assert.Equal((719L, 715L, 286L, UsageTokenSource.Provider), (record.InputTokens, record.CacheWriteInputTokens, record.OutputTokens, record.TokenSource));
+        Assert.Equal(0.001005m, response.GetCost());
+    }
+
+    [Fact]
+    public async Task A_missing_attempt_input_is_estimated_without_a_budget()
+    {
+        var reply = ProviderUsageFixture.Reply("Anthropic", false, usage =>
+        {
+            AddAttemptCounters(usage!.AsObject(), sticky: false);
+            usage["iterations"]![0]!.AsObject().Remove("input_tokens");
+        });
+        await using var server = new FaultyProvider(reply);
+        var budget = new ChatUsageBudget();
+        await using var host = FallbackHost(server, budget, "USD");
+        using var scope = UsageScope.Begin();
+
+        var response = await ProviderUsageFixture.Call(host, stream: false);
+
+        var record = Assert.Single(scope.Records);
+        Assert.True(record.InputTokens > 14655);
+        Assert.Equal(1198, record.OutputTokens);
+        Assert.Equal(UsageTokenSource.Mixed, record.TokenSource);
+        Assert.True(response.GetCost() > (14655 + 722 + 476 * 4) / 1_000_000m);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rejected_answers_keep_billed_attempts_together_with_the_final_counters(bool streaming)
+    {
+        FaultyReply reply;
+        if (streaming)
+        {
+            var events = Events("anthropic-thinking-tool.sse");
+            var final = events.Single(e => (string)e["type"]! == "message_delta");
+            AddAttemptCounters(final["usage"]!.AsObject(), sticky: false);
+            final["delta"]!["stop_reason"] = "schema_enforcement_failed";
+            reply = Stream(events);
+        }
+        else
+        {
+            var original = JsonNode.Parse(ProviderUsageFixture.Read("anthropic-web-search.json"))!;
+            AddAttemptCounters(original["usage"]!.AsObject(), sticky: false);
+            original.AsObject().Remove("content");
+            reply = FaultyReply.Body(original.ToJsonString());
+        }
+
+        await using var server = new FaultyProvider(reply);
+        var budget = new ChatUsageBudget();
+        await using var host = FallbackHost(server, budget, "USD");
+        using var payer = Ziarno.Budgets.LlmBudget.For(new("provider-usage"));
+        using var scope = UsageScope.Begin();
+
+        await Assert.ThrowsAsync<LlmException>(() => ProviderUsageFixture.Call(host, streaming));
+
+        Assert.Single(server.Requests);
+        var record = Assert.Single(scope.Records, r => r.Operation == "abandoned");
+        var (input, output) = streaming ? (719L, 286L) : (14655L, 722L);
+        Assert.Equal((input + 529, output + 476), (record.InputTokens, record.OutputTokens));
+        Assert.Equal((529 * 2 + 476 * 4 + input + output) / 1_000_000m, record.Cost);
+        Assert.Equal(record.Cost, Assert.Single(budget.Settled));
+    }
+
+    [Theory]
+    [InlineData("bio", true)]
+    [InlineData("frontier_llm", true)]
+    [InlineData("reasoning_extraction", true)]
+    [InlineData("general_harms", false)]
+    [InlineData("cyber", false)]
+    [InlineData(null, false)]
+    public async Task A_decline_before_output_uses_the_billing_category_of_its_hop(string? category, bool charged)
+    {
+        var events = CallThenFallback();
+        var hop = events.Single(e => e["content_block"] is JsonObject block && (string?)block["type"] == "fallback")["content_block"]!;
+        hop["trigger"]!["category"] = category;
+        hop["to"]!["model"] = "claude-haiku-5-5";
+        var counters = events.Single(e => (string)e["type"]! == "message_delta")["usage"]!.AsObject();
+        AddAttemptCounters(counters, sticky: false);
+        counters["iterations"]![0]!["output_tokens"] = 0;
+        await using var server = new FaultyProvider(Stream(events));
+        var budget = new ChatUsageBudget();
+        await using var host = FallbackHost(server, budget, "USD");
+        using var payer = Ziarno.Budgets.LlmBudget.For(new("provider-usage"));
+        using var scope = UsageScope.Begin();
+
+        var response = await ProviderUsageFixture.Call(host, stream: true);
+
+        Assert.Single(server.Requests);
+        var record = Assert.Single(scope.Records);
+        Assert.Equal((1579L, 342L), (response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount));
+        Assert.Equal((1579L + (charged ? 529 : 0), 342L, 1263L, 314L),
+            (record.InputTokens, record.OutputTokens, record.CachedInputTokens, record.CacheWriteInputTokens));
+        Assert.Equal((1579 + 342 + (charged ? 529 * 2 : 0)) / 1_000_000m, record.Cost);
+        Assert.Equal(record.Cost, Assert.Single(budget.Settled));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_fallback_without_prices_retains_billed_tokens(bool streaming)
+    {
+        var reply = ProviderUsageFixture.Reply("Anthropic", streaming, usage =>
+        {
+            if (usage is JsonObject u && (!streaming || (long)u["output_tokens"]! > 4))
+                AddAttemptCounters(u, sticky: false);
+        });
+        await using var server = new FaultyProvider(reply);
+        await using var host = Host(server);
+        using var scope = UsageScope.Begin();
+
+        var response = await ProviderUsageFixture.Call(host, streaming);
+
+        Assert.Single(server.Requests);
+        var record = Assert.Single(scope.Records);
+        var (input, output) = streaming ? (719L, 286L) : (14655L, 722L);
+        Assert.Equal((input + 529, output + 476), (record.InputTokens, record.OutputTokens));
+        Assert.Null(record.Cost);
+        Assert.Null(response.GetCost());
+    }
+
+    // Only the billing fields of these recordings change. The two sets of counters come from separate real calls.
+    private static void AddAttemptCounters(JsonObject usage, bool sticky, string serving = "claude-haiku-5-5")
+    {
+        var recorded = JsonNode.Parse(ProviderUsageFixture.Read("anthropic-fable-5-2.json"))!;
+        var first = recorded["usage"]!["iterations"]![0]!.DeepClone();
+        first["model"] = recorded["model"]!.DeepClone();
+        var last = usage.DeepClone().AsObject();
+        last.Remove("iterations");
+        last["type"] = "fallback_message";
+        last["model"] = serving;
+        usage["iterations"] = sticky ? new JsonArray(last) : new JsonArray(first, last);
+    }
+
+    private static ServiceProvider FallbackHost(FaultyProvider server, ChatUsageBudget budget, string? otherCurrency, bool threshold = false)
+    {
+        var services = new ServiceCollection();
+        services.AddZiarno(options =>
+        {
+            options.Retry.MaxRetries = 0;
+            options.Tools.EmptyTurnNudge = null;
+            options.Providers["capture"] = new() { Type = "Anthropic", Endpoint = server.Url.TrimEnd('/'), ApiKey = "offline-fixture" };
+            options.Models["requested"] = new()
+            {
+                Provider = "capture", Model = "claude-fable-5-2", MaxOutputTokens = 128,
+                Pricing = new()
+                {
+                    Currency = "USD", InputPerMillion = 2m, CachedInputPerMillion = 2m,
+                    CacheWriteInputPerMillion = 2m, OutputPerMillion = 4m,
+                    LongContextThresholdTokens = threshold ? 15_000 : null,
+                    LongContextInputPerMillion = threshold ? 20m : null,
+                    LongContextOutputPerMillion = threshold ? 40m : null,
+                },
+            };
+            if (otherCurrency is not null)
+            {
+                options.Models["serving"] = new()
+                {
+                    Provider = "capture", Model = "claude-haiku-5-5", MaxOutputTokens = 128,
+                    Pricing = new()
+                    {
+                        Currency = otherCurrency, InputPerMillion = 1m, CachedInputPerMillion = 1m,
+                        CacheWriteInputPerMillion = 1m, OutputPerMillion = 1m,
+                    },
+                };
+            }
+            options.Tasks["default"] = new() { Model = "requested" };
+        }).AddAnthropic();
+        services.AddSingleton<Ziarno.Budgets.ILlmBudget>(budget);
+        return services.BuildServiceProvider();
+    }
+
+    [Theory]
+    [InlineData(true, false, "USD")]
+    [InlineData(false, false, "USD")]
+    [InlineData(true, true, "USD")]
+    [InlineData(false, true, "USD")]
+    [InlineData(true, false, null)]
+    [InlineData(false, false, null)]
+    [InlineData(true, false, "PLN")]
+    [InlineData(false, false, "PLN")]
+    public async Task Server_attempts_are_priced_once_without_replacing_the_answer_counters(bool streaming, bool sticky, string? currency)
+    {
+        var reply = ProviderUsageFixture.Reply("Anthropic", streaming, usage =>
+        {
+            if (usage is JsonObject u && (!streaming || (long)u["output_tokens"]! > 4))
+                AddAttemptCounters(u, sticky);
+        });
+        await using var server = new FaultyProvider(reply);
+        var budget = new ChatUsageBudget();
+        await using var host = FallbackHost(server, budget, currency, threshold: true);
+        using var payer = Ziarno.Budgets.LlmBudget.For(new("provider-usage"));
+        using var scope = UsageScope.Begin();
+
+        var response = await ProviderUsageFixture.Call(host, streaming);
+
+        Assert.Single(server.Requests);
+        var record = Assert.Single(scope.Records);
+        var (input, output) = streaming ? (719L, 286L) : (14655L, 722L);
+        Assert.Equal((input, output), (response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount));
+        Assert.Equal((input + (sticky ? 0 : 529), output + (sticky ? 0 : 476)), (record.InputTokens, record.OutputTokens));
+        Assert.Equal(streaming ? 715 : 11788, record.CacheWriteInputTokens);
+        Assert.Equal(streaming ? 0 : 2861, record.CachedInputTokens);
+        var expected = ((sticky ? 0 : 529 * 2 + 476 * 4) + (currency == "USD" ? input + output : 2 * input + 4 * output)) / 1_000_000m;
+        Assert.Equal(expected, record.Cost);
+        Assert.Equal(expected, response.GetCost());
+        Assert.Equal("USD", record.Currency);
+        Assert.Equal(expected, Assert.Single(budget.Settled));
+    }
+
+    [Fact]
+    public async Task Server_search_iterations_are_already_in_the_usage_and_are_not_extra_attempts()
+    {
+        var body = ProviderUsageFixture.Read("anthropic-search-waits-for-tool-02.json");
+        await using var server = new FaultyProvider(FaultyReply.Body(body));
+        var budget = new ChatUsageBudget();
+        await using var host = FallbackHost(server, budget, "USD");
+        using var payer = Ziarno.Budgets.LlmBudget.For(new("provider-usage"));
+        using var scope = UsageScope.Begin();
+
+        var response = await ProviderUsageFixture.Call(host, stream: false);
+
+        var record = Assert.Single(scope.Records);
+        Assert.Equal((22897L, 418L), (record.InputTokens, record.OutputTokens));
+        Assert.Equal((22897 * 2 + 418 * 4) / 1_000_000m, response.GetCost());
+        Assert.Equal(record.Cost, Assert.Single(budget.Settled));
+    }
+
     private const string Tool = "otworz_skrzynke";
 
     private static readonly AnthropicSettings Settings = new(
