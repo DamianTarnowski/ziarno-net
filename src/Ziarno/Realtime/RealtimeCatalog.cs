@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.AI;
 using Ziarno.Pipeline;
 
@@ -289,7 +290,7 @@ internal static class RealtimeCatalog
 
         // The voice from Voice would reach models of both families, so one of them would get a foreign voice name. No warning when only one
         // family receives the shared Voice and the other has entries in Voices.
-        var withoutVoice = candidates.Where(c => !settings.Voices.TryGetValue(c.ModelAlias, out var v) || string.IsNullOrWhiteSpace(v)).ToList();
+        var withoutVoice = candidates.Where(c => !PerModel(settings.Voices, c.ModelAlias, out var v) || string.IsNullOrWhiteSpace(v)).ToList();
         var sharedVoice = !string.IsNullOrWhiteSpace(settings.Voice) && withoutVoice.Any(IsGemini) && !withoutVoice.All(IsGemini);
         foreach (var candidate in candidates)
         {
@@ -386,7 +387,7 @@ internal static class RealtimeCatalog
 
         // The per-model voice takes precedence: providers have different voices (OpenAI "marin", Gemini "Aoede"), and a task may have
         // fallback models at another provider.
-        var voice = task.Voices.TryGetValue(candidate.ModelAlias, out var perModel) && !string.IsNullOrWhiteSpace(perModel) ? perModel
+        var voice = PerModel(task.Voices, candidate.ModelAlias, out var perModel) && !string.IsNullOrWhiteSpace(perModel) ? perModel
             : !string.IsNullOrWhiteSpace(task.Voice) ? task.Voice
             : code?.Voice;
         var toolMode = code?.ToolMode ?? previous?.ToolMode;
@@ -399,7 +400,7 @@ internal static class RealtimeCatalog
             InputAudioFormat = code?.InputAudioFormat,
             OutputAudioFormat = code?.OutputAudioFormat,
             TranscriptionOptions = transcription,
-            MaxOutputTokens = PerModel(task.MaxOutputTokensByModel, candidate.ModelAlias) ?? code?.MaxOutputTokens ?? task.MaxOutputTokens,
+            MaxOutputTokens = PerModel(task.MaxOutputTokensByModel, candidate.ModelAlias, out var limit) ? limit : code?.MaxOutputTokens ?? task.MaxOutputTokens,
             OutputModalities = code?.OutputModalities ?? task.OutputModalities,
             Tools = toolMode switch
             {
@@ -611,10 +612,17 @@ internal static class RealtimeCatalog
     /// <summary>
     /// Per-model entry, case-insensitive like the validation, also when code replaced the dictionary with one that uses another comparer.
     /// </summary>
-    private static int? PerModel(Dictionary<string, int> perModel, string alias) =>
-        perModel.TryGetValue(alias, out var value) ? value
-        : perModel.FirstOrDefault(kv => string.Equals(kv.Key, alias, StringComparison.OrdinalIgnoreCase)) is { Key: not null } found ? found.Value
-        : null;
+    private static bool PerModel<T>(Dictionary<string, T> perModel, string alias, [MaybeNullWhen(false)] out T value)
+    {
+        if (perModel.TryGetValue(alias, out value))
+        {
+            return true;
+        }
+
+        var found = perModel.FirstOrDefault(kv => string.Equals(kv.Key, alias, StringComparison.OrdinalIgnoreCase));
+        value = found.Value;
+        return found.Key is not null;
+    }
 
     /// <summary>Errors in the context truncation settings: checked at startup for configuration, when establishing a session for code.</summary>
     internal static IEnumerable<string> TruncationErrors(RealtimeTruncationOptions truncation, string path)

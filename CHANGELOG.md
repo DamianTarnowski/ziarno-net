@@ -34,6 +34,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 - Vertex can refresh an application token on embeddings, caching, token counting and speech requests as well as chat. Gemini drops a missing managed cache and respects a cache supplied by the application.
 - More Google billing refusals report `QuotaExhausted`. An incomplete embedding count stays marked as partial even when vector validation fails.
 
+- Voice handoffs respect turn and cost limits reached while closing the previous connection. Per-model voices and output limits match aliases regardless of case.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

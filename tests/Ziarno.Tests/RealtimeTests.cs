@@ -145,6 +145,21 @@ public sealed class RealtimeTests
             new ZiarnoRealtimeSessionOptions { Truncation = new() { Type = "retention_ratio" } }));
     }
 
+    /// <summary>Match aliases case-insensitively even with a dictionary supplied by application code.</summary>
+    [Fact]
+    public void Model_voice_and_limit_lookup_ignores_alias_case_in_user_dictionaries()
+    {
+        var route = RealtimeCatalog.Build(Options(t =>
+        {
+            t.Voices = new() { ["RT-EU"] = "cedar" };
+            t.MaxOutputTokensByModel = new() { ["RT-EU"] = 2500 };
+        }), "glos");
+
+        var merged = RealtimeCatalog.Merge(route, route.Candidates[1], null);
+
+        Assert.Equal(("cedar", 2500), (merged.Voice, merged.MaxOutputTokens));
+    }
+
     [Fact]
     public void Validation_of_the_per_model_limit_and_truncation()
     {

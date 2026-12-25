@@ -105,6 +105,29 @@ public sealed class RealtimeContinuationTests
         Assert.Equal(RealtimeEndReason.MaxDuration, ended.Reason);
     }
 
+    /// <summary>Closing the previous session can exhaust the limit before the next provider answers.</summary>
+    [Theory, InlineData(RealtimeEndReason.MaxCost), InlineData(RealtimeEndReason.MaxTurns)]
+    public async Task Conversation_that_has_already_reached_a_limit_ends_before_the_next_answer(RealtimeEndReason limit)
+    {
+        await using var unused = new FaultyProvider(FaultyReply.Unauthorized());
+        await using var working = new FaultyProvider(FaultyReply.WebSocket(Recording(), then: StreamEnd.End));
+        var usage = new Sink();
+        await using var host = Host([unused, working], o =>
+        {
+            var task = o.Realtime.Tasks["voice"];
+            (task.MaxSessionCost, task.MaxTurns) = limit == RealtimeEndReason.MaxCost ? (1m, null) : ((decimal?)null, (int?)1);
+        }, usage);
+        var before = Previous();
+        before.Add(1m, response: true, input: 10, output: 10);
+        before.AddTurn();
+
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(
+            new ZiarnoRealtimeSessionOptions { Continuation = new RealtimeContinuation(before) }, Ct);
+
+        Assert.Equal(limit, Assert.IsType<RealtimeSessionEndedMessage>(Assert.Single(await ReadAsync(session))).Reason);
+        Assert.Empty(usage.Records);
+    }
+
     [Fact]
     public async Task OpenAI_receives_the_history_as_a_conversation_item_without_a_response_request()
     {

@@ -289,6 +289,12 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
             // The limit must hold also when nobody is reading the stream: an open provider connection keeps generating and costing.
             _deadlineRegistration = _deadline.Token.UnsafeRegister(static session => _ = ((ZiarnoRealtimeSession)session!).EndOnDeadlineAsync(), this);
         }
+
+        // Closing the preceding leg can bring the conversation to its limit by accounting for unread usage.
+        if (before is not null && (CostLimit(_info.Cost) ?? TurnLimit(_info.Turns)) is { } reached)
+        {
+            _ = EndAsync(reached.Reason, reached.Detail);
+        }
     }
 
     public RealtimeSessionOptions? Options => _inner.Options;
@@ -756,13 +762,10 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         }
 
         var total = _info.Add(cost ?? 0, operation == "realtime", record.InputTokens, record.OutputTokens);
-        var end = turnEnded ? CountTurn() : (null, null);   // the turn counts also when the cost ends the conversation
-        if (_route.MaxSessionCost is { } max && total >= max)
+        var end = turnEnded ? CountTurn() : (null, null);   // a response ending the conversation on cost still counts as a turn
+        if (CostLimit(total) is { } expensive)
         {
-            end = (RealtimeEndReason.MaxCost,
-                (ZiarnoTexts.Polish
-                    ? $"Koszt sesji {total:0.######} {_info.Currency ?? "USD"} osiągnął limit {_route.MaxSessionCost:0.######} zadania „{_route.Task}”."
-                    : $"The session cost {total:0.######} {_info.Currency ?? "USD"} reached the limit {_route.MaxSessionCost:0.######} of task '{_route.Task}'."));
+            end = expensive;
         }
 
         BudgetReservation? open = null;
@@ -801,17 +804,22 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         return end;
     }
 
-    /// <summary>Turn counter and the <see cref="RealtimeTaskRoute.MaxTurns"/> limit: after the N-th response the session ends.</summary>
-    private (RealtimeEndReason?, string?) CountTurn()
-    {
-        var turns = _info.AddTurn();
-        return _route.MaxTurns is { } max && turns >= max
-            ? (RealtimeEndReason.MaxTurns,
-                (ZiarnoTexts.Polish
-                    ? $"Rozmowa miała {Polish.PolishPlural.Format(turns, "odpowiedź", "odpowiedzi", "odpowiedzi")} modelu — limit tur zadania „{_route.Task}” to {max}."
-                    : $"The conversation reached {turns} model responses — the turn limit of task '{_route.Task}' is {max}."))
-            : (null, null);
-    }
+    /// <summary>Count the response before checking <see cref="RealtimeTaskRoute.MaxTurns"/>.</summary>
+    private (RealtimeEndReason?, string?) CountTurn() => TurnLimit(_info.AddTurn()) is { } reached ? reached : (null, null);
+
+    private (RealtimeEndReason Reason, string Detail)? TurnLimit(int turns) => _route.MaxTurns is { } max && turns >= max
+        ? (RealtimeEndReason.MaxTurns,
+            ZiarnoTexts.Polish
+                ? $"Rozmowa miała {Polish.PolishPlural.Format(turns, "odpowiedź", "odpowiedzi", "odpowiedzi")} modelu — limit tur zadania „{_route.Task}” to {max}."
+                : $"The conversation reached {turns} model responses — the turn limit of task '{_route.Task}' is {max}.")
+        : null;
+
+    private (RealtimeEndReason Reason, string Detail)? CostLimit(decimal total) => _route.MaxSessionCost is { } max && total >= max
+        ? (RealtimeEndReason.MaxCost,
+            ZiarnoTexts.Polish
+                ? $"Koszt sesji {total:0.######} {_info.Currency ?? "USD"} osiągnął limit {max:0.######} zadania „{_route.Task}”."
+                : $"The session cost {total:0.######} {_info.Currency ?? "USD"} reached the limit {max:0.######} of task '{_route.Task}'.")
+        : null;
 
     /// <summary>
     /// A response with a tool call: the tool loop is about to send the result and request a response. Counting it as a turn when it is the
