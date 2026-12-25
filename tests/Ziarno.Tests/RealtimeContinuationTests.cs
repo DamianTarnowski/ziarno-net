@@ -103,6 +103,7 @@ public sealed class RealtimeContinuationTests
 
         var ended = Assert.IsType<RealtimeSessionEndedMessage>((await ReadAsync(session))[^1]);
         Assert.Equal(RealtimeEndReason.MaxDuration, ended.Reason);
+        Assert.Equal(0, unused.Connections + working.Connections);
     }
 
     /// <summary>Closing the previous session can exhaust the limit before the next provider answers.</summary>
@@ -125,6 +126,11 @@ public sealed class RealtimeContinuationTests
             new ZiarnoRealtimeSessionOptions { Continuation = new RealtimeContinuation(before) }, Ct);
 
         Assert.Equal(limit, Assert.IsType<RealtimeSessionEndedMessage>(Assert.Single(await ReadAsync(session))).Reason);
+        Assert.Equal(0, unused.Connections + working.Connections);
+        var info = session.GetService<RealtimeSessionInfo>()!;
+        Assert.Equal((before.Model, before.StartedAt, before.Turns, before.Cost), (info.Model, info.StartedAt, info.Turns, info.Cost));
+        Assert.Equal(limit, info.EndReason);
+        Assert.Null(before.EndReason);
         Assert.Empty(usage.Records);
     }
 
@@ -218,6 +224,22 @@ public sealed class RealtimeContinuationTests
         {
             Assert.Equal(LlmErrorKind.Unavailable, (await Assert.ThrowsAsync<LlmException>(() => opening)).Kind);
         }
+    }
+
+    [Fact]
+    public async Task Already_finished_conversations_need_no_fallback_model()
+    {
+        await using var unused = new FaultyProvider(FaultyReply.Unauthorized());
+        await using var host = Host([unused], o => o.Realtime.Tasks["voice"].MaxTurns = 1);
+        var before = Previous();
+        before.AddTurn();
+
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(
+            new ZiarnoRealtimeSessionOptions { Continuation = new RealtimeContinuation(before) }, Ct);
+
+        var ended = Assert.IsType<RealtimeSessionEndedMessage>(Assert.Single(await ReadAsync(session)));
+        Assert.Equal(RealtimeEndReason.MaxTurns, ended.Reason);
+        Assert.Equal(0, unused.Connections);
     }
 
     [Fact]

@@ -50,6 +50,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 - Claude streaming errors retain reported token counts. A refusal with zero usage before the first response block has no estimated charge.
 
+- A voice conversation that already reached its time, turn or cost limit ends before connecting to another provider. Its final event and counters are available even without a fallback model.
+
 ## 0.2.1 (candidate, 2026-12-25)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.

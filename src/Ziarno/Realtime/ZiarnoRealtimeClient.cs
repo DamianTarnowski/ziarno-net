@@ -41,6 +41,22 @@ internal sealed partial class ZiarnoRealtimeClient(
             candidates = [owner];
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        var continuation = string.IsNullOrWhiteSpace(callId) ? (options as ZiarnoRealtimeSessionOptions)?.Continuation : null;
+        if (continuation is not null)
+        {
+            var previous = continuation.Previous;
+            if (continuation.Failure is { } failure)
+            {
+                health.Failure(previous.Model, failure);
+            }
+
+            if (ZiarnoRealtimeSession.FinishedBeforeReconnect(route, previous, options, time, logger) is { } finished)
+            {
+                return finished;
+            }
+        }
+
         var configured = candidates.Where(c => !missingCredentials.ContainsKey(c.Provider)).ToList();
         if (configured.Count == 0)
         {
@@ -55,15 +71,9 @@ internal sealed partial class ZiarnoRealtimeClient(
             };
         }
 
-        var continuation = string.IsNullOrWhiteSpace(callId) ? (options as ZiarnoRealtimeSessionOptions)?.Continuation : null;
         if (continuation is not null)
         {
             var previous = continuation.Previous;
-            if (continuation.Failure is { } failure)
-            {
-                health.Failure(previous.Model, failure);
-            }
-
             // The cost of a conversation is one sum, so a model that costs in another currency, also by its transcription, cannot take it over.
             configured = configured.Where(c => !string.Equals(c.ModelAlias, previous.Model, StringComparison.OrdinalIgnoreCase)
                 && !continuation.ExcludedModels.Contains(c.ModelAlias, StringComparer.OrdinalIgnoreCase)
@@ -106,6 +116,7 @@ internal sealed partial class ZiarnoRealtimeClient(
                 var wrapped = new ZiarnoRealtimeSession(
                     session, route, candidate, options, reporter, budget, payer, reservation, telemetry, time, logger);
                 reservation = null; // owned by the session from here on
+                if (continuation is not null) await wrapped.CloseIfLimitReachedAsync().ConfigureAwait(false);
                 return wrapped;
             }
             catch (LlmException ex) when (!cancellationToken.IsCancellationRequested
@@ -245,7 +256,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         _time = time;
         _logger = logger;
         var callId = (codeOptions as ZiarnoRealtimeSessionOptions)?.CallId;
-        var before = callId is null ? (codeOptions as ZiarnoRealtimeSessionOptions)?.Continuation?.Previous : null;
+        var before = string.IsNullOrWhiteSpace(callId) ? (codeOptions as ZiarnoRealtimeSessionOptions)?.Continuation?.Previous : null;
         var now = time.GetUtcNow();
         _info = new RealtimeSessionInfo(
             route.Task, candidate.ModelAlias, candidate.Provider, candidate.ModelId,
@@ -289,12 +300,66 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
             // The limit must hold also when nobody is reading the stream: an open provider connection keeps generating and costing.
             _deadlineRegistration = _deadline.Token.UnsafeRegister(static session => _ = ((ZiarnoRealtimeSession)session!).EndOnDeadlineAsync(), this);
         }
+    }
 
-        // Closing the preceding leg can bring the conversation to its limit by accounting for unread usage.
-        if (before is not null && (CostLimit(_info.Cost) ?? TurnLimit(_info.Turns)) is { } reached)
+    private static (RealtimeEndReason Reason, string Detail)? ConversationLimit(
+        RealtimeTaskRoute route, RealtimeSessionInfo info, TimeProvider time)
+    {
+        if (route.MaxSessionSeconds > 0 && time.GetUtcNow() - info.StartedAt >= TimeSpan.FromSeconds(route.MaxSessionSeconds))
         {
-            _ = EndAsync(reached.Reason, reached.Detail);
+            return (RealtimeEndReason.MaxDuration, DurationDetail(route));
         }
+
+        return CostLimit(route, info.Cost, info.Currency) ?? TurnLimit(route, info.Turns);
+    }
+
+    internal Task CloseIfLimitReachedAsync() => ConversationLimit(_route, _info, _time) is { } reached
+        ? EndAsync(reached.Reason, reached.Detail)
+        : Task.CompletedTask;
+
+    // When the last session already used the allowance, there is no provider to connect or charge.
+    internal static IRealtimeClientSession? FinishedBeforeReconnect(RealtimeTaskRoute route, RealtimeSessionInfo previous,
+        RealtimeSessionOptions? options, TimeProvider time, ILogger logger)
+    {
+        if (ConversationLimit(route, previous, time) is not { } reached) return null;
+        var info = new RealtimeSessionInfo(route.Task, previous.Model, previous.Provider, previous.ProviderModelId, previous.Currency, previous.StartedAt)
+        {
+            AiOperation = AiOperationScope.Current,
+            EndReason = reached.Reason,
+        };
+        info.Continue(previous);
+        LogEnded(logger, route.Task, info.Model, reached.Reason, reached.Detail, info.Cost);
+        return new EndedConversation(info, options, new RealtimeSessionEndedMessage(reached.Reason, reached.Detail));
+    }
+
+    private sealed class EndedConversation(RealtimeSessionInfo info, RealtimeSessionOptions? options, RealtimeSessionEndedMessage end)
+        : IRealtimeClientSession
+    {
+        public RealtimeSessionOptions? Options => options;
+
+        public Task SendAsync(RealtimeClientMessage message, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(message);
+            return Task.CompletedTask;
+        }
+
+        public async IAsyncEnumerable<RealtimeServerMessage> GetStreamingResponseAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.CompletedTask.ConfigureAwait(false);
+            yield return end;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null)
+        {
+            ArgumentNullException.ThrowIfNull(serviceType);
+            if (serviceKey is not null) return null;
+            if (serviceType == typeof(RealtimeSessionInfo)) return info;
+            return serviceType.IsInstanceOfType(this) ? this : null;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     public RealtimeSessionOptions? Options => _inner.Options;
@@ -614,9 +679,11 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         return false;
     }
 
-    private Task EndOnDeadlineAsync() => EndAsync(RealtimeEndReason.MaxDuration, ZiarnoTexts.Polish
-        ? $"Sesja trwała {_route.MaxSessionSeconds} s — limit czasu zadania „{_route.Task}”."
-        : $"The session lasted {_route.MaxSessionSeconds} s — the time limit of task '{_route.Task}'.");
+    private Task EndOnDeadlineAsync() => EndAsync(RealtimeEndReason.MaxDuration, DurationDetail(_route));
+
+    private static string DurationDetail(RealtimeTaskRoute route) => ZiarnoTexts.Polish
+        ? $"Sesja trwała {route.MaxSessionSeconds} s — limit czasu zadania „{route.Task}”."
+        : $"The session lasted {route.MaxSessionSeconds} s — the time limit of task '{route.Task}'.";
 
     /// <summary>
     /// Ends the session on a Ziarno limit, once: nothing more is sent, the reason is recorded and the provider connection is closed, so the
@@ -763,7 +830,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
 
         var total = _info.Add(cost ?? 0, operation == "realtime", record.InputTokens, record.OutputTokens);
         var end = turnEnded ? CountTurn() : (null, null);   // a response ending the conversation on cost still counts as a turn
-        if (CostLimit(total) is { } expensive)
+        if (CostLimit(_route, total, _info.Currency) is { } expensive)
         {
             end = expensive;
         }
@@ -805,20 +872,20 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
     }
 
     /// <summary>Count the response before checking <see cref="RealtimeTaskRoute.MaxTurns"/>.</summary>
-    private (RealtimeEndReason?, string?) CountTurn() => TurnLimit(_info.AddTurn()) is { } reached ? reached : (null, null);
+    private (RealtimeEndReason?, string?) CountTurn() => TurnLimit(_route, _info.AddTurn()) is { } reached ? reached : (null, null);
 
-    private (RealtimeEndReason Reason, string Detail)? TurnLimit(int turns) => _route.MaxTurns is { } max && turns >= max
+    private static (RealtimeEndReason Reason, string Detail)? TurnLimit(RealtimeTaskRoute route, int turns) => route.MaxTurns is { } max && turns >= max
         ? (RealtimeEndReason.MaxTurns,
             ZiarnoTexts.Polish
-                ? $"Rozmowa miała {Polish.PolishPlural.Format(turns, "odpowiedź", "odpowiedzi", "odpowiedzi")} modelu — limit tur zadania „{_route.Task}” to {max}."
-                : $"The conversation reached {turns} model responses — the turn limit of task '{_route.Task}' is {max}.")
+                ? $"Rozmowa miała {Polish.PolishPlural.Format(turns, "odpowiedź", "odpowiedzi", "odpowiedzi")} modelu — limit tur zadania „{route.Task}” to {max}."
+                : $"The conversation reached {turns} model responses — the turn limit of task '{route.Task}' is {max}.")
         : null;
 
-    private (RealtimeEndReason Reason, string Detail)? CostLimit(decimal total) => _route.MaxSessionCost is { } max && total >= max
+    private static (RealtimeEndReason Reason, string Detail)? CostLimit(RealtimeTaskRoute route, decimal total, string? currency) => route.MaxSessionCost is { } max && total >= max
         ? (RealtimeEndReason.MaxCost,
             ZiarnoTexts.Polish
-                ? $"Koszt sesji {total:0.######} {_info.Currency ?? "USD"} osiągnął limit {max:0.######} zadania „{_route.Task}”."
-                : $"The session cost {total:0.######} {_info.Currency ?? "USD"} reached the limit {max:0.######} of task '{_route.Task}'.")
+                ? $"Koszt sesji {total:0.######} {currency ?? "USD"} osiągnął limit {max:0.######} zadania „{route.Task}”."
+                : $"The session cost {total:0.######} {currency ?? "USD"} reached the limit {max:0.######} of task '{route.Task}'.")
         : null;
 
     /// <summary>
