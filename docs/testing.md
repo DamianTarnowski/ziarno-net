@@ -6,7 +6,9 @@
 dotnet test tests/Ziarno.Tests
 ```
 
-About 5,700 tests on each of .NET 10 and .NET 11. They need no network and no keys and take one or two minutes.
+The [0.2.1 source](https://github.com/DamianTarnowski/ziarno-net/tree/v0.2.1) passed 6,516 offline tests on .NET 10 and 6,556 on .NET 11. Counts vary by revision. Once packages are restored, the tests need no network or keys. With the .NET 11 SDK and both runtimes, the command above runs both targets.
+
+To exercise just the changes to contact fields and balances, run `dotnet test tests/Ziarno.Tests --filter "FullyQualifiedName~PhoneMaskingTests|FullyQualifiedName~BudgetTests"`. To try the installed package in a clean console project, run the [two masking examples](data-masking.md).
 
 Parsers are tested on recorded responses of real providers in `tests/Ziarno.Tests/Fixtures`. A test may cut or damage a copy of a recording to check an error path. Ziarno's own logic, such as the order of fallback models or the limits of the tool loop, is tested with scripted clients and short invented responses. Such a test never proves how a model behaves; that is what the live tests are for.
 
@@ -19,7 +21,7 @@ dotnet user-secrets set "Ziarno:Providers:openai:ApiKey" "<key>" --project tests
 ZIARNO_LIVE=1 dotnet test tests/Ziarno.LiveTests -f net11.0
 ```
 
-In PowerShell, run `$env:ZIARNO_LIVE = 1` first.
+In PowerShell, set `$env:ZIARNO_LIVE = 1` for the live test and remove it afterwards with `Remove-Item Env:ZIARNO_LIVE`. Choose one target framework per live run to avoid paying twice.
 
 | Setting | For |
 |---|---|
@@ -57,4 +59,4 @@ foreach (var profile in Enum.GetValues<StrictProviderProfile>())
 }
 ```
 
-Without a key you can still test everything around the model: replace the `IChatClient` that your class gets with one that returns a prepared `ChatResponse`. Such a test shows that your code handles the answer, not that the model gives it.
+For an offline check, test application logic on recorded responses with synthetic inputs. Keep the recording free of private data. A recording covers that response only. Use a separate live test to check current model behavior.

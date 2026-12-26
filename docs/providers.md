@@ -46,11 +46,15 @@ For Azure, `Model` is the name of the deployment. Ziarno recognizes GPT-6 by a n
 
 Servers differ in what they accept. `StructuredOutput` chooses how a JSON schema is sent: `JsonSchema` lets the server enforce it, while `JsonObject` and `Instructions` only describe it to the model. `MaxTokensParameter` changes the name of the output limit.
 
+For generated tool schemas, see [optional fields and strict mode](tools.md#optional-fields-and-strict-mode). Two streamed calls with distinct IDs can invoke the same parameterless function in one response, even if a compatible server omits the index.
+
 ## Anthropic
 
 Prompt caching is on by default. Thinking blocks and their signatures are kept between tool rounds. Claude limits how complex the schemas of strict tools may be. If a request goes over the limit, Ziarno sends it again with fewer strict tools and remembers which set worked. The limits depend on the model; `Settings:MaxStrictTools`, `MaxStrictUnionParameters` and `MaxStrictOptionalParameters` replace the built-in ones.
 
 When a newer Claude model refuses a request for safety reasons, Anthropic can let another Claude model answer it. Ziarno asks for that by default. The usage record then holds the tokens of the model that answered, at the prices of the model you configured. When the first model refuses partway through its answer, Anthropic charges for that part as well, and Ziarno does not count it. If your budget must cover every attempt, set `Settings:RefusalFallback` to `false`; the refusal then ends the answer, and `FinishReason` is `ContentFilter`.
+
+In 0.2.1 a web search and an application tool can run in the same step. A pause during code execution also keeps the completed search and its continuation together in the conversation.
 
 ## Google
 
@@ -62,11 +66,21 @@ With a `GeminiApi` key, the instructions and tools of a voice conversation can b
 
 Two limits of speech: in a dialog read by a Gemini voice the language comes from the text, and `SpeechTurn.Language` has no effect. Video through the Gemini API is written from its documentation and has not been tested with a real call; Vertex has.
 
+## Realtime voice
+
+During a supported Gemini Live settings change, messages wait for the replacement connection. They keep their order and use the old connection if the change fails. A change can cancel an answer that is still in progress. A question with images is sent as a unit.
+
+Closing the session stops delivery to the application. Ziarno records final usage it has already received, even when the application has not read it. If the user hangs up before usage arrives, the last answer may be missing from the [cost totals](budgets.md#limit-spending). Check `RealtimeSessionInfo.Turns` for the turn that reached the session limit.
+
 ## Ollama, whisper.cpp and Piper
 
 Images for Ollama are passed as `DataContent`; an address of an image is refused, because Ollama does not download it. So are tools that run at the provider, such as `HostedWebSearchTool`. Fields that Ziarno does not know, for example `num_ctx`, can be sent with the standard `RawRepresentationFactory`:
 
 ```csharp
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
+
+var options = new ChatOptions();
 options.RawRepresentationFactory = _ => new JsonObject { ["options"] = new JsonObject { ["num_ctx"] = 32768 } };
 ```
 
@@ -102,4 +116,4 @@ Implement `IZiarnoProvider` and register it with `AddProvider<T>()`. Its chat cl
 - Report `UsageDetails`, with cached tokens included in the input. Without it the cost of a model with a price is estimated from the length of the texts.
 - State that the provider needs back in the next round belongs in `AdditionalProperties` of the message, as text.
 
- The helpers for HTTP, streaming and errors are public but [experimental](experimental-apis.md) (`ZIARNO006`), because their shape may still change.
+The helpers for HTTP, streaming and errors are public but [experimental](experimental-apis.md) (`ZIARNO006`), because their shape may still change.

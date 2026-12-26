@@ -1,14 +1,19 @@
 # Getting started
 
-This guide builds a small web service with one endpoint. You need .NET 10 or .NET 11 and an OpenAI API key. Any other [provider](providers.md) works the same way.
+This guide builds a small web service with Ziarno 0.2.1 and the .NET 10 or .NET 11 SDK. Use an OpenAI API key for the live request. You can also [check startup without a key](#check-startup-without-a-key) or [run a budget offline](../samples/Budget/README.md). Already on 0.2.0? [Upgrade all installed packages together](upgrading.md).
 
 ## Create the project
 
 ```sh
 dotnet new web -o AskService
 cd AskService
-dotnet add package Ziarno
-dotnet add package Ziarno.OpenAI
+dotnet add package Ziarno --version 0.2.1
+dotnet add package Ziarno.OpenAI --version 0.2.1
+```
+
+For the live request, store the key in development user secrets. Skip these two commands for the startup check.
+
+```sh
 dotnet user-secrets init
 dotnet user-secrets set "Ziarno:Providers:openai:ApiKey" "<key>"
 ```
@@ -63,10 +68,21 @@ app.Run();
 internal sealed record Question(string Text);
 ```
 
-Run it and ask something:
+## Check startup without a key
+
+Ziarno checks credentials at startup by default. To test the local route without a key, run the following command from the project directory. The override applies only to this run.
 
 ```sh
-dotnet run --urls http://localhost:5080
+dotnet run -- --urls http://localhost:5080 --Ziarno:FailOnMissingCredentials=false
+```
+
+In a second terminal, run `curl -i http://localhost:5080/ask`. Expect HTTP `405` and `Allow: POST`. A GET cannot invoke the handler. This checks startup and routing only. Stop the service with Ctrl+C.
+
+## Ask the model
+
+Once you have set the key, run `dotnet run -- --urls http://localhost:5080` from the project directory with the default credential checks. In a second terminal, send a POST. This request can incur a charge.
+
+```sh
 curl http://localhost:5080/ask -H "Content-Type: application/json" -d '{"text":"What is sourdough?"}'
 ```
 
@@ -151,3 +167,5 @@ An answer from the cache still has the cost of the call that made it.
 - [Configuration](configuration.md): fallback models, limits, data residency
 - [Tools](tools.md): let the model call your code
 - [Costs and budgets](budgets.md)
+- [Mask personal data](data-masking.md)
+- [Run the console samples](../samples/Quickstart/README.md)

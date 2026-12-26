@@ -8,12 +8,14 @@ A shop has a daily limit of **USD 1.00**. It has already spent **USD 0.20**. A b
 
 ## Run both cases
 
-Use the .NET 11 SDK. From the repository root, run these two commands in the same terminal.
+This project uses the source tree. Use the .NET 11 SDK. From the repository root, run these two commands in the same terminal.
 
 1. `cd samples/Budget`
 2. `dotnet run`
 
 The program runs the real in-memory budget twice. A local clock advances instantly. All amounts are illustrative. The example creates no AI client and needs no credentials. The first package restore can require an internet connection.
+
+If you are evaluating the public package, follow the [0.2.1 upgrade guide](../../docs/upgrading.md) and try the [console examples](../../docs/data-masking.md) directly on NuGet.
 
 ## Change the time
 

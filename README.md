@@ -4,6 +4,8 @@
 
 **One named task can use several model providers.** Your .NET application asks for `assistant` or `read-invoice`. Configuration picks the model, fallback order and data residency. Your application sets spending limits. The client in your application is still `IChatClient` from Microsoft.Extensions.AI.
 
+**Public release [0.2.1](https://www.nuget.org/packages/Ziarno/0.2.1)** for .NET 10 and .NET 11 fixes overlapping personal data in text and JSON, expired budget reservations and interrupted tool runs. [Upgrade from 0.2.0](docs/upgrading.md) · [Changes](CHANGELOG.md#021-2026-12-26) · [Source at v0.2.1](https://github.com/DamianTarnowski/ziarno-net/tree/v0.2.1)
+
 [Follow a request](docs/architecture.md) · [Task configuration](docs/configuration.md) · [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai)
 
 ## Try a budget without a key
@@ -52,7 +54,7 @@ Console.WriteLine(alias);
 Console.WriteLine(cost);
 ```
 
-The cost can be unknown. Check for `null` before displaying a total.
+The cost can be unknown. Check for `null` before displaying a total. This example needs both provider keys. For a service that uses only OpenAI, follow [Getting started](docs/getting-started.md).
 
 [Complete program](samples/Quickstart/Program.cs) · [Example settings](samples/Quickstart/appsettings.json) · [Provider setup](docs/providers.md)
 
@@ -96,6 +98,7 @@ The cost can be unknown. Check for `null` before displaying a total.
 - **Retries and fallback.** Retries respect `Retry-After`. The routing policy can move to the next model and temporarily skip one that keeps failing.
 - **Cost.** Usage includes tool rounds and embeddings. Per-user and per-tenant limits are checked before dispatch. Multiple application instances need a shared budget store.
 - **Tools.** The application chooses which calls can run, which need approval and which tools stay unavailable. It can hold writes after a tool has read untrusted content. The source generator builds JSON schemas at compile time.
+- **Personal data.** [Remove contact details or restore them in one case](docs/data-masking.md). Both examples work with the core package alone and run without a key.
 - **Runtime.** Providers use HTTP directly. Generated tools can run under Native AOT. The library also handles batches, compaction, token counting, voice, speech and images.
 
 [Routing](docs/configuration.md) · [Tools](docs/tools.md) · [Costs](docs/budgets.md) · [Experimental APIs](docs/experimental-apis.md)
@@ -104,20 +107,20 @@ The cost can be unknown. Check for `null` before displaying a total.
 
 The libraries target .NET 10 and .NET 11. Install the core and the providers you use. Keep the same version across packages. NuGet can report incompatible versions as warning `NU1608`.
 
-- **Ziarno** handles tasks, routing, retries, costs, budgets, tools and structured extraction.
-- **Ziarno.OpenAI** supports OpenAI, Azure OpenAI, compatible chat endpoints and Azure Speech.
-- **Ziarno.Anthropic** supports Anthropic Messages.
-- **Ziarno.Google** supports Gemini on Vertex AI and through the Gemini API.
-- **Ziarno.Ollama** supports local Ollama models, whisper.cpp and Piper.
-- **Ziarno.Generators** generates tools from `[ZiarnoTool]` methods.
+- **[Ziarno](https://www.nuget.org/packages/Ziarno/0.2.1)** handles tasks, routing, retries, costs, budgets, tools and structured extraction.
+- **[Ziarno.OpenAI](https://www.nuget.org/packages/Ziarno.OpenAI/0.2.1)** supports OpenAI, Azure OpenAI, compatible chat endpoints and Azure Speech.
+- **[Ziarno.Anthropic](https://www.nuget.org/packages/Ziarno.Anthropic/0.2.1)** supports Anthropic Messages.
+- **[Ziarno.Google](https://www.nuget.org/packages/Ziarno.Google/0.2.1)** supports Gemini on Vertex AI and through the Gemini API.
+- **[Ziarno.Ollama](https://www.nuget.org/packages/Ziarno.Ollama/0.2.1)** supports local Ollama models, whisper.cpp and Piper.
+- **[Ziarno.Generators](https://www.nuget.org/packages/Ziarno.Generators/0.2.1)** generates tools from `[ZiarnoTool]` methods.
 
 [Core](src/Ziarno/) · [OpenAI](src/Ziarno.OpenAI/) · [Anthropic](src/Ziarno.Anthropic/) · [Google](src/Ziarno.Google/) · [Ollama](src/Ziarno.Ollama/) · [Generator](src/Ziarno.Generators/)
 
 For the two-provider example above, run these commands inside your application project.
 
-1. `dotnet add package Ziarno`
-2. `dotnet add package Ziarno.OpenAI`
-3. `dotnet add package Ziarno.Anthropic`
+1. `dotnet add package Ziarno --version 0.2.1`
+2. `dotnet add package Ziarno.OpenAI --version 0.2.1`
+3. `dotnet add package Ziarno.Anthropic --version 0.2.1`
 
 ## Try it
 
@@ -126,11 +129,11 @@ The budget example works without a provider. The two samples below require the .
 - **Quickstart** shows a plain answer, streaming, a typed result and a local-only task. From the repository root, run `cd samples/Quickstart`. Set the key using `dotnet user-secrets set "Ziarno:Providers:openai:ApiKey" "<key>"`, then use `dotnet run`.
 - **SafeTools** demonstrates how a support desk handles tool calls after reading an email. It also builds as a native executable. The tool guide covers write modes and the source generator.
 
-[Quickstart](samples/Quickstart/Program.cs) · [SafeTools](samples/SafeTools/Program.cs) · [Tool guide](docs/tools.md)
+[Run Quickstart](samples/Quickstart/README.md) · [Run SafeTools](samples/SafeTools/README.md) · [Tool guide](docs/tools.md)
 
 ## Documentation
 
-[Getting started](docs/getting-started.md) · [Configuration](docs/configuration.md) · [Providers](docs/providers.md) · [Testing](docs/testing.md)
+[Getting started](docs/getting-started.md) · [Upgrading](docs/upgrading.md) · [Masking personal data](docs/data-masking.md) · [Configuration](docs/configuration.md) · [Providers](docs/providers.md) · [Testing](docs/testing.md)
 
 [Tools](docs/tools.md) · [Costs and budgets](docs/budgets.md) · [Architecture](docs/architecture.md) · [Experimental APIs](docs/experimental-apis.md)
 

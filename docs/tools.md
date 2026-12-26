@@ -40,6 +40,12 @@ The generator writes the JSON schema and the code that reads the arguments durin
 
 A parameter can be a type with several shapes, described with `[JsonPolymorphic]` and `[JsonDerivedType]`. The schema then lists every shape with its discriminator, and the tool accepts the discriminator in any place of the object, because models do not always write it first. The same goes for `ExtractAsync` and `GenerateAsync`, and for a widget registered with metadata from a `JsonSerializerContext`; with metadata from options of your own, set `AllowOutOfOrderMetadataProperties` there. Tools made with `AIFunctionFactory` read arguments with your own `JsonSerializerOptions`, so set `AllowOutOfOrderMetadataProperties` to `true` there.
 
+## Optional fields and strict mode
+
+For OpenAI and compatible servers, a property may be valid only when omitted or set to a non-null value. Strict mode can force the model to invent that value. Ziarno 0.2.1 checks nested objects, list items and schema references as well as top-level parameters. It sends the tool without strict mode when a field can only be omitted to express absence.
+
+Mark fields that must be present as `required`. Allow `null` explicitly when it is a meaningful input. Keep a field optional if a caller can leave it out. A constructor parameter of a record class without a default is required. For a record struct this rule applies to generated tools.
+
 ## Decide what a request may do
 
 ```csharp
@@ -65,6 +71,8 @@ Choose the mode from your own settings for the tenant or user. Forcing a confirm
 
 `audit` is your `IToolAuditSink`. It receives a record for every call that reaches the toolbox, including the ones that were held or failed. So does a write refused by `MaxWriteCalls`. A call that the tool loop refuses earlier, because of `MaxToolCalls`, an unknown name or unreadable arguments, leaves no record. A record contains the arguments and the beginning of the result, so protect it like other user data.
 
+For a complete example, [run SafeTools](../samples/SafeTools/README.md). To remove personal data before building a request, see [masking and pseudonymization](data-masking.md).
+
 ### Approve in a second request
 
 In the `Suggest` mode the first response ends with one or more `ToolApprovalRequestContent`. Nothing has run yet. Save the conversation, show the calls to the user, and answer every one of them in the next request:
@@ -88,6 +96,10 @@ A few rules follow from this:
 - Take the requests from the conversation that you saved on the server. If the browser sends the whole request back, the user can approve something that the model never asked for.
 - Two clicks can send the same approval twice at the same moment. The history alone cannot stop that. Let one request at a time work on a conversation, or give the tool a [journal](experimental-apis.md) with a stable `ExecutionId`.
 - When the turn fails after the approved write has run, for example because the model is not available, save the messages you already have. Otherwise the next attempt starts from the approval and writes again.
+
+### Reject a saved draft
+
+For a proposal saved outside the chat, pass the `ToolDraft.ApprovalHash` the user saw as the named `approvalHash` argument of `IRejectableToolDraftStore.RejectAsync`. If it returns `false`, reload the draft before showing its state. A newer proposal can have the same draft ID. [Custom stores](experimental-apis.md#your-own-store) need an atomic comparison.
 
 ## Data that tries to give orders
 

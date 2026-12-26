@@ -2,7 +2,7 @@
 
 ## What a call costs
 
-Ziarno calculates the cost of every call from token counts reported by the provider and from a price list. Tool rounds, fallback models and embeddings are included.
+Ziarno estimates cost from the provider’s usage and a price list. Tool rounds, fallback models chosen by Ziarno and embeddings are included. A single response can omit work done inside the provider. See [Anthropic refusal fallback](providers.md#anthropic) and [interrupted voice responses](providers.md#realtime-voice).
 
 ```csharp
 using var scope = UsageScope.Begin();
@@ -97,11 +97,12 @@ The [experimental](experimental-apis.md) `CompositeLlmBudget` (`ZIARNO006`) puts
 ## Read a pending balance
 
 For a working example, run `cd samples/Budget` from the repository root, followed by `dotnet run`.
-Compare the line **Before the next job** at minutes four and five. Both runs use the same amounts.
+Compare **Before the next job** at minutes four and five. The caption job fits only at minute five. After the export receipt, the totals are USD 0.60 and USD 0.85 respectively. Submitting the receipt twice leaves both totals unchanged.
 
 - A normal call keeps its estimate until settlement, even if a time limit passes while it runs.
 - For an exported reservation with a time to live, `Spent` releases the estimate at the deadline.
   This applies to the tenant, user and currency views. Reading a counter does not require another job.
+- While a hold is active, a restored receipt replaces the original estimate. The pending reservation keeps its original limits, including any unlimited counters.
 - A receipt for an expired hold still counts. `SettleDurableAsync` returns `SettledWithoutReservation`
   and charges the full actual cost to counters that still exist for the original period. Submitting the same receipt again within the in-memory history
   returns `AlreadySettled`.
@@ -113,7 +114,7 @@ reservation state alone does not persist that history. The durable reservation A
 
 ## Background jobs
 
-A batch keeps the payer that was set when you sent it, or the one from `WithBudget` in the options of its requests. All its requests need the same payer. A batch sent without one charges nobody, not even the tenant that collects the results; the log warns about it.
+A batch keeps the payer that was set when you sent it, or the one from `WithBudget` in the options of its requests. All its requests need the same payer. In 0.2.1 a batch submitted without a payer leaves usage records without a tenant. A collector’s current payer or default subject cannot take over that cost. With a budget configured, Ziarno logs a warning.
 
 The payer follows the asynchronous flow, and a job queue breaks that flow. Capture the context when you add the job and restore it when the job runs:
 
