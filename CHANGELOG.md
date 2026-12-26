@@ -4,6 +4,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 ## 0.2.2 (unreleased)
 
+This section covers changes since the published [0.2.1 source](https://github.com/DamianTarnowski/ziarno-net/tree/v0.2.1). See [what to test in your application](docs/upgrading.md#testing-the-022-source).
+
 ### Before upgrading
 
 - Generated tools keep single precision for `float` values and defaults. `GeneratedAIFunction.NumberResult(float)` is the new overload used by generated code. Update the generator and runtime together.
@@ -58,7 +60,8 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 
 ### Budgets and batches
 
-- Restored reservations settle against the original reserved amount and reject a different payer. Expired reservations disappear from spending totals and a blank scope is treated as absent.
+- Restoring an active reservation checks the original payer. A blank budget scope is treated as absent.
+- A balance read advances the period for open voice charges. If the clock crosses back over midnight, the charge still belongs to the latest day observed. Settling an expired export cannot release the amount or currency of another hold on a reopened day.
 - While the in-memory budget still holds an expired reservation, it checks the payer on restoration. Anonymization retains the tenant association without restoring user counters.
 - If the gateway loses the response to an embedding request that may have been billed, the budget retains an estimate.
 - `WaitAsync` accepts `Timeout.InfiniteTimeSpan` for an unlimited batch wait. A pinned LiteLLM Responses route rejects unsupported batch submissions before sending them.
@@ -74,20 +77,47 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 - Narration keeps mathematical notation, measures WAV duration from the audio format and times subtitles against the text actually spoken. A later speech chunk that fails is recorded as a failure with usage for the completed work.
 - A completed video keeps its handle if settlement is interrupted. Retrieving the video after a restart charges a budget that has no durable reservations.
 
-## 0.2.1 (candidate, 2026-12-26)
+## 0.2.1 (2026-12-26)
 
-- A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.
-- When a tool has ended or was stopped, an execution journal that does not answer holds a durable run for at most 10 seconds, or 20 when it is the journal of the tool itself. The run used to keep its lease without a limit. If the entry could not be closed in that time, a resumed run may still end as `ToolExecutionUncertain`.
+When upgrading, move all installed packages to 0.2.1 together. Check your handling of overlapping contact details, expired reservations and draft rejection.
+
+[Upgrade guide](docs/upgrading.md) · [NuGet](https://www.nuget.org/packages/Ziarno/0.2.1) · [Compare v0.2.0 and v0.2.1](https://github.com/DamianTarnowski/ziarno-net/compare/v0.2.0...v0.2.1)
+
+### Masking and JSON
+
+- `AiPseudonymizationSession` replaces overlapping dictionary entries, document numbers, other identifiers and email addresses in full. An exact dictionary value keeps its category. Overlaps that extend beyond each other share one `term` marker. Short names match whole words and common Polish endings, so `Ada` leaves `Adam` intact. Register forms with a changed stem separately.
+- The case dictionary respects JSON field boundaries and decoded letters. A comma between array items is separate from the comma in a price. The protected cache distinguishes markers for numbers and strings.
+- `Protect` finds escaped values in JSON and refuses hidden markers, more than eight levels of embedded JSON, and text that would exceed the size limit after substitution. A single `[` at the end of plain text is allowed. `RestoreText` preserves JSON quoting for names, paths and multiline values. A standalone marker still restores the original field value.
+- Masked numeric identifiers stay valid in JSON and JSON Lines. In a protected document a bare number, boolean or null becomes a quoted marker. `RestoreText` restores its original type and spelling for whole values. A key, a quoted identifier or a marker inside a longer string stays text.
+- A label such as `tel.` or `phone:` lets `PiiMasker` recognize nine digits without separators or a grouped number followed by a note (`tel. 601 234 567-office`). Both `PiiMasker` and `AiPseudonymizationSession` check the values of common phone fields in JSON, including `tel`, `phone`, `phoneNumber`, `telefon` and `fax`, and the direct entries of phone arrays. `RestoreText` preserves the distinction between a number and a string of digits.
+- `PiiMasker` now covers quoted passwords, compound setting names, truncated private keys and card or phone numbers next to dates, address numbers or postal codes. A card marker leaves a following time, amount or phone number intact even when phone masking is off.
+- `PiiMasker` recognizes adjacent grouped cards, a PESEL split after the date and grouped phones next to a label, a date or another number. It preserves a currency suffix on an amount and recognizes short uppercase suffixes on hyphenated codes labeled `SKU` or `Ref.`.
+- A comma in CSV or a slash after a verified grouped identifier no longer hides it from the masker. A phone number can follow a `.pl` domain or precede a price, quantity, date or postal code. Text in the next column no longer hides a card number.
+- An amount with a sign before a date or another amount, such as `+1500.00 24.12.2026`, is no longer masked as a phone number.
+
+### Budgets and batches
+
+- `InMemoryLlmBudget.Spent` releases expired durable reservations on every counter view, even when no new request arrives. A late receipt reports `SettledWithoutReservation` whether or not a counter was read first. It still charges the actual amount once. Ordinary calls in progress keep their estimates.
+- A restored in-memory receipt now replaces the amount originally reserved. Exporting an ordinary call after settlement no longer reopens it. Closing the day retires its alert counters even if no new work has arrived.
+- A pending reservation keeps its original limits, including unlimited counters, when restored. A local clock adjustment cannot release yesterday’s reservation against a newly opened daily counter with the same date. A new reservation with no estimate still holds the currency of that counter.
+- The in-memory budget keeps the currency of a limit also for a call whose cost is not known yet, such as an open voice conversation. A call in another currency used to get in, and a part of the spending then did not count against the limit.
+- A batch sent without a payer no longer charges whoever collects its results, also when that process has a `BudgetOptions.DefaultSubject` or an open `LlmBudget.For`. The cost is then in records without a tenant and outside the budget; with a budget in use, the log has a warning. Send batches inside `LlmBudget.For`, or set `DefaultSubject` in the process that sends them.
+- [Budget sample](samples/Budget) compares two requests one minute apart using the in-memory counters and an adjustable clock. No provider is needed.
+
+### Tool calls, drafts and durable runs
+
+- `IRejectableToolDraftStore.RejectAsync` with an `approvalHash` rejects a draft only in the version that the user has seen, so a newer proposal of another session stays. `InMemoryToolDraftStore` does it in one step. The default implementation for other stores first loads the draft and then rejects it, so your own store should compare and reject in one conditional `UPDATE`.
+- For OpenAI and compatible servers, a tool with a field that can only be left out (not required, without a default and without `null`) goes without strict mode also when the field is inside a nested object, a list or a `$ref`. Until now only the parameters themselves counted, so the model had to invent a value for the nested field. A property of a C# class counts as such a field unless it is nullable or `required`; the constructor parameters of a `record` class without a default are required (those of a `record struct` only in tools from the source generator). Mark the properties that the model must always give as `required`, and the tool stays strict.
+- Two streamed calls of one function without arguments, from a compatible server that sends ids but no index, are both kept. The second one used to be lost.
 - When Claude calls the web search and one of your tools in the same step, the search now runs. Ziarno used to leave it out of the next request, so the model had to ask for it again.
 - A turn that Claude paused inside code that had already searched the web no longer breaks the conversation. A part of that search stayed in the history, and every later request ended with a 400.
-- Two streamed calls of one function without arguments, from a compatible server that sends ids but no index, are both kept. The second one used to be lost.
-- An amount with a sign before a date or another amount, such as `+1500.00 24.12.2026`, is no longer masked as a phone number.
-- A batch sent without a payer no longer charges whoever collects its results, also when that process has a `BudgetOptions.DefaultSubject` or an open `LlmBudget.For`. The cost is then in records without a tenant and outside the budget; with a budget in use, the log has a warning. Send batches inside `LlmBudget.For`, or set `DefaultSubject` in the process that sends them.
-- The in-memory budget keeps the currency of a limit also for a call whose cost is not known yet, such as an open voice conversation. A call in another currency used to get in, and a part of the spending then did not count against the limit.
-- For OpenAI and compatible servers, a tool with a field that can only be left out (not required, without a default and without `null`) goes without strict mode also when the field is inside a nested object, a list or a `$ref`. Until now only the parameters themselves counted, so the model had to invent a value for the nested field. A property of a C# class counts as such a field unless it is nullable or `required`; the constructor parameters of a `record` class without a default are required (those of a `record struct` only in tools from the source generator). Mark the properties that the model must always give as `required`, and the tool stays strict.
-- `AnswerVerifier` reports a plus that the answer has added to a negative amount, also when the same sentence has a word like "rabat" (discount) about another amount.
+- A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.
+- When a tool has ended or was stopped, an execution journal that does not answer holds a durable run for at most 10 seconds, or 20 when it is the journal of the tool itself. The run used to keep its lease without a limit. If the entry could not be closed in that time, a resumed run may still end as `ToolExecutionUncertain`.
 - A durable run waits for its store for at most 2 minutes when it saves a step, and for 10 seconds after a cancellation. If it is then unknown whether the step was saved, you get an exception with the run identifier in `Data[DurableAgentRunner.RunIdContextKey]`: a `TimeoutException`, after a cancellation the usual `OperationCanceledException`, or the first error of the store. Resume the run after a few minutes. Until the lease expires, a resume returns `LeaseContended`, so that nobody pays for the same turn twice.
 - Saving a step of a durable run no longer shortens a lease that was renewed while the save was waiting. If you have your own `IAgentRunStore`, it should also keep the later of the two times.
+
+### Realtime voice and speech
+
 - Messages sent to a Gemini Live conversation while its settings are being changed wait for the new connection and keep their order. They used to go to the connection that was being closed, and the question was lost. If the change fails, they go over the old connection.
 - The same holds for a change made in the middle of an answer. The change does not wait for the end of that answer; if it is not finished by then, it ends as cancelled. A stop does not wait for the connection and also silences the answers to the messages sent before it, or, when an earlier answer is still going, only that answer. Audio without a sample rate gets the rate of the new settings, and a question with images stays whole also when you do not await each message: if its images cannot be sent or you cancel it, none of its text or tool results goes out.
 - When a Gemini Live conversation is closed at the moment an answer ends, the usage that Ziarno has already received, but your code has not read yet, is recorded and charged to the budget. It used to be lost. When the conversation is closed earlier, for example because the user hangs up while the model is speaking, that last answer still has no cost in the records: in our tests Gemini sent the usage only at the end of the answer.
@@ -95,17 +125,12 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 - When your app cancels the reading of a voice conversation at the very moment a message arrives, the cancellation is no longer taken for a broken connection. In rare cases you got a `WebSocketException` with OpenAI, and with Gemini Live an `LlmException` or a false warning in the log about a lost connection, instead of the usual `OperationCanceledException`.
 - `RealtimeSessionInfo.Turns` also counts the turn on which the cost limit or the budget ended the conversation.
 - On a busy server `SpeechText.ToSpeakable`, which also prepares answers for speech synthesis, no longer ends with a `RegexMatchTimeoutException` for an ordinary text. A short pause of a thread also no longer rejects a good widget with `patternProperties` or breaks the check of a text in `AiPseudonymizationSession`.
-- `PiiMasker` now covers quoted passwords, compound setting names, truncated private keys and card or phone numbers next to dates, address numbers or postal codes. A card marker leaves a following time, amount or phone number intact even when phone masking is off.
-- `PiiMasker` recognizes adjacent grouped cards, a PESEL split after the date and grouped phones next to a label, a date or another number. It preserves a currency suffix on an amount and recognizes short uppercase suffixes on hyphenated codes labeled `SKU` or `Ref.`.
-- A label such as `tel.` or `phone:` lets `PiiMasker` recognize nine digits without separators or a grouped number followed by a note (`tel. 601 234 567-office`). Both `PiiMasker` and `AiPseudonymizationSession` check the values of common phone fields in JSON, including `tel`, `phone`, `phoneNumber`, `telefon` and `fax`, and the direct entries of phone arrays. `RestoreText` preserves the distinction between a number and a string of digits.
-- A comma in CSV or a slash after a verified grouped identifier no longer hides it from the masker. A phone number can follow a `.pl` domain or precede a price, quantity, date or postal code. Text in the next column no longer hides a card number.
-- Masked numeric identifiers stay valid in JSON and JSON Lines. In a protected document a bare number, boolean or null becomes a quoted marker. `RestoreText` restores its original type and spelling for whole values. A key, a quoted identifier or a marker inside a longer string stays text.
-- The case dictionary respects JSON field boundaries and decoded letters. A comma between array items is separate from the comma in a price. The protected cache distinguishes markers for numbers and strings.
-- `AiPseudonymizationSession` replaces overlapping dictionary entries, document numbers, other identifiers and email addresses in full. An exact dictionary value keeps its category. Overlaps that extend beyond each other share one `term` marker. Short names match whole words and common Polish endings, so `Ada` leaves `Adam` intact. Register forms with a changed stem separately.
-- `Protect` finds escaped values in JSON and refuses hidden markers, more than eight levels of embedded JSON, and text that would exceed the size limit after substitution. A single `[` at the end of plain text is allowed. `RestoreText` preserves JSON quoting for names, paths and multiline values. A standalone marker still restores the original field value.
+
+### Answers and citations
+
+- `AnswerVerifier` reports a plus that the answer has added to a negative amount, also when the same sentence has a word like "rabat" (discount) about another amount.
 - `ConfidentialTextReview` also finds a negative amount after another amount: in "1000 zł -500 zł" both 500 and -500 count. The range "1000 zł - 500 zł" works as before.
 - `AssistantSourceAnchorRegistry.SanitizeAnswer` strips Markdown links and reference definitions that span quoted lines or appear in lists, indented code, or text left after another link was stripped. A short source description survives without the colon. For example, `[S1]: Contract` becomes `[S1] Contract`.
-- New: `IRejectableToolDraftStore.RejectAsync` with an `approvalHash` rejects a draft only in the version that the user has seen, so a newer proposal of another session stays. `InMemoryToolDraftStore` does it in one step. The default implementation for other stores first loads the draft and then rejects it, so your own store should compare and reject in one conditional `UPDATE`.
 
 ## 0.2.0 (2026-12-24)
 

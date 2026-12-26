@@ -33,6 +33,8 @@ A misspelled *name of a setting* does not stop the start, because .NET configura
 
 Keep keys out of this file. Use user secrets in development and environment variables or a secret store elsewhere, for example `Ziarno__Providers__openai__ApiKey`.
 
+For a local startup check you can disable just the missing-credential check [for one run](getting-started.md#check-startup-without-a-key). Leave it enabled in deployments where every configured provider must be available. The [Quickstart sample](../samples/Quickstart/README.md) disables it because its provider list is deliberately optional.
+
 ## Tasks
 
 | Setting | Meaning |

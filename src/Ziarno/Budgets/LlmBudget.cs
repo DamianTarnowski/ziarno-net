@@ -409,8 +409,6 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
         {
             // The period is chosen at the point where reservations are serialized, after waiting for the callback and for other reservations.
             var counters = Counters(request.Subject, effective);
-            PurgeOldPeriods(counters[0].Key.Period);
-            ReleaseExpired();
             var estimate = Math.Max(0, request.EstimatedCost);
 
             // Currencies first: numbers of different currencies must not be compared, and the refusal names the real reason.
@@ -455,7 +453,6 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             var id = Guid.NewGuid();
             var reservation = new BudgetReservation(request, new InMemoryState(id, counters.Select(c => (c.Key, c.Max, c.Name)).ToArray()));
             var expires = request.TimeToLive is { } ttl ? ExpiresAt(ttl) : long.MaxValue;
-            _nextExpiry = Math.Min(_nextExpiry, expires);
             _activeReservations[id] = (counters[1].Key.Period, request.Subject.Tenant, request.Subject.User, reservation, expires);
             return reservation;
         }
@@ -558,6 +555,10 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
         {
             if (!state.Durable)
             {
+                var request = reservation.Request;
+                var chargeOnResponse = request is { CostUnknown: true, EstimatedCost: 0m };
+                if (trackAlerts || chargeOnResponse) RefreshPeriods();
+
                 // An ordinary reservation (chat, embeddings…): settled once, a second settlement does nothing. It takes no space in the memory of
                 // settled identifiers (otherwise thousands of chat calls would push video handles out of it).
                 var pendingNow = _activeReservations.Remove(state.Id, out var active);
@@ -569,37 +570,28 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
                     withUser = carried.User is not null;
                 }
 
-                var request = reservation.Request;
+                // Keep the latest observed day for voice charges if the clock moves back over midnight.
                 var closesUnknown = pendingNow && request.CostUnknown;
-                if (request is { CostUnknown: true, EstimatedCost: 0m })
+                if (chargeOnResponse && string.CompareOrdinal(_currentDay, state.Entries[0].Key.Period) > 0)
                 {
-                    var (day, month) = Periods();
-                    if (string.CompareOrdinal(day, _currentDay) < 0)
+                    if (closesUnknown)
                     {
-                        day = _currentDay;
-                        month = day[..7];
+                        Apply(state, 0m, 0m, request.Subject, request.Currency, false, null, withUser, closesUnknown: true);
+                        closesUnknown = false;
                     }
-                    if (string.CompareOrdinal(day, state.Entries[0].Key.Period) > 0)
-                    {
-                        // The reservation only held the currency. The charge belongs to the day of the response.
-                        if (closesUnknown)
-                        {
-                            Apply(state, 0m, 0m, request.Subject, request.Currency, false, null, withUser, closesUnknown: true);
-                            closesUnknown = false;
-                        }
-                        if (normalizedActual == 0m) return (BudgetSettlement.Settled, null);
+                    if (normalizedActual == 0m) return (BudgetSettlement.Settled, null);
 
-                        PurgeOldPeriods(day);
-                        var entries = state.Entries.ToArray();
-                        for (var i = 0; i < entries.Length; i++)
-                        {
-                            ref var entry = ref entries[i];
-                            entry.Key.Period = entry.Name is BudgetCounter.UserDaily or BudgetCounter.TenantDaily ? day : month;
-                            if ((withUser || entry.Key.Scope != "user") && !_spent.ContainsKey(entry.Key))
-                                _spent.Add(entry.Key, new Counter());
-                        }
-                        state = state with { Entries = entries };
+                    // The reservation only held the currency. The charge belongs to the day of the response.
+                    var responseMonth = _currentDay[..7];
+                    var entries = state.Entries.ToArray();
+                    for (var i = 0; i < entries.Length; i++)
+                    {
+                        ref var entry = ref entries[i];
+                        entry.Key.Period = entry.Name is BudgetCounter.UserDaily or BudgetCounter.TenantDaily ? _currentDay : responseMonth;
+                        if ((withUser || entry.Key.Scope != "user") && !_spent.ContainsKey(entry.Key))
+                            _spent.Add(entry.Key, new Counter());
                     }
+                    state = state with { Entries = entries, DayClosed = false };
                 }
 
                 var crossings = Apply(
@@ -620,6 +612,9 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
                 return (BudgetSettlement.AlreadySettled, null);
             }
 
+            // The status of a late receipt must not depend on a counter read
+            // or another reservation having happened since the deadline.
+            var (day, month) = RefreshPeriods();
             _settledIds.Add(state.Id);
             _settledOrder.Enqueue(state.Id);
             while (_settledOrder.Count > SettledMemory)
@@ -635,23 +630,25 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             _expired.Remove(state.Id);
             if (!pending)
             {
-                var (day, month) = Periods();
                 foreach (var (key, _, _) in state.Entries.Where(e => e.Key.Scope == "tenant" && (e.Key.Period == day || e.Key.Period == month)))
                 {
                     _spent.TryAdd(key, new Counter());
                 }
             }
 
+            // A restored handle can have a different estimate at collection.
+            // Replace exactly the amount and counters that were reserved here.
+            var original = pending ? reserved.Reservation : reservation;
             var durableCrossings = Apply(
-                state,
-                normalizedActual - (pending ? Math.Max(0, reserved.Reservation.Request.EstimatedCost) : 0m),
+                (InMemoryState)original.State!,
+                normalizedActual - (pending ? Math.Max(0, original.Request.EstimatedCost) : 0m),
                 normalizedActual,
-                reservation.Request.Subject,
-                reservation.Request.Currency,
+                original.Request.Subject,
+                original.Request.Currency,
                 trackAlerts,
-                restoredLimits,
+                pending ? null : restoredLimits,
                 withUser: !userDeleted,
-                closesUnknown: pending && reserved.Reservation.Request.CostUnknown);
+                closesUnknown: pending && original.Request.CostUnknown);
             return (pending ? BudgetSettlement.Settled : BudgetSettlement.SettledWithoutReservation, durableCrossings);
         }
     }
@@ -675,7 +672,12 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             // during the call may have new counters by now: the old reservation is not in them.
             if (_spent.TryGetValue(key, out var spending) && (withUser || key.Scope != "user"))
             {
-                spending.Add(delta, currency, closesUnknown ? -1 : 0);
+                // A daily key can reappear when the clock moves back. The
+                // new counter never held this estimate. A release costs zero,
+                // while a receipt adds its full amount to the new counter.
+                var reopened = state.DayClosed && counter is BudgetCounter.TenantDaily or BudgetCounter.UserDaily;
+                // The retired reservation never bound a currency on the new day either.
+                spending.Add(reopened ? actualCost : delta, currency, closesUnknown && !reopened ? -1 : 0);
                 if (trackAlerts)
                 {
                     var settled = spending.Settle(actualCost, currency);
@@ -787,10 +789,19 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
 
         lock (_lock)
         {
-            state.Durable = true;
+            RefreshPeriods();
             if (_activeReservations.TryGetValue(state.Id, out var active))
             {
-                _nextExpiry = Math.Min(_nextExpiry, active.ExpiresTicks);   // the time to live may have passed while the call was in progress
+                // In-flight, unexported calls cannot expire. Schedule the first
+                // expiry check only once the owner exports the reservation.
+                state.Durable = true;
+                _nextExpiry = Math.Min(_nextExpiry, active.ExpiresTicks);
+            }
+            else if (!state.Durable)
+            {
+                // An ordinary call already settled or left the current period.
+                // Turning it into a durable handle now would allow a second charge.
+                return null;
             }
         }
 
@@ -897,8 +908,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
     {
         lock (_lock)
         {
-            ReleaseExpired();
-            var (day, month) = Periods();
+            var (day, month) = RefreshPeriods();
             return (_spent.GetValueOrDefault(("tenant", tenant, "", day))?.Total ?? 0m, _spent.GetValueOrDefault(("tenant", tenant, "", month))?.Total ?? 0m);
         }
     }
@@ -913,8 +923,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
         ArgumentException.ThrowIfNullOrEmpty(user);
         lock (_lock)
         {
-            ReleaseExpired();
-            var (day, month) = Periods();
+            var (day, month) = RefreshPeriods();
             return (_spent.GetValueOrDefault(("user", tenant, user, day))?.Total ?? 0m, _spent.GetValueOrDefault(("user", tenant, user, month))?.Total ?? 0m);
         }
     }
@@ -929,8 +938,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
         ArgumentException.ThrowIfNullOrEmpty(currency);
         lock (_lock)
         {
-            ReleaseExpired();
-            var (day, month) = Periods();
+            var (day, month) = RefreshPeriods();
             var scope = user is null ? "tenant" : "user";
             return (_spent.GetValueOrDefault((scope, tenant, user ?? "", day))?.Spent(currency) ?? 0m,
                 _spent.GetValueOrDefault((scope, tenant, user ?? "", month))?.Spent(currency) ?? 0m);
@@ -940,7 +948,7 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
     // Tenant and user are separate in the key: concatenated text "tenant/branch" + "john" would collide with "tenant" + "branch/john".
     private List<((string Scope, string Tenant, string User, string Period) Key, decimal? Max, BudgetCounter Name)> Counters(BudgetSubject subject, BudgetLimits effective)
     {
-        var (day, month) = Periods();
+        var (day, month) = RefreshPeriods();
         var counters = new List<((string, string, string, string), decimal?, BudgetCounter)>
         {
             (("tenant", subject.Tenant, "", day), effective.TenantDaily, BudgetCounter.TenantDaily),
@@ -981,6 +989,16 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
                 _carried.Add(state, new BudgetSubject(active.Tenant, active.User));
             _activeReservations.Remove(id);
         }
+
+        // A clock correction can recreate yesterday's key. Its new balance
+        // does not contain any estimates from the counter just retired.
+        foreach (var active in _activeReservations.Values)
+        {
+            if (active.Reservation.State is InMemoryState state && state.Entries[0].Key.Period != day)
+            {
+                state.DayClosed = true;
+            }
+        }
     }
 
     private long ExpiresAt(TimeSpan timeToLive)
@@ -993,9 +1011,8 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
     /// Gives back the estimate of durable reservations nobody collected in time; a handle collected later is charged in full. A reservation
     /// without durable state is settled by the call that made it.
     /// </summary>
-    private void ReleaseExpired()
+    private void ReleaseExpired(long now)
     {
-        var now = _time.GetUtcNow().UtcTicks;
         if (now < _nextExpiry)
         {
             return;
@@ -1013,13 +1030,21 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
             }
         }
 
-        _nextExpiry = _activeReservations.Values.Select(r => r.ExpiresTicks).Where(t => t > now).DefaultIfEmpty(long.MaxValue).Min();
+        _nextExpiry = _activeReservations.Values
+            .Where(active => active.Reservation.State is InMemoryState { Durable: true })
+            .Select(active => active.ExpiresTicks)
+            .DefaultIfEmpty(long.MaxValue).Min();
     }
 
-    private (string Day, string Month) Periods()
+    // Called with _lock held. Use one instant for the deadline and both
+    // period keys so a read spanning midnight cannot mix two snapshots.
+    private (string Day, string Month) RefreshPeriods()
     {
         var now = _time.GetLocalNow();
-        return (now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), now.ToString("yyyy-MM", CultureInfo.InvariantCulture));
+        var day = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        PurgeOldPeriods(day);
+        ReleaseExpired(now.UtcTicks);
+        return (day, day[..7]);
     }
 
     private sealed record InMemoryState(
@@ -1029,5 +1054,6 @@ public sealed class InMemoryLlmBudget(BudgetLimits limits, TimeProvider? time = 
     {
         /// <summary>A reservation with durable state (exported or restored), settled through the memory of settled identifiers.</summary>
         public bool Durable { get; set; }
+        public bool DayClosed { get; set; }
     }
 }

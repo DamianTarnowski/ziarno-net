@@ -46,15 +46,19 @@ For Azure, `Model` is the name of the deployment. Ziarno recognizes GPT-6 by a n
 
 Servers differ in what they accept. `StructuredOutput` chooses how a JSON schema is sent: `JsonSchema` lets the server enforce it, while `JsonObject` and `Instructions` only describe it to the model. `MaxTokensParameter` changes the name of the output limit.
 
+For generated tool schemas, see [optional fields and strict mode](tools.md#optional-fields-and-strict-mode). Two streamed calls with distinct IDs can invoke the same parameterless function in one response, even if a compatible server omits the index.
+
 ## Anthropic
 
 Prompt caching is on by default. Thinking blocks and their signatures are kept between tool rounds. Claude limits how complex the schemas of strict tools may be. If a request goes over the limit, Ziarno sends it again with fewer strict tools and remembers which set worked. The limits depend on the model; `Settings:MaxStrictTools`, `MaxStrictUnionParameters` and `MaxStrictOptionalParameters` replace the built-in ones.
 
-When a Claude model refuses a request, Anthropic can let another model answer it. Ziarno asks for this by default. To turn this off, set `Settings:RefusalFallback` to `false`. A refusal then ends the answer with `FinishReason` set to `ContentFilter`.
+When a Claude model refuses a request, Anthropic can let another model answer it. The attempt accounting below describes the 0.2.2 source. [Version 0.2.1](https://github.com/DamianTarnowski/ziarno-net/blob/v0.2.1/docs/providers.md#anthropic) counts the returned message. Ziarno asks for this by default. To turn this off, set `Settings:RefusalFallback` to `false`. A refusal then ends the answer with `FinishReason` set to `ContentFilter`.
 
 `ChatResponse.Usage` describes the returned message. When Anthropic reports a `fallback_message` in `usage.iterations`, the chat usage record and budget include the billed attempts. A refusal after some output is billable. A refusal before output depends on the [category in Anthropic’s billing rules](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/pricing). Ordinary search iterations are already in the answer’s usage. They are counted once.
 
 Each attempt is priced separately. Ziarno checks the fallback model’s prices under the same provider and in the requested model’s currency. It uses the charge if all matching prices give the same amount for that attempt. If no price matches or the amounts differ, the estimate uses the requested model’s rate. Ziarno cannot infer omitted attempts. If the provider or gateway leaves out the [attempt breakdown](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/pricing), compare with the provider’s bill or disable server-side fallback.
+
+In 0.2.1 a web search and an application tool can run in the same step. A pause during code execution also keeps the completed search and its continuation together in the conversation.
 
 ## Google
 
@@ -66,11 +70,23 @@ With a `GeminiApi` key, the instructions and tools of a voice conversation can b
 
 Two limits of speech: in a dialog read by a Gemini voice the language comes from the text, and `SpeechTurn.Language` has no effect. Video through the Gemini API is written from its documentation and has not been tested with a real call; Vertex has.
 
+## Realtime voice
+
+During a supported Gemini Live settings change, messages wait for the replacement connection. They keep their order and use the old connection if the change fails. A change can cancel an answer that is still in progress. A question with images is sent as a unit.
+
+Closing the session stops delivery to the application. Ziarno records final usage it has already received, even when the application has not read it. If the user hangs up before usage arrives, the last answer may be missing from the [cost totals](budgets.md#limit-spending). Check `RealtimeSessionInfo.Turns` for the turn that reached the session limit.
+
+In the 0.2.2 source, the payer and operation are captured at session start. A session opened without a payer stays that way even if another tenant closes it. `RealtimeSessionInfo.Cost` covers the session's `Currency`. Read `CostByCurrency` for a snapshot of totals that includes other transcription currencies.
+
 ## Ollama, whisper.cpp and Piper
 
 Images for Ollama are passed as `DataContent`; an address of an image is refused, because Ollama does not download it. So are tools that run at the provider, such as `HostedWebSearchTool`. Fields that Ziarno does not know, for example `num_ctx`, can be sent with the standard `RawRepresentationFactory`:
 
 ```csharp
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
+
+var options = new ChatOptions();
 options.RawRepresentationFactory = _ => new JsonObject { ["options"] = new JsonObject { ["num_ctx"] = 32768 } };
 ```
 
@@ -106,4 +122,6 @@ Implement `IZiarnoProvider` and register it with `AddProvider<T>()`. Its chat cl
 - Report `UsageDetails`, with cached tokens included in the input. Without it the cost of a model with a price is estimated from the length of the texts.
 - State that the provider needs back in the next round belongs in `AdditionalProperties` of the message, as text.
 
- The helpers for HTTP, streaming and errors are public but [experimental](experimental-apis.md) (`ZIARNO006`), because their shape may still change.
+The 0.2.2 provider kit adds `ProviderUsageProgress.Request.UpdateBilledAttempts`. Supply a nonempty snapshot of billed attempts in order, including the serving model. Each call replaces the previous snapshot. Only the last attempt may be incomplete. Exclude unbilled refusals.
+
+The helpers for HTTP, streaming and errors are public but [experimental](experimental-apis.md) (`ZIARNO006`), because their shape may still change.

@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="308" viewBox="0 0 720 308" role="img" aria-labelledby="name detail">
+  <title id="name">When does a 35 cent reservation fit?</title>
+  <desc id="detail">The budget is one dollar. At minute four, 20 cents are settled and 60 cents are held. At minute five the hold expires, leaving 80 cents available.</desc>
+  <defs>
+    <pattern id="hold" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+      <rect width="14" height="14" fill="#F6CD75"/>
+      <path d="M0 0V14" stroke="#EAB552" stroke-width="4"/>
+    </pattern>
+    <clipPath id="first"><rect x="34" y="79" width="650" height="50" rx="8"/></clipPath>
+    <clipPath id="next"><rect x="34" y="193" width="650" height="50" rx="8"/></clipPath>
+  </defs>
+  <rect x="1" y="1" width="718" height="306" rx="18" fill="#F6F8F1" stroke="#B5C9B9"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-variant-numeric="tabular-nums" fill="#153C2E">
+    <g font-size="24" font-weight="680">
+      <text x="34" y="53">Minute 4</text>
+      <text x="684" y="53" text-anchor="end">$0.20 available</text>
+      <text x="34" y="169">Minute 5</text>
+      <text x="684" y="169" text-anchor="end">$0.80 available</text>
+    </g>
+    <g clip-path="url(#first)">
+      <path fill="#2D5E40" d="M34 79h130v50H34z"/>
+      <path fill="url(#hold)" d="M164 79h390v50H164z"/>
+      <path fill="#D6E6D7" d="M554 79h130v50H554z"/>
+    </g>
+    <g clip-path="url(#next)">
+      <path fill="#2D5E40" d="M34 193h130v50H34z"/>
+      <path fill="#D6E6D7" d="M164 193h520v50H164z"/>
+    </g>
+    <g font-size="21" font-weight="620" text-anchor="middle">
+      <text x="99" y="111" fill="#FFFFFF">$0.20</text>
+      <text x="359" y="111" fill="#413313">$0.60 held</text>
+      <text x="619" y="111">$0.20</text>
+      <text x="99" y="225" fill="#FFFFFF">$0.20</text>
+      <text x="424" y="225">$0.80</text>
+    </g>
+    <g font-size="20" font-weight="500">
+      <rect x="34" y="269" width="21" height="21" rx="4" fill="#2D5E40"/>
+      <text x="64" y="286">Settled</text>
+      <rect x="209" y="269" width="21" height="21" rx="4" fill="url(#hold)"/>
+      <text x="240" y="286">Reserved</text>
+      <rect x="417" y="269" width="21" height="21" rx="4" fill="#D6E6D7" stroke="#91AF97"/>
+      <text x="448" y="286">Available</text>
+      <text x="684" y="286" text-anchor="end" font-weight="650">USD</text>
+    </g>
+  </g>
+</svg>

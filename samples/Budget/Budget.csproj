@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Honour the repository's opt-in .NET 10-only build. -->
+    <TargetFramework Condition="'$(ZiarnoTargetFrameworks)' != 'net10.0'">net11.0</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- Exporting and settling a durable reservation uses the experimental provider kit. -->
+    <NoWarn>$(NoWarn);ZIARNO006</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Ziarno\Ziarno.csproj" />
+  </ItemGroup>
+</Project>

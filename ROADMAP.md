@@ -2,6 +2,10 @@
 
 This is the current intention, not a promise. The order may change with what users report.
 
+## Available now
+
+The [six public packages](README.md#packages) support .NET 10 and .NET 11. The [0.2.1 upgrade guide](docs/upgrading.md) covers changes to masking, budgets, tools and voice. The [budget sample](samples/Budget/README.md) runs offline.
+
 ## Next
 
 - Usage records and budgets in PostgreSQL, for applications that run in several instances

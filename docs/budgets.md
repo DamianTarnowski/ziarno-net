@@ -2,7 +2,7 @@
 
 ## What a call costs
 
-Ziarno calculates the cost of every call from token counts reported by the provider and from a price list. Tool rounds, fallback models and embeddings are included.
+Ziarno estimates cost from the provider’s usage and a price list. Tool rounds, fallback models chosen by Ziarno and embeddings are included. A single response can omit work done inside the provider. See [Anthropic refusal fallback](providers.md#anthropic) and [interrupted voice responses](providers.md#realtime-voice).
 
 ```csharp
 using var scope = UsageScope.Begin();
@@ -76,7 +76,9 @@ app.Use(async (http, next) =>
 });
 ```
 
-Limits are in the currency of your prices, which is US dollars for the built-in list. Give all models the same currency: `InMemoryLlmBudget` refuses a call priced in another currency than the spending it already holds. A cost that is already incurred in another currency, for example of a collected batch, is kept in a separate sum that the limit does not cover; read it with `Spent(tenant, user, currency)`. The reranker of Vertex counts in US dollars.
+Each limit uses one currency. The built-in prices use US dollars. Use `Spent(tenant, user, currency)` to read amounts separately.
+
+In 0.2.1, a charge already incurred in a different currency can be kept outside the limit. In the 0.2.2 source, `AlreadyIncurred` bypasses an exhausted amount limit only. A positive estimate or a reservation marked `CostUnknown` with a different currency from an active limit raises `InvalidRequest` with `LlmException.BudgetCurrencyMismatchCode` as its provider code. Reconcile any work already billed with the provider.
 
 The cost of a voice conversation is not known before the first response, so a budget that already counts in another currency refuses the conversation before it connects. Give the model, its fallbacks and the transcription of a voice task prices in the same currency. `MaxSessionCost` adds up the same prices, so a task with this limit needs one currency for the model and its transcription also without a budget.
 
@@ -88,15 +90,35 @@ Before each request Ziarno reserves an estimated amount, and afterwards it settl
 
 `RequireSubject` makes a call without a payer fail with an `InvalidOperationException`. Without it, a forgotten payer means a call without a limit, which is easy to miss in a background job.
 
-`InMemoryLlmBudget` counts inside one process and starts from zero after a restart. With several instances, implement `ILlmBudget` on your database: `ReserveAsync` refuses a call over the limit with `LlmBudget.Exceeded(…)`, and `SettleAsync` replaces the reservation with the real cost. It has to accept a reservation with `AlreadyIncurred`, because that money is already spent, and to refuse one with `CostUnknown` when the currency is not its own. A PostgreSQL version is on the [roadmap](../ROADMAP.md).
+`InMemoryLlmBudget` counts inside one process and starts from zero after a restart. With several instances, implement `ILlmBudget` on your database: `ReserveAsync` refuses a call over the limit with `LlmBudget.Exceeded(…)`, and `SettleAsync` replaces the reservation with the real cost. For `AlreadyIncurred`, accept a charge in the correct currency even if it exceeds the amount limit. Preserve the currency check for unknown costs too. A PostgreSQL version is on the [roadmap](../ROADMAP.md).
 
 A budget does not see the calls to a model without a price; they go through with one warning per model in the log. Check that every paid model has a price. The [experimental](experimental-apis.md) option `RequirePricing` in `BudgetOptions` (`ZIARNO006`) refuses chat and embeddings of models without one. It looks only at calls with a payer, so use it together with `RequireSubject`.
 
-The [experimental](experimental-apis.md) `CompositeLlmBudget` (`ZIARNO006`) puts several budgets together, for example one of the tenant and one of a single case. The tiers are asked in order, and a call has to fit into every one of them. A tier in the mode `Monitor` only reports.
+The [experimental](experimental-apis.md) `CompositeLlmBudget` (`ZIARNO006`) puts several budgets together, for example one of the tenant and one of a single case. The tiers are asked in order, and a call has to fit into every one of them. In 0.2.2 a `Monitor` tier reports an exhausted amount or a budget currency mismatch after all enforcing tiers have accepted the reservation. Other errors still propagate.
+
+## Read a pending balance
+
+For a working example, run `cd samples/Budget` from the repository root, followed by `dotnet run`.
+Compare **Before the next job** at minutes four and five. The caption job fits only at minute five. After the export receipt, the totals are USD 0.60 and USD 0.85 respectively. Submitting the receipt twice leaves both totals unchanged.
+
+- A normal call keeps its estimate until settlement, even if a time limit passes while it runs.
+- For an exported reservation with a time to live, `Spent` releases the estimate at the deadline.
+  This applies to the tenant, user and currency views. Reading a counter does not require another job.
+- While a hold is active, a restored receipt replaces the original estimate. The pending reservation keeps its original limits, including any unlimited counters.
+- A receipt for an expired hold still counts. `SettleDurableAsync` returns `SettledWithoutReservation`
+  and charges the full actual cost to counters that still exist for the original period. Submitting the same receipt again within the in-memory history
+  returns `AlreadySettled`.
+
+In the 0.2.2 source, an ordinary voice reservation with `CostUnknown` and a zero estimate holds the currency until settlement. When an answer arrives on a later day, its charge follows that day even across a month boundary. A clock correction cannot move the charge behind the latest day observed by the budget. A pending export still belongs to its original periods.
+
+In-memory counters and the bounded duplicate history are local to the current process. Exporting
+reservation state alone does not persist that history. The durable reservation API is experimental.
+
+[Walk through the amounts](../samples/Budget/README.md) · [Implementation](../src/Ziarno/Budgets/LlmBudget.cs) · [Boundary tests](../tests/Ziarno.Tests/BudgetTests.cs)
 
 ## Background jobs
 
-A batch keeps the payer that was set when you sent it, or the one from `WithBudget` in the options of its requests. All its requests need the same payer. A batch sent without one charges nobody, not even the tenant that collects the results; the log warns about it.
+A batch keeps the payer that was set when you sent it, or the one from `WithBudget` in the options of its requests. All its requests need the same payer. In 0.2.1 a batch submitted without a payer leaves usage records without a tenant. A collector’s current payer or default subject cannot take over that cost. With a budget configured, Ziarno logs a warning.
 
 The payer follows the asynchronous flow, and a job queue breaks that flow. Capture the context when you add the job and restore it when the job runs:
 
