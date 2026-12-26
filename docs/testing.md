@@ -12,6 +12,18 @@ To exercise just the changes to contact fields and balances, run `dotnet test te
 
 Parsers are tested on recorded responses of real providers in `tests/Ziarno.Tests/Fixtures`. A test may cut or damage a copy of a recording to check an error path. Ziarno's own logic, such as the order of fallback models or the limits of the tool loop, is tested with scripted clients and short invented responses. Such a test never proves how a model behaves; that is what the live tests are for.
 
+## Continuous integration
+
+The [CI workflow](../.github/workflows/ci.yml) runs on pushes and pull requests to `main`. It restores and builds the solution in Release on Ubuntu, then runs `Ziarno.Tests` separately on .NET 10 and .NET 11. The solution includes the live test project for compilation. CI runs only the offline suite and needs no provider keys.
+
+[Latest runs and test output](https://github.com/DamianTarnowski/ziarno-net/actions/workflows/ci.yml)
+
+## Debug a released package
+
+For 0.2.1, the core and four provider libraries have separate `.snupkg` symbol packages on NuGet. Each has a Portable PDB for .NET 10 and .NET 11. The source generator is an analyzer and has no separate symbol package.
+
+Enable the [NuGet symbol server](https://learn.microsoft.com/dotnet/standard/library-guidance/nuget#symbol-packages) and Source Link in your debugger. When you step into Ziarno, Source Link resolves the file at the commit that built the package. For 0.2.1 that is [22fcf66](https://github.com/DamianTarnowski/ziarno-net/tree/v0.2.1). Subsequent documentation changes on `main` do not move the release tag.
+
 ## Live tests
 
 Live tests call real models and cost money, usually a few cents for the whole run. They are skipped unless you turn them on:
