@@ -44,12 +44,17 @@ internal static class JsonEscapes
     }
 
     // Only complete JSON objects and arrays have typed values. Positions refer to UTF-16, as in the masker's matches.
-    public static List<(int Start, int End)>? ValueRanges(string text, bool strings = false)
+    public static List<(int Start, int End)>? ValueRanges(string text, bool strings = false) =>
+        Ranges(text, strings, phoneFields: false);
+
+    private static List<(int Start, int End)>? Ranges(string text, bool strings, bool phoneFields)
     {
         var trimmed = text.AsSpan().Trim();
         if (trimmed is not ['{' or '[', .., '}' or ']']) return null;
         var bytes = Encoding.UTF8.GetBytes(text);
         List<(int, int)>? result = null;
+        var phone = false;
+        Stack<int>? phoneArrays = null;
         var cursor = 0;
         var offset = 0;
         try
@@ -59,14 +64,48 @@ internal static class JsonEscapes
             {
                 if (reader.CurrentDepth == 0 && reader.TokenType is not (JsonTokenType.StartObject or JsonTokenType.StartArray
                     or JsonTokenType.EndObject or JsonTokenType.EndArray)) return null;
-                if (strings ? reader.TokenType != JsonTokenType.String
+                if (phoneFields)
+                {
+                    if (reader.TokenType == JsonTokenType.PropertyName)
+                    {
+                        phone = PhoneKey(ref reader);
+                        continue;
+                    }
+                    var labeled = phone;
+                    phone = false;
+                    if (labeled && reader.TokenType == JsonTokenType.StartArray)
+                    {
+                        (phoneArrays ??= new()).Push(reader.CurrentDepth);
+                        continue;
+                    }
+                    if (phoneArrays is { Count: > 0 })
+                    {
+                        var depth = phoneArrays.Peek();
+                        if (reader.TokenType == JsonTokenType.EndArray && reader.CurrentDepth == depth)
+                        {
+                            phoneArrays.Pop();
+                            continue;
+                        }
+                        // A phone list does not label members of nested objects or nested arrays.
+                        labeled |= reader.CurrentDepth == depth + 1;
+                    }
+                    if (!labeled) continue;
+                    if (reader.TokenType == JsonTokenType.Number)
+                    {
+                        var digits = reader.ValueSpan;
+                        if (digits.Length != 9 || digits[0] == '0' || digits.ContainsAnyExceptInRange((byte)'0', (byte)'9')) continue;
+                    }
+                    else if (reader.TokenType != JsonTokenType.String || reader.ValueSpan.Length < 9
+                        || !reader.ValueSpan.ContainsAnyInRange((byte)'0', (byte)'9')) continue;
+                }
+                else if (strings ? reader.TokenType != JsonTokenType.String
                     : reader.TokenType is not (JsonTokenType.Number or JsonTokenType.True or JsonTokenType.False or JsonTokenType.Null))
                     continue;
 
                 var start = (int)reader.TokenStartIndex;
                 var end = (int)reader.BytesConsumed;
                 offset += Encoding.UTF8.GetCharCount(bytes.AsSpan(cursor, start - cursor));
-                var length = strings ? Encoding.UTF8.GetCharCount(bytes.AsSpan(start, end - start)) : end - start;
+                var length = reader.TokenType == JsonTokenType.String ? Encoding.UTF8.GetCharCount(bytes.AsSpan(start, end - start)) : end - start;
                 (result ??= []).Add((offset, offset + length));
                 offset += length;
                 cursor = end;
@@ -156,7 +195,13 @@ internal static class JsonEscapes
         return new string(chars);
     }
 
-    private static string EncodeLiteral(string value, ReadOnlySpan<char> source)
+    private static string EncodeLiteral(string value, ReadOnlySpan<char> source, bool nested)
+    {
+        var encoded = EncodePreservingSpaces(value, source);
+        return nested ? encoded : encoded.Replace("<", "\\u003C", StringComparison.Ordinal);
+    }
+
+    private static string EncodePreservingSpaces(string value, ReadOnlySpan<char> source)
     {
         if (!source.ContainsAny('\u00A0', '\u202F')) return JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(value);
 
@@ -171,6 +216,63 @@ internal static class JsonEscapes
         }
         if (start < value.Length) encoded.Append(JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(value[start..]));
         return encoded.ToString();
+    }
+
+    // A field label applies only to its own value. Decode both the name and the value.
+    public static string MaskValues(string text, Func<string, bool, string> change, Func<string, string>? numericPhone, bool nested = false)
+    {
+        string Ordinary(string value) => change(value, false);
+        var fields = numericPhone is not null && text.Contains('{') && text.Contains(':') && text.AsSpan().ContainsAny(PhoneHints)
+            ? Ranges(text, strings: false, phoneFields: true) : null;
+        if (fields is null) return Replace(text, Ordinary, nested: nested);
+
+        var result = new StringBuilder(text.Length);
+        var copied = 0;
+        foreach (var (start, end) in fields)
+        {
+            result.Append(Replace(text[copied..start], Ordinary, nested: nested));
+            if (text[start] == '"')
+            {
+                var literal = text.AsSpan(start + 1, end - start - 2);
+                var value = Decode(literal)!;
+                var changed = change(value, true);
+                if (string.Equals(value, changed, StringComparison.Ordinal))
+                    result.Append(text, start, end - start);
+                else
+                    result.Append('"').Append(EncodeLiteral(changed, literal, nested)).Append('"');
+            }
+            else
+            {
+                result.Append('"').Append(numericPhone!(text[start..end])).Append('"');
+            }
+            copied = end;
+        }
+
+        result.Append(Replace(text[copied..], Ordinary, nested: nested));
+        return result.ToString();
+    }
+
+    // An escaped property name can still be a phone label. The JSON reader makes the final decision.
+    private static readonly SearchValues<string> PhoneHints = SearchValues.Create(
+        ["tel", "gsm", "fax", "faks", "mobile", "phone", @"\u"], StringComparison.OrdinalIgnoreCase);
+
+    private static bool PhoneKey(ref Utf8JsonReader reader)
+    {
+        // The longest label fits even with a Unicode escape for every letter.
+        Span<char> buffer = stackalloc char[96];
+        if (reader.ValueSpan.Length > buffer.Length) return false;
+        int length;
+        try { length = reader.CopyString(buffer); }
+        catch (InvalidOperationException) { return false; }
+        ReadOnlySpan<char> key = buffer[..length].Trim();
+        return key.Equals("tel", StringComparison.OrdinalIgnoreCase) || key.Equals("telefon", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("nr telefonu", StringComparison.OrdinalIgnoreCase) || key.Equals("numer telefonu", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("gsm", StringComparison.OrdinalIgnoreCase) || key.Equals("fax", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("faks", StringComparison.OrdinalIgnoreCase) || key.Equals("mobile", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("phone", StringComparison.OrdinalIgnoreCase) || key.Equals("telephone", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("phoneNumber", StringComparison.OrdinalIgnoreCase) || key.Equals("phone_number", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("phones", StringComparison.OrdinalIgnoreCase) || key.Equals("telefony", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("phoneNumbers", StringComparison.OrdinalIgnoreCase) || key.Equals("phone_numbers", StringComparison.OrdinalIgnoreCase);
     }
 
     private static readonly SearchValues<char> LiteralEnd = SearchValues.Create(
@@ -229,9 +331,9 @@ internal static class JsonEscapes
             }
 
             // "<" stays escaped: the text may already be inside <tool_data>, and the decoded string may contain its closing tag.
-            var encoded = EncodeLiteral(changed, text.AsSpan(start, end - start));
+            var encoded = EncodeLiteral(changed, text.AsSpan(start, end - start), nested);
             (result ??= new StringBuilder(text.Length)).Append(text, copied, start - copied)
-                .Append(nested ? encoded : encoded.Replace("<", "\\u003C", StringComparison.Ordinal));
+                .Append(encoded);
             copied = end;
         }
 

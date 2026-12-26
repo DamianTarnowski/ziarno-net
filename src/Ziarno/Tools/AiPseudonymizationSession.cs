@@ -89,26 +89,29 @@ public sealed partial class AiPseudonymizationSession : IDisposable
         return dictionary;
     }
 
-    private string ReplaceFound(string text, string field, Dictionary<string, string> dictionary, Regex? search, int depth = 0, int literalLayers = 0)
+    private string ReplaceFound(string text, string field, Dictionary<string, string> dictionary, Regex? search, int depth = 0, int literalLayers = 0, bool phoneField = false)
     {
         // A marker can hide behind an escape sequence, and every level of JSON inside JSON doubles the length of the result.
         if (ExceedsDepth(text, depth) || text.Contains(Prefix, StringComparison.Ordinal)) throw Refused("The content or the field name does not fit the pseudonymization contract.");
         // Strings with escape sequences in JSON are replaced decoded, as in PiiMasker, and then the whole text.
         // After masking, a quoted file path and a serialized JSON string can look identical. Keep their source on the marker.
         var literal = text.AsSpan().Trim() is ['"', .., '"'];
-        var decoded = JsonEscapes.Replace(text, value => ReplaceFound(value, field, dictionary, search, depth + 1, literal ? literalLayers + 1 : literalLayers), nested: depth != 0);
-        var replaced = ReplaceOnce(decoded, field, dictionary, search, literalLayers);
+        var decoded = JsonEscapes.MaskValues(text,
+            (value, labeled) => ReplaceFound(value, field, dictionary, search, depth + 1, literal ? literalLayers + 1 : literalLayers, labeled),
+            value => Replace(field, dictionary.GetValueOrDefault(value, nameof(PiiKind.Phone)), value, literalLayers, jsonScalar: true),
+            nested: depth != 0);
+        var replaced = ReplaceOnce(decoded, field, dictionary, search, literalLayers, phoneField);
         // Once more for what only now stands alone: "601 234 567" right after the address "ul. Polna 12".
-        return ReferenceEquals(decoded, replaced) ? replaced : ReplaceOnce(replaced, field, dictionary, search, literalLayers);
+        return ReferenceEquals(decoded, replaced) ? replaced : ReplaceOnce(replaced, field, dictionary, search, literalLayers, phoneField);
     }
 
     /// <summary>
     /// Replaces the numbers, the e-mail addresses and the dictionary values. All of them are looked for in the same text, and the ones that
     /// overlap get one marker: "Jan" from the dictionary would otherwise cut "jan@kowalski.pl", and the rest of the address would stay.
     /// </summary>
-    private string ReplaceOnce(string text, string field, Dictionary<string, string> dictionary, Regex? search, int literalLayers)
+    private string ReplaceOnce(string text, string field, Dictionary<string, string> dictionary, Regex? search, int literalLayers, bool phoneField)
     {
-        var found = FindNumbers(text);
+        var found = FindNumbers(text, phoneField);
         if (search is not null)
         {
             var json = text.AsSpan().TrimStart() is ['{' or '[', ..] && IsJsonContainer(text);
@@ -192,10 +195,10 @@ public sealed partial class AiPseudonymizationSession : IDisposable
     }
 
     /// <summary>The places of the numbers and the e-mail addresses. The masker gives only their values, so the places are counted from its result.</summary>
-    private static List<(int Start, int End, string Kind)> FindNumbers(string text)
+    private static List<(int Start, int End, string Kind)> FindNumbers(string text, bool phoneField)
     {
         var values = new Dictionary<string, (string Kind, string Value)>(StringComparer.Ordinal);
-        var masked = PiiMasker.Mask(text, Numbers, (kind, value) => Mark(kind.ToString(), value), decodeJson: false).RedactedText;
+        var masked = PiiMasker.Mask(text, Numbers, (kind, value) => Mark(kind.ToString(), value), decodeJson: false, phoneField: phoneField).RedactedText;
         masked = DocumentNumber().ReplaceWithRetry(masked, match => match.Groups[1].Value + Mark("document", match.Groups[2].Value));
 
         var found = new List<(int Start, int End, string Kind)>(values.Count);

@@ -9,6 +9,296 @@ namespace Ziarno.Tests;
 public sealed class MaskingBoundariesTests
 {
     [Theory]
+    [InlineData("tel. 601 234 567-biuro", "tel. #-biuro")]
+    [InlineData("TEL: 22 123 45 67-kontakt", "TEL: #-kontakt")]
+    [InlineData("tel. 601-234-567-praca", "tel. #-praca")]
+    [InlineData("tel. (22) 123-45-67-Polna 123/4", "tel. #-Polna 123/4")]
+    [InlineData("nr telefonu: 601 234 567- oddział", "nr telefonu: #- oddział")]
+    [InlineData("tel. 601 234 567 602 345 678-biuro", "tel. # #-biuro")]
+    [InlineData("tel. 22 123 45 67 601-234-567-wew. 123", "tel. # #-wew. 123")]
+    [InlineData("fax: 22-123-45-67-Łódź", "fax: #-Łódź")]
+    [InlineData("faks:\t22 123 45 67-centrala", "faks:\t#-centrala")]
+    [InlineData("GSM: 601\u00a0234\u00a0567-praca", "GSM: #-praca")]
+    [InlineData("phone: 601 234 567-office", "phone: #-office")]
+    [InlineData("Telephone: 22 123 45 67-enquiries", "Telephone: #-enquiries")]
+    [InlineData("mobile=601-234-567-work", "mobile=#-work")]
+    [InlineData("tel. +48 601 234 567-biuro", "tel. #-biuro")]
+    [InlineData("Ref. 601-234-567-ABC", "Ref. 601-234-567-ABC")]
+    [InlineData("Kod 22-123-45-67-WAW", "Kod 22-123-45-67-WAW")]
+    [InlineData("hotel: 601-234-567-biuro", "hotel: 601-234-567-biuro")]
+    [InlineData("Numer 601 234 567-123", "Numer 601 234 567-123")]
+    [InlineData("Numer 601-234-567-123-456-789", "Numer 601-234-567-123-456-789")]
+    [InlineData("Stan 125 000 500 szt.", "Stan 125 000 500 szt.")]
+    public void A_hyphenated_note_does_not_hide_a_labeled_phone(string text, string expected) =>
+        CheckProtectedPhones(text, expected);
+
+    [Theory]
+    [InlineData("tel. 601234567", "tel. #")]
+    [InlineData("nr telefonu: 601234567", "nr telefonu: #")]
+    [InlineData("GSM 601234567-kontakt", "GSM #-kontakt")]
+    [InlineData("faks: 221234567", "faks: #")]
+    [InlineData("phone: 601234567", "phone: #")]
+    [InlineData("telephone = 221234567", "telephone = #")]
+    [InlineData("Mobile 601234567-work", "Mobile #-work")]
+    [InlineData("telefon:\u202F601234567", "telefon:\u202F#")]
+    [InlineData("tel. 601234567 i faks 221234567", "tel. # i faks #")]
+    [InlineData("tel. 601234567 wew. 123", "tel. # wew. 123")]
+    [InlineData("tel. 600000000", "tel. #")]
+    [InlineData("tel. 600 000 000", "tel. #")]
+    [InlineData("tel. 600 000 000 PLN", "tel. 600 000 000 PLN")]
+    [InlineData("tel. 601234567,00 zł", "tel. 601234567,00 zł")]
+    [InlineData("telefon: 6012345670", "telefon: 6012345670")]
+    [InlineData("hotel: 601234567", "hotel: 601234567")]
+    [InlineData("nr. 601234567", "nr. 601234567")]
+    [InlineData("Wynik 601234567", "Wynik 601234567")]
+    [InlineData("ID: 601234567-sku", "ID: 601234567-sku")]
+    [InlineData("sklep-mobile-601234567", "sklep-mobile-601234567")]
+    public void A_compact_domestic_phone_needs_a_phone_label(string text, string expected) =>
+        CheckProtectedPhones(text, expected);
+
+    [Fact]
+    public void A_phone_label_distinguishes_a_phone_from_the_same_company_number()
+    {
+        const string text = "tel. 123456785, REGON 123456785";
+        var personal = PiiMasker.Mask(text, PiiMaskOptions.PersonalData);
+        Assert.Equal($"tel. {PiiMasker.PhonePlaceholder}, REGON 123456785", personal.RedactedText);
+        var strict = PiiMasker.Mask(text, PiiMaskOptions.StrictPrivacy);
+        Assert.Equal(1, strict.CountOf(PiiKind.Phone));
+        Assert.Equal(1, strict.CountOf(PiiKind.Regon));
+    }
+
+    [Theory]
+    [InlineData("Wyłączono telefon. 123456785 to REGON spółki.")]
+    [InlineData("Zmienił telefon. 100 000 000 to limit.")]
+    [InlineData("Sprawdzam numer telefonu. 123456785 to REGON.")]
+    [InlineData("T-Mobile 123456785")]
+    [InlineData("T-Mobile: 100 000 000")]
+    [InlineData("sklep-mobile: 601234567")]
+    [InlineData("sklep\u2011mobile 601234567")]
+    [InlineData("Lost phone. 601234567 is the reference.")]
+    [InlineData("Nowy faks. 600 000 000 to limit.")]
+    public void The_end_of_a_sentence_and_a_brand_are_not_phone_labels(string text)
+    {
+        Assert.Equal(text, PiiMasker.Mask(text, PiiMaskOptions.PersonalData).RedactedText);
+        var strict = PiiMasker.Mask(text, PiiMaskOptions.StrictPrivacy);
+        Assert.Equal(0, strict.CountOf(PiiKind.Phone));
+        if (text.Contains("123456785", StringComparison.Ordinal))
+            Assert.Equal(1, strict.CountOf(PiiKind.Regon));
+    }
+
+    [Theory]
+    [InlineData("nr faksu: 221234567", "nr faksu: #")]
+    [InlineData("Nr faxu 22 123 45 67-kontakt", "Nr faxu #-kontakt")]
+    [InlineData("-tel. 601234567", "-tel. #")]
+    [InlineData("tel.: 601234567", "tel.: #")]
+    [InlineData("telephone: 221234567", "telephone: #")]
+    public void A_full_fax_label_or_telephone_abbreviation_identifies_a_number(string text, string expected) =>
+        CheckProtectedPhones(text, expected);
+
+    [Theory]
+    [InlineData("tel. 601234567 15/03/2026", "tel. # 15/03/2026")]
+    [InlineData("tel. 600 000 000 12,50 zł", "tel. # 12,50 zł")]
+    [InlineData("tel. 601234567 0,50", "tel. # 0,50")]
+    [InlineData("GSM 601234567\u00A022.50 EUR", "GSM #\u00A022.50 EUR")]
+    [InlineData("tel. 601234567 2026-03-15", "tel. # 2026-03-15")]
+    [InlineData("tel. 600 000 000 15.03.2026", "tel. # 15.03.2026")]
+    [InlineData("GSM 601 234 567 602 345 678 12,50", "GSM # # 12,50")]
+    [InlineData("tel. 600 000 000 000 zł", "tel. 600 000 000 000 zł")]
+    public void The_labeled_phone_preserves_a_date_or_an_amount_that_follows(string text, string expected) =>
+        CheckProtectedPhones(text, expected);
+
+    [Theory]
+    [InlineData("faks:\t22 123 45 67-centrala", "faks:\t#-centrala")]
+    [InlineData("telefon:\u202F601234567", "telefon:\u202F#")]
+    public void A_label_and_a_phone_are_checked_in_decoded_json_text(string text, string expected)
+    {
+        var input = JsonSerializer.Serialize(new { value = text });
+        var masked = PiiMasker.Mask(input, PiiMaskOptions.PersonalData);
+        Assert.Equal(1, PiiMasker.Audit(input, PiiMaskOptions.PersonalData).CountOf(PiiKind.Phone));
+        var read = JsonElement.Parse(masked.RedactedText).GetProperty("value").GetString()!;
+        Assert.Equal(expected, read.Replace(PiiMasker.PhonePlaceholder, "#", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("tel. 5261040828", PiiKind.Nip)]
+    [InlineData("tel. 44051401458", PiiKind.Pesel)]
+    [InlineData("tel. 500 514 014 59", PiiKind.Pesel)]
+    public void A_longer_identifier_is_not_cut_to_nine_digits(string text, PiiKind kind)
+    {
+        var result = PiiMasker.Mask(text, PiiMaskOptions.StrictPrivacy);
+        Assert.Equal(1, result.CountOf(kind));
+        Assert.Equal(1, result.TotalMatches);
+    }
+
+    [Theory]
+    [InlineData("""{"phone":"601234567"}""", "601234567", "")]
+    [InlineData("""{"tel":"601 234 567-biuro"}""", "601 234 567", "-biuro")]
+    [InlineData("""{"telefon":"6\u00301234567"}""", "601234567", "")]
+    [InlineData("""{"TeL":"22\u0020123 45 67-kontakt"}""", "22 123 45 67", "-kontakt")]
+    [InlineData("""{"\u0074el":"601234567"}""", "601234567", "")]
+    [InlineData("""{"fax":"221234567"}""", "221234567", "")]
+    [InlineData("""{"phoneNumber": "601234567"}""", "601234567", "")]
+    [InlineData("""{"nr telefonu":"600 000 000"}""", "600 000 000", "")]
+    [InlineData("""{"telephone": "601 234 567 602 345 678-work"}""", "601 234 567 602 345 678", "-work")]
+    public void A_phone_field_gives_its_string_value_the_same_context_as_a_label(string json, string number, string tail)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        var result = PiiMasker.Mask(json, PiiMaskOptions.PersonalData);
+        var count = number.Length > 16 ? 2 : 1;
+        var expected = string.Join(" ", Enumerable.Repeat(PiiMasker.PhonePlaceholder, count)) + tail;
+        Assert.Equal(expected, JsonElement.Parse(result.RedactedText).EnumerateObject().Single().Value.GetString());
+        Assert.Equal(count, result.CountOf(PiiKind.Phone));
+        Assert.Throws<LlmException>(() => session.CacheInput(json));
+        var safe = session.Protect("entry", json);
+        Assert.Equal(expected, Regex.Replace(JsonElement.Parse(safe).EnumerateObject().Single().Value.GetString()!,
+            @"\[\[ZP_[a-z]{20}\]\]", PiiMasker.PhonePlaceholder));
+        Assert.NotEmpty(session.CacheInput(safe).Hash);
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(json), JsonElement.Parse(session.RestoreText(safe))));
+    }
+
+    [Theory]
+    [InlineData("""{"tel":601234567}""")]
+    [InlineData("""{"phone": 601234567}""")]
+    [InlineData("""{"telefon":600000000}""")]
+    [InlineData("""{"\u0074el":601234567}""")]
+    public void A_numeric_phone_field_round_trips_as_a_number(string json)
+    {
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        var result = PiiMasker.Mask(json, PiiMaskOptions.PersonalData);
+        Assert.Equal(PiiMasker.PhonePlaceholder, JsonElement.Parse(result.RedactedText).EnumerateObject().Single().Value.GetString());
+        Assert.Throws<LlmException>(() => session.CacheInput(json));
+        var safe = session.Protect("entry", json);
+        Assert.Equal(JsonValueKind.String, JsonElement.Parse(safe).EnumerateObject().Single().Value.ValueKind);
+        Assert.NotEmpty(session.CacheInput(safe).Hash);
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(json), JsonElement.Parse(session.RestoreText(safe))));
+    }
+
+    [Theory]
+    [InlineData("""{"id":"601234567","phone":null,"n":601234567}""")]
+    [InlineData("""{"telephone":false,"fax":"text","price":600000000}""")]
+    [InlineData("""{"mobilePrice":601234567,"telCount":601234567}""")]
+    [InlineData("""{"tel":600000000.5,"phone":601234567e-5}""")]
+    [InlineData("""{"hotel":"601234567","name":"mobile","ref":"601234567"}""")]
+    [InlineData("""{"phone":{"id":"601234567"}}""")]
+    [InlineData("""{"phone":"601234567,00 zł"}""")]
+    public void A_phone_field_does_not_assign_its_label_to_other_values(string json)
+    {
+        Assert.Equal(json, PiiMasker.Mask(json, PiiMaskOptions.PersonalData).RedactedText);
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        Assert.Equal(json, session.Protect("entry", json));
+    }
+
+    [Fact]
+    public void A_dictionary_entry_cannot_split_a_phone_label_inside_a_nested_record()
+    {
+        const string input = """{"phone":"6\u00301234567"}""";
+        var wire = JsonSerializer.Serialize(new { item = input, refNo = "nothing" });
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        var safe = session.Protect("entry", wire, [new("12345", "piece")]);
+        var inner = JsonElement.Parse(safe).GetProperty("item").GetString()!;
+        Assert.Matches(@"^\[\[ZP_[a-z]{20}\]\]$", JsonElement.Parse(inner).GetProperty("phone").GetString()!);
+        Assert.NotEmpty(session.CacheInput(safe).Hash);
+        var restored = JsonElement.Parse(session.RestoreText(safe)).GetProperty("item").GetString()!;
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(input), JsonElement.Parse(restored)));
+    }
+
+    [Theory]
+    [InlineData("phone123456789", "phone123456789")]
+    [InlineData("mobile123456785", "mobile123456785")]
+    [InlineData("mobile123456789abc", "mobile123456789abc")]
+    [InlineData("mobile: 600000000GB", "mobile: 600000000GB")]
+    [InlineData("phone: 123456789A", "phone: 123456789A")]
+    [InlineData("phone: 123456789B01", "phone: 123456789B01")]
+    [InlineData("phone: 123456789_ref", "phone: 123456789_ref")]
+    [InlineData("tel.601234567", "tel.#")]
+    [InlineData("tel. 601234567wew. 15", "tel. #wew. 15")]
+    [InlineData("phone: 601234567ext. 22", "phone: #ext. 22")]
+    [InlineData("tel. 601 234 567nr", "tel. #nr")]
+    [InlineData("Tel. 601-234-567PL", "Tel. #PL")]
+    [InlineData("GSM601-234-567", "GSM#")]
+    [InlineData("phone: 601234567-123-456", "phone: 601234567-123-456")]
+    public void A_compact_number_does_not_cut_a_single_alphanumeric_identifier(string text, string expected) =>
+        CheckProtectedPhones(text, expected);
+
+    [Theory]
+    [InlineData("""{"phone":["601234567","602345678"]}""", 2)]
+    [InlineData("""{"tel":[601234567]}""", 1)]
+    [InlineData("""{"telefony":[601234567,"601234567",null]}""", 2)]
+    [InlineData("""{"phones":[true," 601234567",{"ref":601234567},"221234567"]}""", 2)]
+    [InlineData("""{"phoneNumbers":["6\u00301234567",602345678]}""", 2)]
+    [InlineData("""{"phone_numbers":[{"fax":[221234567]}, "601234567", {"id":"601234567"}]}""", 2)]
+    [InlineData("""{"imię":"Łucja 🎯","tel":601234567,"phone":"601234567"}""", 2)]
+    [InlineData("""{"phone":[[],{"code":"601234567"},["601234567"]],"numbers":[601234567]}""", 0)]
+    public void A_phone_array_protects_only_its_direct_numbers_and_strings(string input, int count)
+    {
+        var result = PiiMasker.Mask(input, PiiMaskOptions.PersonalData);
+        Assert.Equal(count, result.CountOf(PiiKind.Phone));
+        Assert.Equal(count, result.TotalMatches);
+        Assert.Equal(input, PiiMasker.Mask(input, PiiMaskOptions.PersonalData with { Phone = false }).RedactedText);
+        _ = JsonElement.Parse(result.RedactedText);
+
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+        var safe = session.Protect("entry", input);
+        Assert.Equal(count, Regex.Count(safe, @"\[\[ZP_[a-z]{20}\]\]"));
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(input), JsonElement.Parse(session.RestoreText(safe))));
+    }
+
+    [Theory]
+    [InlineData("601234567")]
+    [InlineData("12345")]
+    public void Numeric_and_quoted_phones_in_nested_arrays_retain_their_own_types(string term)
+    {
+        const string input = """{"imię":"Łucja 🎯","tel":[601234567,"601234567"],"refs":[42]}""";
+        var wire = JsonSerializer.Serialize(new { item = input });
+        using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
+        using var session = new AiPseudonymizationSession();
+
+        var masked = session.Protect("entry", wire, [new(term, "contact")]);
+        var inner = JsonElement.Parse(JsonElement.Parse(masked).GetProperty("item").GetString()!);
+        var phones = inner.GetProperty("tel");
+        Assert.Matches(@"^\[\[ZP_[a-z]{20}\]\]$", phones[0].GetString()!);
+        Assert.Matches(@"^\[\[ZP_[a-z]{20}\]\]$", phones[1].GetString()!);
+        Assert.NotEqual(phones[0].GetString(), phones[1].GetString());
+        Assert.NotEmpty(session.CacheInput(masked).Hash);
+        var restored = JsonElement.Parse(session.RestoreText(masked)).GetProperty("item").GetString()!;
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(input), JsonElement.Parse(restored)));
+    }
+
+    [Theory]
+    [InlineData("\"2026-12-26T10:00:00Z\"", 1)]
+    [InlineData("""{"id":42,"name":"text"}""", 1)]
+    [InlineData("""{"id":42,"phone":"absent"}""", 4)]
+    [InlineData("""{"id":42,"phone":""}""", 4)]
+    public void The_phone_scan_does_not_rebuild_a_large_array_of_unrelated_values(string row, int limit)
+    {
+        var input = "[" + string.Join(',', Enumerable.Repeat(row, 4000)) + "]";
+        _ = PiiMasker.Mask(input, PiiMaskOptions.PersonalData);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var result = PiiMasker.Mask(input, PiiMaskOptions.PersonalData);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(input, result.RedactedText);
+        Assert.False(result.HasMatches);
+        Assert.True(allocated < (long)limit * input.Length, $"Allocated {allocated} bytes for {input.Length} characters.");
+    }
+
+    [Theory]
+    [InlineData("""{"phone":"user@example.org"}""")]
+    [InlineData("""{"phone":"user\u0040example.org"}""")]
+    public void Skipping_an_empty_phone_scan_keeps_other_detectors_active(string input)
+    {
+        var result = PiiMasker.Mask(input, PiiMaskOptions.PersonalData);
+        Assert.Equal(PiiMasker.EmailPlaceholder, JsonElement.Parse(result.RedactedText).GetProperty("phone").GetString());
+        Assert.Equal(1, result.TotalMatches);
+        Assert.Equal(0, result.CountOf(PiiKind.Phone));
+    }
+
+    [Theory]
     [InlineData("PL 500 514 014 6", "PL 500 514 014 6")]
     [InlineData("VAT: PL 500 514 014 6", "VAT: PL 500 514 014 6")]
     [InlineData("NIP-PL 500 514 014 6", "NIP-PL 500 514 014 6")]
@@ -840,7 +1130,10 @@ public sealed class MaskingBoundariesTests
     [InlineData("NR(22) 123 45 67-12/28", "NR#-12/28")]
     [InlineData("tel+48 601 234 567", "tel#")]
     [InlineData("22 123 45 67-123", "22 123 45 67-123")]
-    public void Adjacent_grouped_phones_do_not_hide_each_other(string text, string expected)
+    public void Adjacent_grouped_phones_do_not_hide_each_other(string text, string expected) =>
+        CheckProtectedPhones(text, expected);
+
+    private static void CheckProtectedPhones(string text, string expected)
     {
         using var origin = new AiAuditContext("test-company", "test-user", "test-case").Use();
         using var session = new AiPseudonymizationSession();
