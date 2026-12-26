@@ -2,7 +2,7 @@
 
 Changes in behavior are listed even when no signature changed. Before 1.0 a minor version may contain breaking changes.
 
-## 0.2.1 (candidate, 2026-12-25)
+## 0.2.1 (candidate, 2026-12-26)
 
 - A durable run whose tool was stopped before it started, for example during the check of the write policy, can be resumed also when the runner has an execution journal. It used to end as `ToolExecutionUncertain`.
 - When a tool has ended or was stopped, an execution journal that does not answer holds a durable run for at most 10 seconds, or 20 when it is the journal of the tool itself. The run used to keep its lease without a limit. If the entry could not be closed in that time, a resumed run may still end as `ToolExecutionUncertain`.
@@ -25,6 +25,7 @@ Changes in behavior are listed even when no signature changed. Before 1.0 a mino
 - On a busy server `SpeechText.ToSpeakable`, which also prepares answers for speech synthesis, no longer ends with a `RegexMatchTimeoutException` for an ordinary text. A short pause of a thread also no longer rejects a good widget with `patternProperties` or breaks the check of a text in `AiPseudonymizationSession`.
 - `PiiMasker` now covers quoted passwords, compound setting names, truncated private keys and card or phone numbers next to dates, address numbers or postal codes. A card marker leaves a following time, amount or phone number intact even when phone masking is off.
 - `PiiMasker` recognizes adjacent grouped cards, a PESEL split after the date and grouped phones next to a label, a date or another number. It preserves a currency suffix on an amount and recognizes short uppercase suffixes on hyphenated codes labeled `SKU` or `Ref.`.
+- A label such as `tel.` or `phone:` lets `PiiMasker` recognize nine digits without separators or a grouped number followed by a note (`tel. 601 234 567-office`). Both `PiiMasker` and `AiPseudonymizationSession` check the values of common phone fields in JSON, including `tel`, `phone`, `phoneNumber`, `telefon` and `fax`, and the direct entries of phone arrays. `RestoreText` preserves the distinction between a number and a string of digits.
 - A comma in CSV or a slash after a verified grouped identifier no longer hides it from the masker. A phone number can follow a `.pl` domain or precede a price, quantity, date or postal code. Text in the next column no longer hides a card number.
 - Masked numeric identifiers stay valid in JSON and JSON Lines. In a protected document a bare number, boolean or null becomes a quoted marker. `RestoreText` restores its original type and spelling for whole values. A key, a quoted identifier or a marker inside a longer string stays text.
 - The case dictionary respects JSON field boundaries and decoded letters. A comma between array items is separate from the comma in a price. The protected cache distinguishes markers for numbers and strings.

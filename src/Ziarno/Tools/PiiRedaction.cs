@@ -21,7 +21,7 @@ public enum PiiKind
     /// <summary>Email address.</summary>
     Email = 3,
 
-    /// <summary>Phone number (international, or Polish in grouped or landline format).</summary>
+    /// <summary>An international number, a grouped Polish number, or nine digits after a phone or fax label.</summary>
     Phone = 4,
 
     /// <summary>Payment card number (13–19 digits with an IIN prefix and a Luhn checksum).</summary>
@@ -243,7 +243,7 @@ public static partial class PiiMasker
     /// </summary>
     public static PiiRedactionResult Mask(string? text, PiiMaskOptions options) => Mask(text, options, null);
 
-    internal static PiiRedactionResult Mask(string? text, PiiMaskOptions options, Func<PiiKind, string, string>? substitute, bool decodeJson = true)
+    internal static PiiRedactionResult Mask(string? text, PiiMaskOptions options, Func<PiiKind, string, string>? substitute, bool decodeJson = true, bool phoneField = false)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (string.IsNullOrEmpty(text))
@@ -260,16 +260,24 @@ public static partial class PiiMasker
 
         // Texts written in JSON with escape sequences are masked decoded: a number after "\n" has a letter right before it, and a hard space
         // inside a number is the six characters "\u00A0". Then the whole text as usual, so that pairs "field name: password" and JSON numbers are checked too.
-        var result = !decodeJson ? text : JsonEscapes.Replace(text, value =>
+        var result = !decodeJson ? text : JsonEscapes.MaskValues(text, MaskLiteral, options.Phone ? MaskNumber : null);
+
+        string MaskLiteral(string value, bool labeled)
         {
-            var inner = Mask(value, options, substitute);
+            var inner = Mask(value, options, substitute, phoneField: labeled);
             foreach (var (kind, count) in inner.CountsByKind)
             {
                 counts[kind] = counts.GetValueOrDefault(kind) + count;
             }
 
             return inner.RedactedText;
-        });
+        }
+
+        string MaskNumber(string value)
+        {
+            Increment(counts, PiiKind.Phone);
+            return substitute?.Invoke(PiiKind.Phone, value) ?? PhonePlaceholder;
+        }
 
         // 0. Structured credentials and secrets (PEM, passwords in URIs and connection strings, Authorization/x-api-key headers,
         //    key=value pairs and shorter cloud keys) BEFORE email and generic tokens, to keep the safe key and header names.
@@ -409,7 +417,10 @@ public static partial class PiiMasker
         if (options.Phone)
         {
             // Complete adjacent numbers are separate phones. Keep the original space between them.
-            result = AdjacentPhonePattern().ReplaceWithRetry(result, match =>
+            if (phoneField) result = PhoneFieldPattern().ReplaceWithRetry(result, MaskPhones);
+            result = AdjacentPhonePattern().ReplaceWithRetry(result, MaskPhones);
+
+            string MaskPhones(Match match)
             {
                 var phones = match.Groups["phone"].Captures;
                 var joined = new StringBuilder(match.Length);
@@ -419,7 +430,7 @@ public static partial class PiiMasker
                     var offset = part.Index - match.Index;
                     joined.Append(match.ValueSpan[from..offset]);
                     var number = part.Value;
-                    if (number[0] != '(' && char.IsAsciiDigit(number[2]) && !IsPlausiblePolishGroupedPhone(number))
+                    if (!match.Groups["labeled"].Success && number[0] != '(' && char.IsAsciiDigit(number[2]) && !IsPlausiblePolishGroupedPhone(number))
                     {
                         joined.Append(number);
                     }
@@ -431,7 +442,7 @@ public static partial class PiiMasker
                     from = offset + part.Length;
                 }
                 return joined.ToString();
-            });
+            }
         }
 
         // 7. PESEL in one piece or in groups of 6 and 5 or 3, 3, 3 and 2 digits.
@@ -1421,17 +1432,24 @@ public static partial class PiiMasker
     private const string DomesticPhone = @"(?<phone>[1-9]\d{2}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{3}"
         + @"|(?:\(0?[1-9]\d\)[ \u00A0\u202F\-]?|[1-9]\d[ \u00A0\u202F\-])\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2})";
 
-    private const string PhoneLabelEnd = @"(?<=\b(?:tel(?:efon(?:u)?)?|gsm|fax|faks)[.: \t\u00A0\u202F]{0,6})";
+    private const string PhoneLabelEnd = @"(?<=(?<!\w[-\u2010\u2011])\b(?:tel\.?|telefonu?|telephone|gsm|faxu?|faksu?|phone|mobile)[:= \t\u00A0\u202F]{0,6})";
+    // An explicit label distinguishes a phone from a nine-digit company ID or a round amount without a unit.
+    private const string LabeledNumber = @"(?:(?<phone>(?<!\w)[1-9][0-9]{8})(?:(?!\w)|(?=(?:wew|ext|nr)\b))|" + DomesticPhone + ")";
+    private const string DateAfterPhone = @"(?:0?[1-9]|[12]\d|3[01])[./](?:0?[1-9]|1[0-2])[./](?:19|20)\d{2}\b";
+    private const string PhoneRun = "(?<labeled>" + LabeledNumber + @"(?:[ \u00A0\u202F]" + LabeledNumber
+        + ")*)(?:" + BeforeNextGroup + @"(?!\d|-\d)" + AmountEnd
+        + @"|(?=[ \u00A0\u202F](?:" + DateAfterPhone + @"|\d{1,2}[.,]\d{1,2}(?!\d))))";
     private const string PhoneBeforeNumber = "(?:" + PhoneLabelEnd
         + @"|(?<![\dA-Za-z+\-])(?<!\d[ \u00A0\u202F])(?<!\b(?:kod|code|sku|id|ref|seria|symbol|nip|(?<!\.)pl|pesel)[ .:#\t\u00A0\u202F]{1,6}))"
         + DomesticPhone;
     private const string ShortNumberAfterPhone = PhoneBeforeNumber + @"(?=[ \u00A0\u202F]\d{1,2}(?!\d|[/\-]\d))";
-    private const string PhoneBeforeDetail = "(?:" + PhoneBeforeNumber + @"(?=[ \u00A0\u202F](?:\d{2}-\d{3}\b|"
-        + MonthYear + @"|(?:0?[1-9]|[12]\d|3[01])[./](?:0?[1-9]|1[0-2])[./](?:19|20)\d{2}\b"
-        + @"|\d{1,2}[.,]\d{1,2}" + QuantitySuffix + "))"
-        + "|" + PhoneLabelEnd + DomesticPhone + @"(?=[ \u00A0\u202F]\d{1,2}[.,]\d{1,2}(?!\d)))";
+    private const string PhoneBeforeDetail = PhoneBeforeNumber + @"(?=[ \u00A0\u202F](?:\d{2}-\d{3}\b|"
+        + MonthYear + "|" + DateAfterPhone + @"|\d{1,2}[.,]\d{1,2}" + QuantitySuffix + "))";
 
-    [GeneratedRegex(@"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")"
+    [GeneratedRegex(@"\A\s*" + PhoneRun, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex PhoneFieldPattern();
+
+    [GeneratedRegex(PhoneLabelEnd + PhoneRun + "|" + @"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")"
         + @"(?:(?<!\d[ \u00A0\u202F])|(?=\(|[1-9]\d{2}-\d{3}-|[1-9]\d-\d{3}-\d{2}-))"
         + DomesticPhone + @"(?:[ \u00A0\u202F]" + DomesticPhone + ")+" + BeforeNextGroup + PhoneEnd + AmountEnd
         + "|" + PhoneBeforeDetail,
