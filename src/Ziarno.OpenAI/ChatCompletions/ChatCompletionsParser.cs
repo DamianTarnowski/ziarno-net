@@ -700,9 +700,17 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
         var known = id is null ? null : SlotOf(id);
         if (served is not { } number)
         {
-            if (known is not null || id is not null)
+            if (known is not null)
             {
-                return known ?? (name is null ? Single(c => c.Id is null) : Open(repeated: _calls.TryGetValue(_lastCall, out var before) && before.Name == name));
+                return known;
+            }
+
+            if (id is not null)
+            {
+                // An open call without an id gets it with this fragment, also when the fragment repeats its name.
+                return name is null ? Single(c => c.Id is null)
+                    : _calls.Values.Any(c => c.Id is null && c.IsOpen && c.Name == name) ? Single(c => c.Id is null && c.IsOpen && c.Name == name)
+                    : Open(repeated: _calls.TryGetValue(_lastCall, out var before) && !before.IsOpen && before.Name == name);
             }
 
             // Without index and id (some servers) a name after complete arguments opens a new call, unless an open call has the same name, and
@@ -747,6 +755,11 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
 
         if (slot is { } bound)
         {
+            if (!_callSlots.ContainsKey(number) && _calls.TryGetValue(bound, out var numbered))
+            {
+                numbered.Repeated = false;   // an index of its own: a separate call
+            }
+
             _callSlots[number] = bound;
         }
 
@@ -843,8 +856,8 @@ internal sealed class ChatCompletionsStreamState(string provider, string model, 
 
     private sealed class ToolCallBuilder
     {
-        /// <summary>Opened after the previous call (under its index, or without one) with the same name.</summary>
-        public bool Repeated { get; init; }
+        /// <summary>Opened after the complete arguments of the previous call (under its index, or without one) with the same name.</summary>
+        public bool Repeated { get; set; }
 
         public string? Id { get; set; }
 

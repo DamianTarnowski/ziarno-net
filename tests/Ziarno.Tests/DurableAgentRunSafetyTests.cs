@@ -181,10 +181,13 @@ public sealed class DurableAgentRunSafetyTests
         Assert.Equal((AgentRunStatus.Completed, 1), (resumed.Run.Status, writes));
     }
 
-    /// <summary>The application stopped during the check of the write policy that comes right before a write.</summary>
-    [Fact]
-    public async Task Write_runs_after_a_stop_during_the_check_of_the_write_policy()
+    /// <summary>The application stopped during the check of the write policy that comes right before a write. The journal of the runner frees its entry.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Write_runs_after_a_stop_during_the_check_of_the_write_policy(bool runnerJournal)
     {
+        var journal = runnerJournal ? new InMemoryToolExecutionJournal() : null;
         var store = new InMemoryAgentRunStore();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var writes = 0;
@@ -200,7 +203,7 @@ public sealed class DurableAgentRunSafetyTests
                 return ValueTask.FromResult<ToolWritePolicySnapshot?>(new(ToolWriteMode.AutoExecute, "v1"));
             },
         };
-        DurableAgentRunner Worker() => new(Client(host), store, new Toolbox().Write(WriteFunction(() => writes++), trusted: true));
+        DurableAgentRunner Worker() => new(Client(host), store, new Toolbox().Write(WriteFunction(() => writes++), trusted: true), toolJournal: journal);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Worker().StartOrResumeAsync(request, stop.Token));
         Assert.Equal(0, writes);
@@ -209,6 +212,43 @@ public sealed class DurableAgentRunSafetyTests
             request with { WritePolicyVerifierAsync = static (_, _) => ValueTask.FromResult<ToolWritePolicySnapshot?>(new(ToolWriteMode.AutoExecute, "v1")) }, Ct);
 
         Assert.Equal((AgentRunStatus.Completed, 1), (resumed.Run.Status, writes));
+    }
+
+    /// <summary>A journal that does not answer must not keep the run: its lease would be renewed, and no other worker could go on with it.</summary>
+    [Fact]
+    public async Task Journal_that_does_not_answer_does_not_hold_a_stopped_run()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await using var provider = new FaultyProvider(Recorded(WriteCall));
+        using var host = Host(provider);
+        var request = Request(ToolWriteMode.AutoExecute) with
+        {
+            WritePolicyVerifierAsync = (_, ct) =>
+            {
+                stop.Cancel();
+                ct.ThrowIfCancellationRequested();
+                return ValueTask.FromResult<ToolWritePolicySnapshot?>(null);
+            },
+        };
+        var journal = new PlainJournal(new InMemoryToolExecutionJournal()) { HangOnRelease = true };
+        var runner = new DurableAgentRunner(Client(host), new InMemoryAgentRunStore(), new Toolbox().Write(WriteFunction(() => { }), trusted: true), toolJournal: journal);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.StartOrResumeAsync(request, stop.Token)).WaitAsync(TimeSpan.FromSeconds(60), Ct);
+    }
+
+    /// <summary>The write has run and its result is in the checkpoint, so the run goes on without the journal.</summary>
+    [Fact]
+    public async Task Journal_that_does_not_answer_does_not_hold_a_run_after_a_write()
+    {
+        var writes = 0;
+        await using var provider = new FaultyProvider(Recorded(WriteCall), Recorded(FinalText));
+        using var host = Host(provider);
+        var journal = new PlainJournal(new InMemoryToolExecutionJournal()) { HangOnComplete = true };
+        var runner = new DurableAgentRunner(Client(host), new InMemoryAgentRunStore(), new Toolbox().Write(WriteFunction(() => writes++), trusted: true), toolJournal: journal);
+
+        var result = await runner.StartOrResumeAsync(Request(ToolWriteMode.AutoExecute), Ct).WaitAsync(TimeSpan.FromSeconds(60), Ct);
+
+        Assert.Equal((AgentRunStatus.Completed, 1), (result.Run.Status, writes));
     }
 
     private sealed class StopAfterMarkStore(IAgentRunStore inner, CancellationTokenSource stop) : DelegatingAgentRunStore(inner)
@@ -686,6 +726,12 @@ public sealed class DurableAgentRunSafetyTests
         /// <summary>What happens at a failed claim, for example the application stops.</summary>
         public Action? OnFailedClaim { get; init; }
 
+        /// <summary>The database does not answer when an entry is withdrawn.</summary>
+        public bool HangOnRelease { get; init; }
+
+        /// <summary>The database does not answer when a result is saved.</summary>
+        public bool HangOnComplete { get; init; }
+
         /// <summary>What happens when a claim has been stored and the answer has not come back yet.</summary>
         public Action? OnClaimed { get; init; }
 
@@ -703,9 +749,19 @@ public sealed class DurableAgentRunSafetyTests
             throw new IOException("The connection to the database broke.");
         }
 
-        public Task<bool> ReleaseAsync(string tenant, string id, Guid fence, CancellationToken ct = default) => inner.ReleaseAsync(tenant, id, fence, ct);
+        public async Task<bool> ReleaseAsync(string tenant, string id, Guid fence, CancellationToken ct = default)
+        {
+            if (HangOnRelease) await Task.Delay(Timeout.Infinite, ct);
+            return await inner.ReleaseAsync(tenant, id, fence, ct);
+        }
+
         public Task<ToolExecutionClaim> ClaimUndoAsync(string tenant, string id, string? actor, TimeSpan lease, CancellationToken ct = default) => inner.ClaimUndoAsync(tenant, id, actor, lease, ct);
-        public Task CompleteAsync(string tenant, string id, Guid fence, ToolStoredResult result, CancellationToken ct = default) => inner.CompleteAsync(tenant, id, fence, result, ct);
+        public async Task CompleteAsync(string tenant, string id, Guid fence, ToolStoredResult result, CancellationToken ct = default)
+        {
+            if (HangOnComplete) await Task.Delay(Timeout.Infinite, ct);
+            await inner.CompleteAsync(tenant, id, fence, result, ct);
+        }
+
         public Task MarkUncertainAsync(string tenant, string id, Guid fence, ToolExecutionFailure failure, CancellationToken ct = default) => inner.MarkUncertainAsync(tenant, id, fence, failure, ct);
         public Task<ToolExecutionSnapshot?> GetAsync(string tenant, string id, CancellationToken ct = default) => inner.GetAsync(tenant, id, ct);
         public Task<IReadOnlyList<ToolExecutionEvent>> GetEventsAsync(string tenant, string id, CancellationToken ct = default) => inner.GetEventsAsync(tenant, id, ct);

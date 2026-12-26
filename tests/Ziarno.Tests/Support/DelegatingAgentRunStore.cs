@@ -11,7 +11,7 @@ internal abstract class DelegatingAgentRunStore(IAgentRunStore inner) : IAgentRu
     public virtual Task<AgentRunCreateResult> CreateOrGetAsync(AgentRunCreateRequest request, CancellationToken cancellationToken = default) =>
         inner.CreateOrGetAsync(request, cancellationToken);
 
-    public Task<AgentRunRecord?> GetAsync(string tenant, string runId, CancellationToken cancellationToken = default) =>
+    public virtual Task<AgentRunRecord?> GetAsync(string tenant, string runId, CancellationToken cancellationToken = default) =>
         inner.GetAsync(tenant, runId, cancellationToken);
 
     public Task<AgentRunLease?> TryAcquireLeaseAsync(string tenant, string runId, string leaseOwner, TimeSpan leaseDuration, CancellationToken cancellationToken = default) =>

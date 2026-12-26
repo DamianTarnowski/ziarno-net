@@ -95,6 +95,29 @@ public sealed class AnswerVerifierNotationTests
         Assert.Equal(["1346"], Unsupported("There are 1346 users.", source));
     }
 
+    /// <summary>
+    /// The source has a loss of 1200. A plus in front of the amount contradicts it, even when the answer says „rabat” about another amount.
+    /// Without a plus, or with the word about this amount, there is no warning.
+    /// </summary>
+    [Theory]
+    [InlineData("Wynik: +1200,00 zł.", false)]
+    [InlineData("Rabat wyniósł 50,00 zł, a wynik: +1200,00 zł.", false)]
+    [InlineData("Rabat wyniósł 50,00 zł. Wynik: +1200,00 zł.", false)]
+    [InlineData("Wynik: +1200,00 zł, po rabacie 50,00 zł.", false)]
+    [InlineData("Rabat 50,00 zł; wynik **+ 1200,00 zł**.", false)]
+    [InlineData("Rabat wyniósł 50,00 zł, a wynik: -1200,00 zł.", true)]
+    [InlineData("Rabat wyniósł 50,00 zł, a strata wyniosła 1200,00 zł.", true)]
+    [InlineData("Rabat wyniósł 50,00 zł, a wynik 1200,00 zł.", true)]
+    [InlineData("Zwrot, zgodnie z fakturą 15/2026: +1200,00 zł.", true)]
+    [InlineData("Dostaniesz +1200,00 zł zwrotu, a rabat to 50,00 zł.", true)]
+    [InlineData("Na konto wpłynie +1200,00 zł, czyli zwrot.", true)]
+    public void Plus_is_judged_by_the_words_about_its_own_amount(string answer, bool supported)
+    {
+        var check = AnswerVerifier.Verify(answer, ["Faktura 15/2026. Rabat: 50,00 zł. Wynik: -1200,00 zł."]);
+
+        Assert.Equal(supported, Assert.Single(check.Claims, c => c.Text.Contains("1200", StringComparison.Ordinal)).Supported);
+    }
+
     [Fact]
     public void Tool_result_is_checked_as_the_text_that_the_model_got()
     {

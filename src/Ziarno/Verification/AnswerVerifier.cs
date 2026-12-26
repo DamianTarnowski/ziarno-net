@@ -605,6 +605,11 @@ public static partial class AnswerVerifier
                 var (first, last) = SentenceRange(sentences, span.Start, end);
                 var from = Math.Max(first.Start, span.Start - 200);
                 var to = Math.Min(last.Start + last.Length, end + 200);
+                if (HasPlus(masked, span))
+                {
+                    (from, to) = OwnClause(masked, span, from, to);   // "Rabat wyniósł 50,00 zł, a wynik: +1200,00 zł": the discount belongs to another amount
+                }
+
                 return SaysNegative(masked.AsSpan(from, span.Start - from)) || (to > end && SaysNegative(masked.AsSpan(end, to - end)))
                     || Contains(negativeLines ??= LinesUnderNegativeHeading(masked), span.Start);
             }
@@ -1911,6 +1916,51 @@ public static partial class AnswerVerifier
             || InAccountingBracket(text, span);
     }
 
+    /// <summary>Whether the number has an explicit plus ("+1200", "+ 1 200 zł", "+$120") and is not a part of a sum ("100 + 20").</summary>
+    private static bool HasPlus(string text, Span span)
+    {
+        var from = Math.Max(0, span.Start - 40);
+        var before = text.AsSpan(from, span.Start - from);
+        foreach (var sign in PlusAtEnd().EnumerateMatches(before))
+        {
+            return !NumberBeforeDash().IsMatch(before[..sign.Index]);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The part of the sentence about this number. It ends at a comma or a semicolon followed by a space when another amount stands beyond it, seen
+    /// from the number. Without another amount the word may be about this one ("Zwrot, zgodnie z umową: +120,00 zł").
+    /// </summary>
+    private static (int From, int To) OwnClause(string text, Span span, int from, int to)
+    {
+        var end = span.Start + span.Length;
+        var amounts = Numbers(text[from..to]).Where(n => n.DecimalPlaces == 2 || n.CurrencyStart >= 0 || CurrencyAtStart().IsMatch(text.AsSpan(from + n.Start + n.Span.Length)))
+            .Select(n => from + n.Start).ToList();
+        for (var i = span.Start - 1; i > from; i--)
+        {
+            if (IsBoundary(i) && amounts.Any(a => a < i))
+            {
+                from = i + 1;
+                break;
+            }
+        }
+
+        for (var i = end; i < to; i++)
+        {
+            if (IsBoundary(i) && amounts.Any(a => a > i))
+            {
+                to = i;
+                break;
+            }
+        }
+
+        return (from, to);
+
+        bool IsBoundary(int index) => text[index] is ',' or ';' && index + 1 < text.Length && char.IsWhiteSpace(text[index + 1]);
+    }
+
     /// <summary>Whether the dash before the number only marks a list item: „- 120,00 zł” at the start of a line, or one of <paramref name="listDashes"/>.</summary>
     private static bool IsListMarker(string text, int start, HashSet<int> listDashes)
     {
@@ -2168,6 +2218,9 @@ public static partial class AnswerVerifier
 
     [GeneratedRegex(@"[-\u2010\u2011\u2013\u2212](?<gap>[ \t\u00A0\u202F]*)(?<currency>" + SignedCurrency + @"[ \t\u00A0\u202F]*)?\z")]
     private static partial Regex SignBefore();
+
+    [GeneratedRegex(@"\+[ \u00A0\u202F]?(?:" + SignedCurrency + @"[ \u00A0\u202F]*)?[*_]*\z")]
+    private static partial Regex PlusAtEnd();
 
     [GeneratedRegex(@"(?<!\p{L})" + SignedCurrency + @"[ \t\u00A0\u202F]*\z")]
     private static partial Regex CurrencyAtEnd();

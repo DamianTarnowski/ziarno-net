@@ -45,6 +45,10 @@ internal static partial class AnthropicRequest
             throw new InvalidOperationException($"{settings.ProviderName}: ChatOptions.ModelId (the Claude model name) is missing.");
         }
 
+        var overrides = RawRequest.Read(options, client, settings.ProviderName, model, new JsonObject { ["model"] = model }, stream);
+        var serverTools = overrides?["tools"] is { } rawTools
+            ? rawTools is JsonArray list && list.Any(t => Str(t?["type"]) is { } type && type != "custom")
+            : options?.Tools?.Any(static t => t is HostedWebSearchTool) == true;
         var system = new List<string>();
         var instructionsPart = -1;
         HashSet<int>? systemBreaks = null;   // system parts with a cache breakpoint (ZiarnoKeys.CacheBreakpoint on TextContent)
@@ -93,7 +97,7 @@ internal static partial class AnthropicRequest
         }
 
         toolChanges?.Flush(turns);
-        RemoveUnfinished(turns);
+        RemoveUnfinished(turns, serverTools);
 
         if (ShouldCacheConversationPrefix(options))
         {
@@ -211,7 +215,7 @@ internal static partial class AnthropicRequest
             }
         }
 
-        if (RawRequest.Read(options, client, settings.ProviderName, model, body, stream) is { } overrides)
+        if (overrides is not null)
         {
             foreach (var (key, value) in overrides)
             {
@@ -259,10 +263,12 @@ internal static partial class AnthropicRequest
     }
 
     /// <summary>
-    /// A search cut off before its result (<c>server_tool_use</c> without a result block) may only be the last turn, which the provider then
-    /// continues; before another message the API refuses it.
+    /// A search without its result block may only be the last turn, which the provider then continues, or wait for the results of the tools that the
+    /// application runs: the provider runs it when it gets a message with these results alone, and its result stands at the beginning of the next
+    /// answer. Before any other message the API refuses such a search. It also refuses what is left of a search when a part of it is missing: a
+    /// result without its search, or a search without the code that ran it.
     /// </summary>
-    private static void RemoveUnfinished(JsonArray turns)
+    private static void RemoveUnfinished(JsonArray turns, bool serverTools)
     {
         for (var i = turns.Count - 2; i >= 0; i--)
         {
@@ -271,14 +277,50 @@ internal static partial class AnthropicRequest
                 continue;
             }
 
-            var answered = content.Select(b => Str(b?["tool_use_id"])).ToHashSet(StringComparer.Ordinal);
-            var unfinished = content.Where(b => Str(b?["type"]) == "server_tool_use" && !answered.Contains(Str(b?["id"]))).ToList();
-            if (unfinished.Count == 0)
+            if (serverTools && i == turns.Count - 2 && OnlyToolResults(turns[^1]))
             {
                 continue;
             }
 
-            unfinished.ForEach(b => content.Remove(b));
+            var searches = content.Where(b => Str(b?["type"]) == "server_tool_use").ToList();
+            if (searches.Count == 0)
+            {
+                continue;
+            }
+
+            var answered = turns.Skip(i).TakeWhile(t => Str(t?["role"]) != "user" || OnlyToolResults(t))
+                .SelectMany(t => t?["content"] as JsonArray ?? []).Select(b => Str(b?["tool_use_id"])).ToHashSet(StringComparer.Ordinal);
+            Remove(i, content, [.. searches.Where(b => !answered.Contains(Str(b?["id"])))]);
+        }
+
+        // A part is missing after the loop above, or when the application changed its message, which is then built from its text and calls alone.
+        for (var changed = true; changed;)
+        {
+            changed = false;
+            var known = turns.SelectMany(t => t?["content"] as JsonArray ?? []).Select(b => Str(b?["id"])).ToHashSet(StringComparer.Ordinal);
+            for (var i = turns.Count - 1; i >= 0; i--)
+            {
+                if (Str(turns[i]?["role"]) == "assistant" && turns[i]?["content"] is JsonArray content)
+                {
+                    List<JsonNode?> left = [.. content.Where(b => Str(b?["type"]) != "tool_use"
+                        && ((Str(b?["tool_use_id"]) is { } search && !known.Contains(search)) || (Str(b?["caller"]?["tool_id"]) is { } code && !known.Contains(code))))];
+                    Remove(i, content, left);
+                    changed |= left.Count > 0;   // the result of a search that has just gone
+                }
+            }
+        }
+
+        static bool OnlyToolResults(JsonNode? turn) =>
+            Str(turn?["role"]) == "user" && turn?["content"] is JsonArray content && content.All(b => Str(b?["type"]) == "tool_result");
+
+        void Remove(int i, JsonArray content, List<JsonNode?> blocks)
+        {
+            if (blocks.Count == 0)
+            {
+                return;
+            }
+
+            blocks.ForEach(b => content.Remove(b));
             while (content.Count > 0 && (Str(content[^1]?["type"]) is "thinking" or "redacted_thinking"
                 || (Str(content[^1]?["type"]) == "text" && string.IsNullOrWhiteSpace(Str(content[^1]?["text"])))))
             {
@@ -287,7 +329,7 @@ internal static partial class AnthropicRequest
 
             if (content.Count > 0)
             {
-                continue;
+                return;
             }
 
             turns.RemoveAt(i);
@@ -295,7 +337,7 @@ internal static partial class AnthropicRequest
             // Two user turns in a row are one. A change of the tools between them goes after both, in front of the answer that comes next.
             var changed = i > 0 && Str(turns[i - 1]?["role"]) == "system";
             var question = changed ? i - 2 : i - 1;
-            if (question >= 0 && Str(turns[question]?["role"]) == "user" && Str(turns[i]?["role"]) == "user")
+            if (question >= 0 && i < turns.Count && Str(turns[question]?["role"]) == "user" && Str(turns[i]?["role"]) == "user")
             {
                 Join(turns, question, i);
                 if (changed && i < turns.Count && Str(turns[i]?["role"]) == "system")

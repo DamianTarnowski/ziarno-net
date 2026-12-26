@@ -22,3 +22,16 @@ internal static class FinishedResponse
     public static RealtimeServerMessage? In(RealtimeServerMessage message) =>
         message.Type == Type ? message.RawRepresentation as RealtimeServerMessage : null;
 }
+
+/// <summary>
+/// Messages that a closed provider session has received and nobody has read: they may carry paid usage. The Gemini Live session reports them,
+/// because the usage of an interrupted answer comes only with the end of that answer; in OpenAI the cost always comes first out of its frame, so nothing
+/// is left once the conversation runs. The stream is not read again, because the session of another provider could replay the whole conversation or never end.
+/// </summary>
+internal static class UnreadMessages
+{
+    public const string Key = "ziarno.unread_messages";
+
+    public static IReadOnlyList<RealtimeServerMessage> TakeFrom(IRealtimeClientSession closed) =>
+        closed.GetService(typeof(Func<IReadOnlyList<RealtimeServerMessage>>), Key) is Func<IReadOnlyList<RealtimeServerMessage>> take ? take() : [];
+}

@@ -532,7 +532,7 @@ public static partial class PiiMasker
         var result = Iban().Replace(JsonEscapes.Replace(text, Mask), AccountPlaceholder);
         result = Nrb().Replace(result, AccountPlaceholder);
         result = Pesel().Replace(result, PeselPlaceholder);
-        return Token().Replace(result, TokenPlaceholder);
+        return QuoteJsonPlaceholders(text, Token().Replace(result, TokenPlaceholder));
     }
 
     // IBAN with at least 3 full groups (PL + 26 digits, and foreign ones); an EU VAT number such as "PL1234567890" does not match.

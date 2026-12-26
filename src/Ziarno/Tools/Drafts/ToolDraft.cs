@@ -149,6 +149,32 @@ public interface IRejectableToolDraftStore : IToolDraftStore
         ToolDraftResource resource,
         string id,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Rejects a draft only when the store still holds the version with the hash <paramref name="approvalHash"/>
+    /// (<see cref="ToolDraft.ApprovalHash"/> of the version shown to the user). <c>false</c> means that nothing was rejected: the draft is missing or
+    /// already rejected, its execution has started, or another proposal is stored under this identifier and still waits for a decision.
+    /// <para>
+    /// The comparison and the rejection are meant to be one atomic step (in a database: one conditional UPDATE by the hash saved with the draft).
+    /// The default implementation takes two steps: it loads the draft, compares the hash and calls the rejection without a version. That protects a
+    /// version saved before the load, but not one that reaches the store between the load and the rejection. A store in which a draft can be replaced
+    /// from another session should have its own implementation.
+    /// </para>
+    /// </summary>
+    async ValueTask<bool> RejectAsync(
+        string tenant,
+        string actor,
+        ToolDraftResource resource,
+        string id,
+        string approvalHash,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(approvalHash);
+        var current = await LoadAsync(tenant, actor, resource, id, ct).ConfigureAwait(false);
+        return current is not null
+            && current.ApprovalHash == approvalHash
+            && await RejectAsync(tenant, actor, resource, id, ct).ConfigureAwait(false);
+    }
 }
 
 /// <summary>
@@ -414,13 +440,17 @@ public sealed class InMemoryToolDraftStore : IRejectableToolDraftStore, IStartab
     /// and the rejected draft cannot be executed by <see cref="Toolbox.ExecuteDraftAsync"/>. Returns <c>false</c> when the draft is missing
     /// or already rejected, and when its execution has started: the write may already be running.
     /// </summary>
-    public bool TryReject(string tenant, string actor, ToolDraftResource resource, string id)
+    public bool TryReject(string tenant, string actor, ToolDraftResource resource, string id) =>
+        TryRejectCore(tenant, actor, resource, id, approvalHash: null);
+
+    private bool TryRejectCore(string tenant, string actor, ToolDraftResource resource, string id, string? approvalHash)
     {
         var key = CheckedKey(tenant, actor, resource, id);
         lock (_sync)
         {
             PurgeIfDueLocked();
-            if (!_drafts.TryGetValue(key, out var existing) || existing.Rejected || (existing.ExecutedAt ?? existing.StartedAt) is not null)
+            if (!_drafts.TryGetValue(key, out var existing) || existing.Rejected || (existing.ExecutedAt ?? existing.StartedAt) is not null
+                || (approvalHash is not null && existing.Draft.ApprovalHash != approvalHash))
             {
                 return false;
             }
@@ -439,6 +469,20 @@ public sealed class InMemoryToolDraftStore : IRejectableToolDraftStore, IStartab
     {
         ct.ThrowIfCancellationRequested();
         return ValueTask.FromResult(TryReject(tenant, actor, resource, id));
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<bool> RejectAsync(
+        string tenant,
+        string actor,
+        ToolDraftResource resource,
+        string id,
+        string approvalHash,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(approvalHash);
+        ct.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(TryRejectCore(tenant, actor, resource, id, approvalHash));
     }
 
     /// <inheritdoc/>

@@ -209,8 +209,16 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
     private string? _startedResponse = "";   // id of the last response whose start was handed over; null when it had none
     private int _disposed;
     private RealtimeServerMessage? _settled;   // the end of a response settled ahead of its calls and not handed over yet
-    private int _reading;   // a reader is between asking for a message and settling it; the open reservation is then its to settle
-    private volatile bool _ended;
+    private bool _settledLate;   // the session had already ended by then, so the calls of that response must not run
+    private int _readers;   // open message streams; whoever ends last settles the rest of a closed session
+    private int _finished;
+    private decimal _owed;   // cost after the end of the session, settled together in FinishAsync
+
+    /// <summary>
+    /// A limit has ended the session or the application has closed it. Read from those two facts and not kept as a third one, so nobody can see
+    /// an ended session without its reason.
+    /// </summary>
+    private bool Ended => Volatile.Read(ref _end) is not null || Volatile.Read(ref _disposed) == 1;
 
     public ZiarnoRealtimeSession(
         IRealtimeClientSession inner,
@@ -288,7 +296,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
     public Task SendAsync(RealtimeClientMessage message, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
-        if (_ended || _deadline.IsCancellationRequested)
+        if (Ended || _deadline.IsCancellationRequested)
         {
             // Session ended by a limit: microphone audio is not sent on (and costs nothing); the application gets the reason in the stream.
             return Task.CompletedTask;
@@ -392,21 +400,22 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _deadline.Token);
         var enumerator = _inner.GetStreamingResponseAsync(linked.Token).GetAsyncEnumerator(linked.Token);
+        Interlocked.Increment(ref _readers);
         try
         {
             while (await ReadAsync(enumerator, cancellationToken).ConfigureAwait(false) is { } message)
             {
-                if (FinishedResponse.In(message) is { } finished)
+                if (FinishedResponse.In(message) is not null)
                 {
-                    _settled = finished;
                     continue;
                 }
 
-                yield return message;
                 if (ReferenceEquals(message, _settled))
                 {
-                    _settled = null;
+                    _settled = null;   // before the consumer gets it: the consumer may stop reading exactly here
                 }
+
+                yield return message;
 
                 // After a limit the consumer still gets the rest of the response that was already paid for.
                 if (Volatile.Read(ref _end) is not null && _settled is null)
@@ -426,6 +435,13 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
                 // The provider stream was interrupted by a limit; an error while closing it must not lose the reason the session ended.
                 LogDisposeFailed(_logger, _route.Task, ex.Message);
             }
+            finally
+            {
+                if (Interlocked.Decrement(ref _readers) == 0 && (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _end) is not null))
+                {
+                    await FinishAsync().ConfigureAwait(false);
+                }
+            }
         }
 
         if (Volatile.Read(ref _end) is { } ended)
@@ -441,46 +457,127 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
     /// </summary>
     private async Task<RealtimeServerMessage?> ReadAsync(IAsyncEnumerator<RealtimeServerMessage> enumerator, CancellationToken cancellationToken)
     {
-        Interlocked.Increment(ref _reading);
+        if (Volatile.Read(ref _disposed) == 1 || !await NextAsync(enumerator, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var message = enumerator.Current;
+        if (message is ErrorRealtimeServerMessage { OriginatingMessageId: { } refused })
+        {
+            ForgetUpdate(refused);
+        }
+
+        var (reason, detail) = await AccountOnceAsync(message).ConfigureAwait(false);
+        if (reason is { } why)
+        {
+            await EndAsync(why, detail!).ConfigureAwait(false);
+        }
+
+        // The conversation ended during the receive: a tool must not start any more, unless its response was settled before the limit.
+        return Volatile.Read(ref _disposed) == 1
+            || (Ended && (_settled is null || _settledLate) && message is ResponseOutputItemRealtimeServerMessage { Item: { } item } && HasCall(item))
+            ? null
+            : message;
+    }
+
+    /// <summary>Settles a message, or the response it announces; the end of a response that was already settled with its announcement is skipped.</summary>
+    private async Task<(RealtimeEndReason?, string?)> AccountOnceAsync(RealtimeServerMessage message)
+    {
+        if (ReferenceEquals(message, _settled))
+        {
+            return (null, null);
+        }
+
+        if (FinishedResponse.In(message) is not { } finished)
+        {
+            return await AccountAsync(message).ConfigureAwait(false);
+        }
+
+        if (finished is ResponseCreatedRealtimeServerMessage { ResponseId: { } id } && _startedResponse is { } started && id != started)
+        {
+            _responseStarted = _time.GetTimestamp();   // its start is behind the announcement, in the same batch
+        }
+
+        _settled = finished;   // before the accounting: after an error there, this response is still queued and must not be charged again
+        _settledLate = true;
+        var end = await AccountAsync(finished).ConfigureAwait(false);
+        _settledLate = Ended;   // another limit or the application may have ended the session in the meantime
+        return end;
+    }
+
+    /// <summary>
+    /// The end of a closed session, once: charges what the provider has sent and nobody has read any more (for example the usage of an answer
+    /// interrupted halfway), and only then settles the last reservation and ends the trace. <see cref="DisposeAsync"/> does not wait for a
+    /// reader, because the application may close the session from inside its loop.
+    /// </summary>
+    private async Task FinishAsync()
+    {
+        await CloseAsync().ConfigureAwait(false);
+        if (Interlocked.Exchange(ref _finished, 1) == 1)
+        {
+            return;
+        }
+
+        IReadOnlyList<RealtimeServerMessage> unread = [];
         try
         {
-            if (Volatile.Read(ref _disposed) == 1 || !await NextAsync(enumerator, cancellationToken).ConfigureAwait(false))
-            {
-                return null;
-            }
-
-            var message = enumerator.Current;
-            if (message is ErrorRealtimeServerMessage { OriginatingMessageId: { } refused })
-            {
-                ForgetUpdate(refused);
-            }
-
-            if (!ReferenceEquals(message, _settled))
-            {
-                var finished = FinishedResponse.In(message);
-                if (finished is ResponseCreatedRealtimeServerMessage { ResponseId: { } id } && _startedResponse is { } started && id != started)
-                {
-                    _responseStarted = _time.GetTimestamp();   // its start is behind the announcement, in the same batch
-                }
-
-                var (reason, detail) = await AccountAsync(finished ?? message).ConfigureAwait(false);
-                if (reason is { } why)
-                {
-                    await EndAsync(why, detail!).ConfigureAwait(false);
-                }
-            }
-
-            return message;
+            unread = UnreadMessages.TakeFrom(_inner);
         }
-        finally
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            Interlocked.Decrement(ref _reading);
-            if (Volatile.Read(ref _disposed) == 1)
+            LogDisposeFailed(_logger, _route.Task, ex.Message);   // the session of another provider may refuse any question once it is closed
+        }
+
+        foreach (var message in unread)
+        {
+            try
             {
-                await ReleaseReservationAsync().ConfigureAwait(false);   // DisposeAsync left the reservation to this reader
+                await AccountOnceAsync(message).ConfigureAwait(false);
             }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogDisposeFailed(_logger, _route.Task, ex.Message);   // the other costs, the reservation and the trace still have to be finished
+            }
+        }
+
+        var open = Interlocked.Exchange(ref _reservation, null);
+        if (open is null && _owed > 0 && _budget is not null)
+        {
+            try
+            {
+                // The response that ended the session took the last reservation, and more costs were waiting behind it.
+                open = await ReserveAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogDisposeFailed(_logger, _route.Task, ex.Message);
+            }
+        }
+
+        if (open is not null)
+        {
+            await BudgetGuard.SettleAsync(_budget!, open, _owed, _logger).ConfigureAwait(false);
+        }
+
+        if (_activity is not null)
+        {
+            // The trace covers this session, not the whole conversation; otherwise the sum of the traces would count the earlier part twice.
+            _activity.SetTag("ziarno.cost", (double)(_info.Cost - _carried.Cost));
+            _activity.SetTag("ziarno.responses", _info.Responses - _carried.Responses);
+            _activity.SetTag("ziarno.turns", _info.Turns - _carried.Turns);
+            _activity.RecordUsage(_info.InputTokens - _carried.Input, _info.OutputTokens - _carried.Output, _info.Model);
+            if (Volatile.Read(ref _end) is { } end)
+            {
+                _activity.SetTag("ziarno.end_reason", end.Reason.ToString());
+            }
+
+            _activity.Dispose();
         }
     }
+
+    private ValueTask<BudgetReservation?> ReserveAsync() => BudgetGuard.ReserveVoiceAsync(
+        _budget!, _payer, requireSubject: false, "Voice session", _route.Task, _candidate, CancellationToken.None);
 
     /// <summary>The next provider message; false when the provider closed the stream or the time limit did.</summary>
     private async Task<bool> NextAsync(IAsyncEnumerator<RealtimeServerMessage> enumerator, CancellationToken cancellationToken)
@@ -517,7 +614,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
 
     /// <summary>
     /// Ends the session on a Ziarno limit, once: nothing more is sent, the reason is recorded and the provider connection is closed, so the
-    /// response in progress adds no more tokens. The open reservation stays for <see cref="DisposeAsync"/> or the accounting in progress.
+    /// response in progress adds no more tokens. The open reservation stays for <see cref="FinishAsync"/> or the accounting in progress.
     /// </summary>
     private async Task EndAsync(RealtimeEndReason reason, string detail)
     {
@@ -532,9 +629,7 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
 
         if (Interlocked.CompareExchange(ref _end, message, null) is null)
         {
-            _ended = true;
             _info.EndReason = reason;
-            _activity?.SetTag("ziarno.end_reason", reason.ToString());
             LogEnded(_logger, _route.Task, _candidate.ModelAlias, reason, detail, _info.Cost);
         }
 
@@ -660,11 +755,22 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
             }
         }
 
-        // A session closed at the same time leaves the reservation to its reader, so a paid response is never settled at zero.
-        var open = Interlocked.Exchange(ref _reservation, null);
         var total = _info.Add(cost ?? 0, operation == "realtime", record.InputTokens, record.OutputTokens);
-        var overLimit = _route.MaxSessionCost is { } max && total >= max;
-        if (open is not null)
+        var end = turnEnded ? CountTurn() : (null, null);   // the turn counts also when the cost ends the conversation
+        if (_route.MaxSessionCost is { } max && total >= max)
+        {
+            end = (RealtimeEndReason.MaxCost,
+                (ZiarnoTexts.Polish
+                    ? $"Koszt sesji {total:0.######} {_info.Currency ?? "USD"} osiągnął limit {_route.MaxSessionCost:0.######} zadania „{_route.Task}”."
+                    : $"The session cost {total:0.######} {_info.Currency ?? "USD"} reached the limit {_route.MaxSessionCost:0.######} of task '{_route.Task}'."));
+        }
+
+        BudgetReservation? open = null;
+        if (Ended)
+        {
+            _owed += cost ?? 0;
+        }
+        else if ((open = Interlocked.Exchange(ref _reservation, null)) is not null)
         {
             await BudgetGuard.SettleAsync(_budget!, open, cost ?? 0, _logger).ConfigureAwait(false);
         }
@@ -672,14 +778,12 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
         // The record is reported without a cancellation token: the response is already paid for, even when the application is just ending the conversation.
         await _reporter.ReportAsync(record, CancellationToken.None, _payer).ConfigureAwait(false);
 
-        // The next reservation is made only for a running session (not after a limit or after the application closed it).
-        if (open is not null && !overLimit && !_ended)
+        // The next reservation is only for a session that goes on (not after a limit, and not after the application has closed it).
+        if (open is not null && end.Item1 is null && !Ended)
         {
             try
             {
-                var next = await BudgetGuard.ReserveVoiceAsync(
-                    _budget!, _payer, requireSubject: false, "Voice session", _route.Task, _candidate, CancellationToken.None).ConfigureAwait(false);
-                Interlocked.Exchange(ref _reservation, next);   // closed in the meantime: ReadAsync frees it
+                Interlocked.Exchange(ref _reservation, await ReserveAsync().ConfigureAwait(false));
             }
             catch (LlmException ex) when (ex.Kind is LlmErrorKind.BudgetExceeded or LlmErrorKind.InvalidRequest)   // also a counter taken by another currency
             {
@@ -688,17 +792,13 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
                     ? $"Budżet nie pozwala na dalszą rozmowę: {ex.Message}"
                     : $"The budget does not allow the conversation to continue: {ex.Message}"));
             }
+            catch (Exception ex) when (Ended && ex is not OutOfMemoryException)
+            {
+                LogDisposeFailed(_logger, _route.Task, ex.Message);   // closed in the meantime, so the session does not need the next reservation
+            }
         }
 
-        if (overLimit)
-        {
-            return (RealtimeEndReason.MaxCost,
-                (ZiarnoTexts.Polish
-                    ? $"Koszt sesji {total:0.######} {_info.Currency ?? "USD"} osiągnął limit {_route.MaxSessionCost:0.######} zadania „{_route.Task}”."
-                    : $"The session cost {total:0.######} {_info.Currency ?? "USD"} reached the limit {_route.MaxSessionCost:0.######} of task '{_route.Task}'."));
-        }
-
-        return turnEnded ? CountTurn() : (null, null);
+        return end;
     }
 
     /// <summary>Turn counter and the <see cref="RealtimeTaskRoute.MaxTurns"/> limit: after the N-th response the session ends.</summary>
@@ -718,7 +818,9 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
     /// last allowed one would end the conversation before the user hears the result.
     /// </summary>
     private static bool HasToolCalls(ResponseCreatedRealtimeServerMessage response) =>
-        response.Items?.Any(item => item.Contents.Any(content => content is FunctionCallContent)) == true;
+        response.Items?.Any(HasCall) == true;
+
+    private static bool HasCall(RealtimeConversationItem item) => item.Contents.Any(content => content is FunctionCallContent);
 
     public object? GetService(Type serviceType, object? serviceKey = null)
     {
@@ -752,40 +854,19 @@ internal sealed partial class ZiarnoRealtimeSession : IRealtimeClientSession
             return;
         }
 
-        _ended = true;
         await _deadlineRegistration.DisposeAsync().ConfigureAwait(false);
 
-        // A reader may hold a paid response that is not settled yet. It then settles the reservation itself: closing the provider session
-        // below ends its read.
-        if (Interlocked.CompareExchange(ref _reading, 0, 0) == 0)
-        {
-            await ReleaseReservationAsync().ConfigureAwait(false);
-        }
-
-        if (_activity is not null)
-        {
-            // The trace covers this session, not the whole conversation; otherwise the sum of the traces would count the earlier part twice.
-            _activity.SetTag("ziarno.cost", (double)(_info.Cost - _carried.Cost));
-            _activity.SetTag("ziarno.responses", _info.Responses - _carried.Responses);
-            _activity.SetTag("ziarno.turns", _info.Turns - _carried.Turns);
-            _activity.RecordUsage(_info.InputTokens - _carried.Input, _info.OutputTokens - _carried.Output, _info.Model);
-            _activity.Dispose();
-        }
-
+        // A reader may hold a paid response that is not settled yet. It then settles the rest itself: closing the provider session ends its read.
         await CloseAsync().ConfigureAwait(false);
+        if (Interlocked.CompareExchange(ref _readers, 0, 0) == 0)
+        {
+            await FinishAsync().ConfigureAwait(false);
+        }
+
         _deadline.Dispose();
     }
 
-    /// <summary>Settles a reservation that no response used at zero.</summary>
-    private async ValueTask ReleaseReservationAsync()
-    {
-        if (Interlocked.Exchange(ref _reservation, null) is { } open)
-        {
-            await BudgetGuard.SettleAsync(_budget!, open, 0m, _logger).ConfigureAwait(false);
-        }
-    }
-
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Realtime {Task}: error while closing the provider session: {Error}")]
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Realtime {Task}: error while ending the session: {Error}")]
     private static partial void LogDisposeFailed(ILogger logger, string task, string error);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Realtime {Task} → {Model}: session ended by Ziarno ({Reason}): {Detail} Session cost {Cost}.")]

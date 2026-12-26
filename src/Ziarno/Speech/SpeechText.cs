@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using Ziarno.Tools;
 
 namespace Ziarno;
 
@@ -70,7 +71,12 @@ public static partial class SpeechText
             return "";
         }
 
-        var opt = options ?? SpeechTextOptions.Default;
+        // The timeout of an expression is wall clock time. On a busy server an ordinary text could exceed it, and the answer was not read aloud.
+        return RegexRetry.Run((text, options: options ?? SpeechTextOptions.Default), static s => Clean(s.text, s.options));
+    }
+
+    private static string Clean(string text, SpeechTextOptions opt)
+    {
         var normalized = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         var protectedLiterals = new List<string>();
 

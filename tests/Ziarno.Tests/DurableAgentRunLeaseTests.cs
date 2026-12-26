@@ -110,6 +110,39 @@ public sealed class DurableAgentRunLeaseTests
         Assert.True(lostResult.LeaseContended);
     }
 
+    /// <summary>The new end of the lease is computed before the save, so a lease renewed while the save waited must not get shorter.</summary>
+    [Fact]
+    public async Task Saving_a_step_never_shortens_a_lease_renewed_in_the_meantime()
+    {
+        var clock = new TimerDrivenClock(new DateTimeOffset(2026, 12, 24, 8, 0, 0, TimeSpan.Zero));
+        var store = new InMemoryAgentRunStore(clock);
+        await store.CreateOrGetAsync(new AgentRunCreateRequest("r1", "firma", "jan", null, null, "odcisk", "default",
+            clock.GetUtcNow().AddHours(1), false, [new AgentRunMessageSnapshot("user", "Zapisz fakturę")]), Ct);
+        var lease = (await store.TryAcquireLeaseAsync("firma", "r1", "w1", TimeSpan.FromMinutes(2), Ct))!;
+        var computed = clock.GetUtcNow() + TimeSpan.FromMinutes(2);
+        clock.Advance(TimeSpan.FromSeconds(90));
+        var renewed = await store.TryRenewLeaseAsync("firma", "r1", lease.Fence, TimeSpan.FromMinutes(2), Ct);
+
+        var marked = await store.MarkToolCallStartedAsync("firma", "r1", lease.Version, lease.Fence,
+            new AgentRunActiveToolCall("c1", "zapisz", "{}", "wykonanie-1", clock.GetUtcNow()), computed, Ct);
+        Assert.Equal(renewed, marked!.LeaseUntilUtc);
+        AgentRunCheckpoint Step(int version, DateTimeOffset until) => new()
+        {
+            ExpectedVersion = version,
+            LeaseFence = lease.Fence,
+            NewStatus = AgentRunStatus.Running,
+            Step = new AgentRunStepRecord(0, AgentRunStepKind.ToolCall, clock.GetUtcNow()),
+            ExtendLeaseUntilUtc = until,
+            StepsCompleted = 1,
+        };
+        var saved = await store.AppendCheckpointAsync("firma", "r1", Step(marked.Version, computed), Ct);
+        Assert.Equal(renewed, saved!.LeaseUntilUtc);
+        Assert.Equal(renewed, (await store.GetAsync("firma", "r1", Ct))!.LeaseUntilUtc);
+
+        var longer = renewed!.Value.AddMinutes(1);
+        Assert.Equal(longer, (await store.AppendCheckpointAsync("firma", "r1", Step(saved.Version, longer), Ct))!.LeaseUntilUtc);
+    }
+
     private static FaultyReply RecordedAnthropic(string name) =>
         FaultyReply.Body(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name)));
 

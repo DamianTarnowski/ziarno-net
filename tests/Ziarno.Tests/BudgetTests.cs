@@ -22,6 +22,85 @@ public sealed class BudgetTests
     private static BudgetRequest Request(decimal cost, string tenant = "firma-a", string? user = "user:1") =>
         new(new BudgetSubject(tenant, user), "default", "flash", cost, "USD");
 
+    [Theory]
+    [InlineData("ordinary")]
+    [InlineData("expired")]
+    [InlineData("restored")]
+    [InlineData("pending")]
+    public async Task Reopening_a_day_does_not_clear_a_new_unknown_cost_when_an_old_one_ends(string finish)
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 5, 4, 23, 55, 0, TimeSpan.Zero));
+        var memory = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m), clock);
+        ILlmBudget budget = memory;
+        var ttl = TimeSpan.FromMinutes(finish == "pending" ? 10 : 1);
+        var request = Request(0m) with { CostUnknown = true, TimeToLive = ttl };
+        var first = await budget.ReserveAsync(request, Ct);
+
+        clock.Now += TimeSpan.FromMinutes(6);
+        _ = memory.Spent("firma-a");
+        clock.Now -= TimeSpan.FromMinutes(3);
+        var current = await budget.ReserveAsync(request with { Currency = "PLN" }, Ct);
+
+        if (finish == "ordinary")
+        {
+            await budget.SettleAsync(first, 0m, Ct);
+        }
+        else
+        {
+            var handle = Assert.IsType<string>(budget.ExportDurableState(first));
+            if (finish == "expired")
+            {
+                _ = memory.Spent("firma-a");
+            }
+            else
+            {
+                var receipt = Assert.IsType<BudgetReservation>(budget.RestoreDurableReservation(request, handle));
+                var expected = finish == "pending" ? BudgetSettlement.Settled : BudgetSettlement.SettledWithoutReservation;
+                Assert.Equal(expected, await budget.SettleDurableAsync(receipt, 0m, Ct));
+            }
+        }
+
+        var error = await Assert.ThrowsAsync<LlmException>(() => budget.ReserveAsync(Request(1m), Ct).AsTask());
+        Assert.Equal(LlmErrorKind.InvalidRequest, error.Kind);
+        await budget.SettleAsync(current, 0m, Ct);
+        var next = await budget.ReserveAsync(Request(1m), Ct);
+        await budget.SettleAsync(next, 1m, Ct);
+        Assert.Equal(1m, memory.Spent("firma-a").Today);
+    }
+
+    [Fact]
+    public async Task Restoring_a_pending_call_uses_the_original_unknown_cost_flag()
+    {
+        ILlmBudget budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m));
+        var request = Request(0m) with { CostUnknown = true };
+        var pending = await budget.ReserveAsync(request, Ct);
+        var handle = Assert.IsType<string>(budget.ExportDurableState(pending));
+        var receipt = Assert.IsType<BudgetReservation>(budget.RestoreDurableReservation(Request(4m), handle));
+        Assert.Equal(BudgetSettlement.Settled, await budget.SettleDurableAsync(receipt, 0m, Ct));
+        var next = await budget.ReserveAsync(Request(1m) with { Currency = "PLN" }, Ct);
+        await budget.SettleAsync(next, 1m, Ct);
+    }
+
+    [Fact]
+    public async Task Restoring_a_known_cost_does_not_clear_the_currency_of_a_pending_unknown_cost()
+    {
+        ILlmBudget budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m));
+        var request = Request(0m);
+        var original = await budget.ReserveAsync(request, Ct);
+        var handle = Assert.IsType<string>(budget.ExportDurableState(original));
+        var unknown = request with { CostUnknown = true };
+        var other = await budget.ReserveAsync(unknown, Ct);
+        var receipt = Assert.IsType<BudgetReservation>(budget.RestoreDurableReservation(unknown, handle));
+
+        Assert.Equal(BudgetSettlement.Settled, await budget.SettleDurableAsync(receipt, 0m, Ct));
+        var payment = Request(1m) with { Currency = "PLN" };
+        var error = await Assert.ThrowsAsync<LlmException>(() => budget.ReserveAsync(payment, Ct).AsTask());
+        Assert.Equal(LlmErrorKind.InvalidRequest, error.Kind);
+        await budget.SettleAsync(other, 0m, Ct);
+        var next = await budget.ReserveAsync(payment, Ct);
+        await budget.SettleAsync(next, 1m, Ct);
+    }
+
     [Fact]
     public async Task Reservation_within_the_limit_passes_and_over_the_limit_ends_with_a_budget_error()
     {
@@ -747,6 +826,58 @@ public sealed class BudgetTests
     [InlineData("scope:0::14:scope:0::1:a:x:c", "scope:0::1:a:x", true)]
     [InlineData("scope:", "a", false)]
     public void Cost_scope_key_belongs_to_its_tenant(string key, string tenant, bool expected) => Assert.Equal(expected, BudgetTier.BelongsTo(key, tenant));
+
+    /// <summary>
+    /// A voice session has no estimate, but its cost will come: until it is settled, the counter with a limit keeps the currency of that session.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task First_reservation_binds_the_currency_also_without_an_estimate(bool knownEstimate)
+    {
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m));
+        var voice = new BudgetRequest(new BudgetSubject("a"), "voice", "m", knownEstimate ? 1m : 0m, "USD") { CostUnknown = !knownEstimate };
+        var other = new BudgetRequest(voice.Subject, "chat", "m", 1m, "PLN");
+        var first = await budget.ReserveAsync(voice, Ct);
+        var second = await budget.ReserveAsync(voice, Ct);
+
+        await Refused(other);
+        await budget.SettleAsync(first, 0m, Ct);
+        await Refused(other);   // the second session is still open
+        await budget.SettleAsync(second, 10m, Ct);
+
+        Assert.Equal(10m, budget.Spent("a").Today);
+        Assert.Equal(LlmErrorKind.BudgetExceeded, (await Assert.ThrowsAsync<LlmException>(() => budget.ReserveAsync(voice, Ct).AsTask())).Kind);
+
+        async Task Refused(BudgetRequest request) =>
+            Assert.Equal(LlmErrorKind.InvalidRequest, (await Assert.ThrowsAsync<LlmException>(() => budget.ReserveAsync(request, Ct).AsTask())).Kind);
+    }
+
+    /// <summary>Once no such reservation is open and nothing was spent, or the call was free from the start, any currency may come next.</summary>
+    [Theory]
+    [InlineData("free")]
+    [InlineData("settled at zero")]
+    [InlineData("expired")]
+    public async Task Counter_without_money_or_open_unknown_costs_takes_any_currency(string first)
+    {
+        var time = new Clock(new DateTimeOffset(2026, 9, 10, 12, 0, 0, TimeSpan.Zero));
+        ILlmBudget budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 10m), time);
+        var request = new BudgetRequest(new BudgetSubject("a"), "voice", "m", 0m, "USD") { CostUnknown = first != "free", TimeToLive = TimeSpan.FromMinutes(5) };
+        var reservation = await budget.ReserveAsync(request, Ct);
+        if (first == "settled at zero")
+        {
+            await budget.SettleAsync(reservation, 0m, Ct);
+        }
+        else if (first == "expired")
+        {
+            Assert.NotNull(budget.ExportDurableState(reservation));
+            time.Now += TimeSpan.FromMinutes(6);
+        }
+
+        await budget.SettleAsync(await budget.ReserveAsync(new BudgetRequest(request.Subject, "chat", "m", 1m, "PLN"), Ct), 1m, Ct);
+
+        Assert.Equal(1m, ((InMemoryLlmBudget)budget).Spent("a").Today);
+    }
 
     /// <summary>A blank user means a call without a user everywhere, also in a copy of the payer.</summary>
     [Fact]

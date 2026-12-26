@@ -65,10 +65,11 @@ internal sealed class GeminiLiveTranslator(string idPrefix = "gemini_")
     public bool UserTurnOpen { get; private set; }
 
     /// <summary>The client sent input that the model will respond to (text, a push-to-talk utterance, a tool result).</summary>
-    public void OpenUserTurn()
+    /// <param name="stopped">The application stopped the response before this input went out.</param>
+    public void OpenUserTurn(bool stopped = false)
     {
         UserInput();
-        _cancelNext = false;
+        _cancelNext = stopped;
     }
 
     /// <summary>Whether the conversation has had any turn yet (reconfiguring without a resumption handle would lose the history).</summary>
@@ -92,7 +93,8 @@ internal sealed class GeminiLiveTranslator(string idPrefix = "gemini_")
             }
 
             _setupDone = true;
-            UserTurnOpen = false; // new connection: the unfinished utterance stayed on the old one
+            UserTurnOpen = false; // new connection: the unfinished utterance stayed on the old one, together with the stop of the response to it
+            _cancelNext = null;
         }
 
         if (raw.TryGetProperty("voiceActivity", out var activity) && activity.ValueKind == JsonValueKind.Object)

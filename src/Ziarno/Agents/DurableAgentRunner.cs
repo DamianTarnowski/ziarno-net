@@ -53,6 +53,15 @@ namespace Ziarno.Agents
         /// <summary>How long a cancellation by the caller waits for the store to save what has already happened.</summary>
         private static readonly TimeSpan SaveTimeout = TimeSpan.FromSeconds(10);
 
+        /// <summary>
+        /// How long a run without a cancellation waits for the saving of a step, together with the second attempt and the check of the result. A store
+        /// may wait out a restart of its database for a minute in one attempt, so the limit has to be clearly longer than that.
+        /// </summary>
+        private static readonly TimeSpan SaveWindow = TimeSpan.FromMinutes(2);
+
+        /// <summary>Key in <see cref="Exception.Data"/>: the step of the run with this identifier may still be saved, so the lease stays until it expires.</summary>
+        private const string SaveUnknownKey = "ziarno.agent_run.save_unknown";
+
         private readonly Func<string, IChatClient> _clientFactory;
         private readonly IAgentRunStore _store;
         private readonly Toolbox? _toolbox;
@@ -129,6 +138,13 @@ namespace Ziarno.Agents
         /// charged for goes through the cost limits like an answer: a cost over <see cref="AgentRunLimits.MaxTotalCost"/>, unknown or in another
         /// currency ends the run as <see cref="AgentRunStatus.LimitExceeded"/> instead of this exception.
         /// </exception>
+        /// <exception cref="TimeoutException">
+        /// With the run identifier in <c>Data[RunIdContextKey]</c>: for two minutes the store did not confirm that the step was saved, so it is unknown
+        /// whether it is. The runner repeats nothing on its own and no longer renews the lease. Until the lease expires, a resume returns
+        /// <see cref="AgentRunExecutionResult.LeaseContended"/> or the step that was saved late. A resume after that repeats the model turn that has been
+        /// paid for if it is still not saved. An error of the store itself after a paid turn, without a cancellation by the caller, means that the turn
+        /// is not saved.
+        /// </exception>
         public async Task<AgentRunExecutionResult> StartOrResumeAsync(AgentRunRequest request, CancellationToken cancellationToken = default)
         {
             request = ValidateRequest(request, requirePrompt: true);
@@ -178,6 +194,7 @@ namespace Ziarno.Agents
         /// an exemption from the write hold, and when the <see cref="Toolbox"/> protects writes less than the one the run was created with.
         /// </summary>
         /// <exception cref="LlmException">A transient provider error; the run still waits to be resumed, as in <see cref="StartOrResumeAsync"/>.</exception>
+        /// <exception cref="TimeoutException">It is unknown whether the step is saved, as in <see cref="StartOrResumeAsync"/>.</exception>
         public async Task<AgentRunExecutionResult> ResumeAsync(
             string tenant, string runId, AgentRunRequest contextTemplate, CancellationToken cancellationToken = default)
         {
@@ -201,6 +218,7 @@ namespace Ziarno.Agents
         /// <exception cref="LlmException">
         /// A transient provider error after the decision was carried out: the decision and the tool result are saved; continue with <see cref="ResumeAsync"/>.
         /// </exception>
+        /// <exception cref="TimeoutException">It is unknown whether the step is saved, as in <see cref="StartOrResumeAsync"/>.</exception>
         public async Task<AgentRunExecutionResult> ResolveApprovalAndResumeAsync(
             string tenant,
             string? user,
@@ -560,6 +578,13 @@ namespace Ziarno.Agents
 
                 leaseHeld = false;
                 return new AgentRunExecutionResult(run, executedAny);
+            }
+            catch (Exception ex) when (IsSaveUnknown(ex, run))
+            {
+                // The saving may still arrive, and the store accepts it only under this lease. Without the lease, somebody could pay for the same turn again at once.
+                ex.Data[RunIdContextKey] = run.RunId;   // also in a cancellation or an error of the journal, which come out as they are
+                leaseHeld = false;
+                throw;
             }
             catch (OperationCanceledException) when (admissionCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
@@ -988,9 +1013,10 @@ namespace Ziarno.Agents
 
         /// <summary>
         /// Removes the start mark of a call that this worker did not start. The call and its approval stay, so a resumed run starts it again.
-        /// If the journal wrote an entry despite the error, the journal decides then.
+        /// If the journal wrote an entry despite the error, the journal decides then. When the store has not answered, <paramref name="leaving"/>, the
+        /// exception on its way to the caller, says so: a late removal is accepted only under the same lease.
         /// </summary>
-        private async Task UnmarkToolCallAsync(AgentRunRecord run, Guid fence, AgentRunToolCallSnapshot call, CancellationToken callerCt)
+        private async Task UnmarkToolCallAsync(AgentRunRecord run, Guid fence, AgentRunToolCallSnapshot call, Exception leaving, CancellationToken callerCt)
         {
             try
             {
@@ -1020,6 +1046,7 @@ namespace Ziarno.Agents
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 LogJournalFinalizeFailed(_logger, run.RunId, run.Tenant, call.ToolName, LoggedException.From(ex));
+                if (IsSaveUnknown(ex, run)) leaving.Data[SaveUnknownKey] = run.RunId;
             }
         }
 
@@ -1104,8 +1131,7 @@ namespace Ziarno.Agents
                 var extendUntil = _time.GetUtcNow().ToUniversalTime() + run.Limits.LeaseDuration;
                 activeCall = new AgentRunActiveToolCall(
                     call.CallId, call.ToolName, call.ArgumentsJson, executionId, _time.GetUtcNow().ToUniversalTime(), isApprovedWrite);
-                var marked = await _store.MarkToolCallStartedAsync(
-                    run.Tenant, run.RunId, run.Version, fence, activeCall, extendUntil, callerCt).ConfigureAwait(false);
+                var marked = await MarkToolCallStartedAsync(run, fence, activeCall, extendUntil, callerCt).ConfigureAwait(false);
                 if (marked is null)
                 {
                     return GuardedToolExecution.Stop(run, StepResult.Lost());
@@ -1154,7 +1180,7 @@ namespace Ziarno.Agents
                 {
                     // An error of the journal or a cancellation by the caller: the tool did not start, and with the start mark the next worker would
                     // take its result for unknown and close the run.
-                    await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);
+                    await UnmarkToolCallAsync(run, fence, call, ex, callerCt).ConfigureAwait(false);
                     throw;
                 }
 
@@ -1196,17 +1222,19 @@ namespace Ziarno.Agents
                 if (!wasAlreadyActive && callerCt.IsCancellationRequested)
                 {
                     // The journal answered after the caller had cancelled.
-                    await FinishJournalAsync(run, call, () => _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, CancellationToken.None)).ConfigureAwait(false);
-                    await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);
-                    callerCt.ThrowIfCancellationRequested();
+                    await FinishJournalAsync(run, call, limit => _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, limit)).ConfigureAwait(false);
+                    var cancelled = new OperationCanceledException(callerCt);
+                    await UnmarkToolCallAsync(run, fence, call, cancelled, callerCt).ConfigureAwait(false);
+                    throw cancelled;
                 }
 
-                var journalOutcome = await InvokeToolSafelyAsync(run, fence, tool, call, wasAlreadyActive, activity, leaseLostCts, stepCt, callerCt).ConfigureAwait(false);
+                var journalOutcome = await InvokeToolSafelyAsync(run, fence, tool, call, wasAlreadyActive, activity, leaseLostCts, stepCt, callerCt,
+                    limit => _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, limit)).ConfigureAwait(false);
                 if (journalOutcome.TerminalResult is not null)
                 {
-                    await FinishJournalAsync(run, call, () => journalOutcome.NotStarted
-                        ? _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, CancellationToken.None)
-                        : _toolJournal.MarkUncertainAsync(run.Tenant, activeCall.ExecutionId, journalFence, ToolExecutionFailure.Canceled, CancellationToken.None)).ConfigureAwait(false);
+                    await FinishJournalAsync(run, call, limit => journalOutcome.NotStarted
+                        ? _toolJournal.ReleaseAsync(run.Tenant, activeCall.ExecutionId, journalFence, limit)
+                        : _toolJournal.MarkUncertainAsync(run.Tenant, activeCall.ExecutionId, journalFence, ToolExecutionFailure.Canceled, limit)).ConfigureAwait(false);
                     return GuardedToolExecution.Stop(run, journalOutcome.TerminalResult.Value);
                 }
 
@@ -1214,8 +1242,8 @@ namespace Ziarno.Agents
                 var mergedGuard = ExtractGuardState(run.GuardState, state);
 
                 // An error of the journal does not take away the result that is in memory: the checkpoint saves it, and it waits longer for the database.
-                await FinishJournalAsync(run, call, () => _toolJournal.CompleteAsync(
-                    run.Tenant, activeCall.ExecutionId, journalFence, JournalPayload(journalOutcome, touched, mergedGuard), CancellationToken.None)).ConfigureAwait(false);
+                await FinishJournalAsync(run, call, limit => _toolJournal.CompleteAsync(
+                    run.Tenant, activeCall.ExecutionId, journalFence, JournalPayload(journalOutcome, touched, mergedGuard), limit)).ConfigureAwait(false);
 
                 return new GuardedToolExecution(
                     run,
@@ -1249,11 +1277,13 @@ namespace Ziarno.Agents
                 null);
         }
 
-        private async Task FinishJournalAsync(AgentRunRecord run, AgentRunToolCallSnapshot call, Func<Task> finish)
+        /// <summary>Closes the entry of a call. The wait has a limit, because the run keeps its lease until this ends; the checkpoint has the result.</summary>
+        private async Task FinishJournalAsync(AgentRunRecord run, AgentRunToolCallSnapshot call, Func<CancellationToken, Task> finish)
         {
             try
             {
-                await finish().ConfigureAwait(false);
+                using var limit = new CancellationTokenSource(JournaledAIFunction.FinalizeTimeout);
+                await finish(limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -1368,6 +1398,7 @@ namespace Ziarno.Agents
                     catch (Exception failure) when (failure is not OutOfMemoryException)
                     {
                         LogTurnCostNotSaved(_logger, run.RunId, run.Tenant, LoggedException.From(failure));
+                        if (IsSaveUnknown(failure, run)) ex.Data[SaveUnknownKey] = run.RunId;
                     }
                 }
 
@@ -1793,7 +1824,8 @@ namespace Ziarno.Agents
             AiActivity? activity,
             CancellationTokenSource leaseLostCts,
             CancellationToken stepCt,
-            CancellationToken callerCt)
+            CancellationToken callerCt,
+            Func<CancellationToken, Task>? releaseJournal = null)
         {
             var isTrusted = IsTrusted(call.ToolName);
             var invoked = startedEarlier;
@@ -1827,12 +1859,12 @@ namespace Ziarno.Agents
             }
             catch (Exception ex) when (!startedEarlier && ex is not OutOfMemoryException && ToolStart.WasMissed(ex, tool))
             {
-                await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);   // it certainly did not start: the same as for the journal of the runner
+                await LeaveNotStartedAsync(ex).ConfigureAwait(false);   // it certainly did not start: the same as when the journal of the runner refuses the call
                 throw;
             }
-            catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (callerCt.IsCancellationRequested)
             {
-                if (!invoked) await UnmarkToolCallAsync(run, fence, call, callerCt).ConfigureAwait(false);   // cancelled while the start mark was being saved
+                if (!invoked) await LeaveNotStartedAsync(ex).ConfigureAwait(false);   // cancelled while the start mark was being saved
                 throw;
             }
             catch (Exception ex) when (readsJournal && ex is not OutOfMemoryException and not ToolExecutionException { Kind: not ToolExecutionErrorKind.InProgress })
@@ -1848,7 +1880,7 @@ namespace Ziarno.Agents
                     "ToolExecutionUncertain", tex.Kind.ToString(), callerCt).ConfigureAwait(false);
                 return new ToolInvokeOutcome("", true, !isTrusted, failed is null ? StepResult.Lost() : StepResult.Ok(failed));
             }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
+            catch (Exception ex) when (ex is not OutOfMemoryException && !IsSaveUnknown(ex, run))
             {
                 // Also covers a timeout inside the tool (for example TaskCanceledException from HttpClient.Timeout).
                 var touchedUntrusted = !isTrusted;
@@ -1869,6 +1901,13 @@ namespace Ziarno.Agents
                     IsError: true,
                     TouchedUntrusted: touchedUntrusted,
                     null);
+            }
+
+            // An entry left in the journal would make a resumed run take the result of the call for unknown and close the run.
+            async Task LeaveNotStartedAsync(Exception leaving)
+            {
+                if (releaseJournal is not null) await FinishJournalAsync(run, call, releaseJournal).ConfigureAwait(false);
+                await UnmarkToolCallAsync(run, fence, call, leaving, callerCt).ConfigureAwait(false);
             }
         }
 
@@ -2261,14 +2300,58 @@ namespace Ziarno.Agents
 
         /// <summary>
         /// A checkpoint says what has already happened (a charge, a tool result), so it is saved also after the caller's cancellation. The
-        /// store gets <see cref="SaveTimeout"/> for it, counted from the start of the saving or from a later cancellation.
+        /// store gets <see cref="SaveWindow"/> for it, and after a cancellation <see cref="SaveTimeout"/> from the start of the saving or from a later cancellation.
         /// </summary>
         private async Task<AgentRunRecord?> AppendCheckpointAsync(AgentRunRecord run, AgentRunCheckpoint checkpoint, CancellationToken callerCt)
         {
-            using var saveCts = new CancellationTokenSource(Timeout.InfiniteTimeSpan, _time);
+            using var saveCts = new CancellationTokenSource(SaveWindow, _time);
             using var saveLimit = callerCt.UnsafeRegister(static cts => ((CancellationTokenSource)cts!).CancelAfter(SaveTimeout), saveCts);
-            return await WithinAsync(SaveCheckpointAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false);
+            try
+            {
+                return await WithinAsync(SaveCheckpointAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException && saveCts.IsCancellationRequested)
+            {
+                ex.Data[SaveUnknownKey] = run.RunId;
+                if (callerCt.IsCancellationRequested) throw;
+                throw SaveUnknown(run, ex);
+            }
         }
+
+        /// <summary>
+        /// Saves the start marker of a tool. A cancellation by the caller reaches the store at once, because the tool has not started yet. For the same
+        /// reason the lease is released after the limit: a late marker can no longer be saved and does not block a resume.
+        /// </summary>
+        private async Task<AgentRunRecord?> MarkToolCallStartedAsync(
+            AgentRunRecord run, Guid fence, AgentRunActiveToolCall call, DateTimeOffset extendUntil, CancellationToken callerCt)
+        {
+            using var saveCts = new CancellationTokenSource(SaveWindow, _time);
+            using var saveLimit = callerCt.UnsafeRegister(static cts => ((CancellationTokenSource)cts!).CancelAfter(SaveTimeout), saveCts);
+            using var storeCts = CancellationTokenSource.CreateLinkedTokenSource(callerCt, saveCts.Token);
+            try
+            {
+                return await WithinAsync(_store.MarkToolCallStartedAsync(
+                    run.Tenant, run.RunId, run.Version, fence, call, extendUntil, storeCts.Token), saveCts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException && saveCts.IsCancellationRequested && !callerCt.IsCancellationRequested)
+            {
+                throw SaveUnknown(run, ex, keepLease: false);
+            }
+        }
+
+        /// <summary>
+        /// A separate type instead of a cancellation: the caller has cancelled nothing, and after the deadline of the run a cancellation would look like
+        /// an interrupted step and start another saving to the same store.
+        /// </summary>
+        private static TimeoutException SaveUnknown(AgentRunRecord run, Exception error, bool keepLease = true) =>
+            new("The store did not confirm that a step of the agent run was saved, so it is unknown whether it is.", error)
+            {
+                Data = { [RunIdContextKey] = run.RunId, [SaveUnknownKey] = keepLease ? run.RunId : null },
+            };
+
+        /// <summary>The run identifier tells the saving of this run from an exception of an agent that runs inside a tool or a client.</summary>
+        private static bool IsSaveUnknown(Exception error, AgentRunRecord run) =>
+            error.Data[SaveUnknownKey] is string runId && string.Equals(runId, run.RunId, StringComparison.Ordinal);
 
         /// <summary>Waits for a store that may ignore its token. Nobody waits for what it does after the limit, so its error is only observed.</summary>
         private static async Task<T> WithinAsync<T>(Task<T> work, CancellationToken limit)
@@ -2294,29 +2377,54 @@ namespace Ziarno.Agents
         /// <summary>
         /// The checkpoint of a model turn that has been paid for. After an error of the store it is saved once more, because the next resume would pay for
         /// the model again without knowing about this cost. The version of the run protects against saving it twice, and a refusal of the store (a changed
-        /// version, a lost lease) is not an error and is not repeated. After the caller's cancellation both attempts share one <see cref="SaveTimeout"/>.
+        /// version, a lost lease) is not an error and is not repeated. Both attempts and the read that decides after two errors share one
+        /// <see cref="SaveWindow"/>, and after the caller's cancellation one <see cref="SaveTimeout"/>. An error of the store leaves this method only when
+        /// the read found nothing saved, or after a cancellation.
         /// </summary>
         private async Task<AgentRunRecord?> SaveAnswerAsync(AgentRunRecord run, AgentRunCheckpoint checkpoint, CancellationToken callerCt)
         {
-            using var saveCts = new CancellationTokenSource(Timeout.InfiniteTimeSpan, _time);
+            using var saveCts = new CancellationTokenSource(SaveWindow, _time);
             using var saveLimit = callerCt.UnsafeRegister(static cts => ((CancellationTokenSource)cts!).CancelAfter(SaveTimeout), saveCts);
             try
             {
                 return await WithinAsync(SaveCheckpointAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OutOfMemoryException && !saveCts.IsCancellationRequested)
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                try
+                var unknown = saveCts.IsCancellationRequested;
+                if (!unknown)
                 {
-                    return await WithinAsync(SaveCheckpointAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false)
-                        ?? await WithinAsync(FindSavedAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false);
-                }
-                catch (Exception again) when (again is not OutOfMemoryException)
-                {
-                    LogTurnCostNotSaved(_logger, run.RunId, run.Tenant, LoggedException.From(again));
+                    try
+                    {
+                        return await WithinAsync(SaveCheckpointAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false)
+                            ?? await WithinAsync(FindSavedAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception again) when (again is not OutOfMemoryException)
+                    {
+                        LogTurnCostNotSaved(_logger, run.RunId, run.Tenant, LoggedException.From(again));
+                        unknown = saveCts.IsCancellationRequested;   // the second attempt may still be saved, so a read would decide nothing
+                    }
                 }
 
-                throw;
+                if (!unknown)
+                {
+                    try
+                    {
+                        if (await WithinAsync(FindSavedAsync(run, checkpoint, saveCts.Token), saveCts.Token).ConfigureAwait(false) is { } saved)
+                        {
+                            return saved;
+                        }
+                    }
+                    catch (Exception read) when (read is not OutOfMemoryException)
+                    {
+                        unknown = true;
+                    }
+                }
+
+                if (!unknown) throw;
+                ex.Data[SaveUnknownKey] = run.RunId;
+                if (callerCt.IsCancellationRequested) throw;
+                throw SaveUnknown(run, ex);
             }
         }
 

@@ -32,6 +32,7 @@ public sealed partial class AiPseudonymizationSession
                     json.WriteNumberValue(slot);
                     json.WriteStringValue(provenance.Field);
                     json.WriteStringValue(provenance.Kind);
+                    if (provenance.JsonScalar) json.WriteBooleanValue(true);
                 }
                 json.WriteStringValue(parts.Chunks[^1]);
                 json.WriteEndArray();

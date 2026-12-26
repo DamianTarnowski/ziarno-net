@@ -423,23 +423,22 @@ public sealed class AssistantSourceAnchorRegistry
         }
 
         var result = SanitizeOnce(answer, snapshot, keepUnresolvedMarkers);
-        if (keepUnresolvedMarkers)
-        {
-            return result;
-        }
 
         // A removed token or link can join the text around it into a new marker with a link ([S1[S99]](url) → [S1](url)) or into a reference
-        // definition at the start of a line, so the result is cleaned again. The number of passes is fixed (linear time), and the last one
-        // leaves unknown tokens in the text, so that removing them cannot form another link.
-        var changed = result.StrippedTokens.Count + result.StrippedMarkdownLinks > 0;
-        for (var pass = 2; changed && pass <= MaxSanitizePasses; pass++)
+        // definition at the start of a line ([S1](url): url2 → [S1]: url2), so the result is cleaned again. The number of passes is fixed
+        // (linear time), and the last ones leave unknown tokens in the text, so that removing them cannot form another link.
+        var kept = keepUnresolvedMarkers;
+        var changed = result.StrippedMarkdownLinks > 0 || (!kept && result.StrippedTokens.Count > 0);
+        for (var pass = 2; changed && pass <= MaxSanitizePasses + 2; pass++)
         {
-            var next = SanitizeOnce(result.Text, snapshot, keepUnresolvedMarkers: pass == MaxSanitizePasses);
-            changed = next.StrippedTokens.Count + next.StrippedMarkdownLinks > 0;
+            var reported = kept;   // tokens left in the text would be reported again by every later pass
+            kept |= pass >= MaxSanitizePasses;
+            var next = SanitizeOnce(result.Text, snapshot, kept);
+            changed = next.StrippedMarkdownLinks > 0 || (!kept && next.StrippedTokens.Count > 0);
             result = new AssistantAnchoredAnswer(
                 next.Text,
                 next.CitedAnchors,
-                Array.AsReadOnly(result.StrippedTokens.Concat(next.StrippedTokens).ToArray()),
+                reported ? result.StrippedTokens : Array.AsReadOnly(result.StrippedTokens.Concat(next.StrippedTokens).ToArray()),
                 result.StrippedMarkdownLinks + next.StrippedMarkdownLinks);
         }
 
@@ -473,6 +472,7 @@ public sealed class AssistantSourceAnchorRegistry
         {
             if (TryParseAnchorGroup(answer, pos, _options.Prefix, parsedItems, out var closeExclusive))
             {
+                var colonDropped = false;
                 if (_options.StripAdjacentMarkdownLinks)
                 {
                     prefixTracker.AdvanceTo(answer, pos);
@@ -482,19 +482,28 @@ public sealed class AssistantSourceAnchorRegistry
                         SkipHiddenOnly(answer, ref colonPos);
                         if (colonPos < answer.Length
                             && answer[colonPos] == ':'
-                            && TryConsumeLinkReferenceDefinitionTail(answer, colonPos + 1, ref linkScanState, out var defEndExclusive))
+                            && TryConsumeLinkReferenceDefinitionTail(answer, colonPos + 1, prefixTracker.QuoteDepth, ref linkScanState, out var plainWord, out var defEndExclusive))
                         {
-                            var copyEnd = Math.Max(lastCopied, prefixTracker.LineStart);
-                            sb.Append(answer, lastCopied, copyEnd - lastCopied);
-                            if (defEndExclusive == answer.Length && copyEnd == prefixTracker.LineStart)
+                            if (!plainWord)
                             {
-                                TrimSingleTrailingLineBreak(sb);
+                                var copyEnd = Math.Max(lastCopied, prefixTracker.LineStart);
+                                sb.Append(answer, lastCopied, copyEnd - lastCopied);
+                                if (defEndExclusive == answer.Length && copyEnd == prefixTracker.LineStart)
+                                {
+                                    TrimSingleTrailingLineBreak(sb);
+                                }
+
+                                strippedMarkdownLinks++;
+                                lastCopied = defEndExclusive;
+                                pos = defEndExclusive < answer.Length ? IndexOfOpenSquare(answer, defEndExclusive) : -1;
+                                continue;
                             }
 
+                            // "- [S1]: Contract" in a list of sources is a definition too, but nobody meant an address: without the colon
+                            // it is ordinary text, and the word stays in the answer.
+                            closeExclusive = colonPos + 1;
+                            colonDropped = true;
                             strippedMarkdownLinks++;
-                            lastCopied = defEndExclusive;
-                            pos = defEndExclusive < answer.Length ? IndexOfOpenSquare(answer, defEndExclusive) : -1;
-                            continue;
                         }
                     }
                 }
@@ -507,7 +516,7 @@ public sealed class AssistantSourceAnchorRegistry
                     // so that removing the first link never exposes another active Markdown link.
                     while (true)
                     {
-                        if (TryConsumeAdjacentMarkdownLink(answer, afterToken, _options.Prefix, scratchItems, ref linkScanState, out var linkEnd))
+                        if (TryConsumeAdjacentMarkdownLink(answer, afterToken, _options.Prefix, scratchItems, prefixTracker.QuoteDepth, ref linkScanState, out var linkEnd))
                         {
                             afterToken = linkEnd;
                             strippedMarkdownLinks++;
@@ -521,6 +530,7 @@ public sealed class AssistantSourceAnchorRegistry
                             afterToken,
                             _options.Prefix,
                             scratchItems,
+                            prefixTracker.QuoteDepth,
                             ref linkScanState,
                             out var newMatchStart,
                             out var newAfterToken))
@@ -578,6 +588,10 @@ public sealed class AssistantSourceAnchorRegistry
                     }
 
                     sb.Append(']');
+                    if (colonDropped && !char.IsWhiteSpace(answer[afterToken]))
+                    {
+                        sb.Append(' ');
+                    }
                 }
                 else
                 {
@@ -669,7 +683,7 @@ public sealed class AssistantSourceAnchorRegistry
         var i = openIndex + 1;
         while (true)
         {
-            SkipWsOrHidden(text, ref i);
+            SkipLabelWhitespace(text, ref i);
             if (i >= text.Length)
             {
                 return false;
@@ -782,7 +796,7 @@ public sealed class AssistantSourceAnchorRegistry
             }
 
             items.Add(new ParsedAnchorItem(parsedNumber, canonical));
-            SkipWsOrHidden(text, ref i);
+            SkipLabelWhitespace(text, ref i);
             if (i >= text.Length)
             {
                 return false;
@@ -811,6 +825,7 @@ public sealed class AssistantSourceAnchorRegistry
         int currentEnd,
         string prefix,
         List<ParsedAnchorItem> scratchItems,
+        int quoteDepth,
         ref MarkdownLinkScanState state,
         out int peeledStart,
         out int peeledEnd)
@@ -840,7 +855,7 @@ public sealed class AssistantSourceAnchorRegistry
             left = prevOpen;
             right = probeRight + 1;
 
-            if (TryConsumeAdjacentMarkdownLink(text, right, prefix, scratchItems, ref state, out var linkEnd))
+            if (TryConsumeAdjacentMarkdownLink(text, right, prefix, scratchItems, quoteDepth, ref state, out var linkEnd))
             {
                 bestStart = left;
                 bestEnd = linkEnd;
@@ -927,6 +942,7 @@ public sealed class AssistantSourceAnchorRegistry
         int indexAfterBracket,
         string prefix,
         List<ParsedAnchorItem> scratchItems,
+        int quoteDepth,
         ref MarkdownLinkScanState state,
         out int endExclusive)
     {
@@ -940,7 +956,7 @@ public sealed class AssistantSourceAnchorRegistry
 
         if (text[i] == '(')
         {
-            return TryConsumeCommonMarkInlineLink(text, i, ref state, out endExclusive);
+            return TryConsumeCommonMarkInlineLink(text, i, quoteDepth, ref state, out endExclusive);
         }
 
         if (text[i] is '[' or '\uFF3B')
@@ -966,13 +982,14 @@ public sealed class AssistantSourceAnchorRegistry
     private static bool TryConsumeCommonMarkInlineLink(
         string text,
         int openParenIndex,
+        int quoteDepth,
         ref MarkdownLinkScanState state,
         out int endExclusive)
     {
         endExclusive = openParenIndex;
         var scan = openParenIndex + 1;
 
-        if (!SkipCommonMarkLinkWhitespace(text, ref scan, allowBlockquoteContinuation: false))
+        if (!SkipCommonMarkLinkWhitespace(text, ref scan, quoteDepth))
         {
             return false;
         }
@@ -996,7 +1013,7 @@ public sealed class AssistantSourceAnchorRegistry
         }
 
         var afterDest = scan;
-        if (!SkipCommonMarkLinkWhitespace(text, ref scan, allowBlockquoteContinuation: false))
+        if (!SkipCommonMarkLinkWhitespace(text, ref scan, quoteDepth))
         {
             return false;
         }
@@ -1023,7 +1040,7 @@ public sealed class AssistantSourceAnchorRegistry
             return false;
         }
 
-        if (!SkipCommonMarkLinkWhitespace(text, ref scan, allowBlockquoteContinuation: false))
+        if (!SkipCommonMarkLinkWhitespace(text, ref scan, quoteDepth))
         {
             return false;
         }
@@ -1112,12 +1129,15 @@ public sealed class AssistantSourceAnchorRegistry
     private static bool TryConsumeLinkReferenceDefinitionTail(
         string text,
         int afterColonIndex,
+        int quoteDepth,
         ref MarkdownLinkScanState state,
+        out bool plainWord,
         out int defEndExclusive)
     {
+        plainWord = false;
         defEndExclusive = afterColonIndex;
         var scan = afterColonIndex;
-        if (!SkipCommonMarkLinkWhitespace(text, ref scan, allowBlockquoteContinuation: true))
+        if (!SkipCommonMarkLinkWhitespace(text, ref scan, quoteDepth))
         {
             return false;
         }
@@ -1127,17 +1147,19 @@ public sealed class AssistantSourceAnchorRegistry
             return false;
         }
 
+        var destination = scan;
         if (!TryConsumeLinkDestination(text, ref scan, ref state))
         {
             return false;
         }
 
         var afterDest = scan;
+        plainWord = IsPlainWord(text.AsSpan(destination, afterDest - destination));
         var destEndsAtEol = TrySkipHorizontalSpaceToEol(text, afterDest, out var afterDestLineEnd);
 
         // Try an optional title (separated by whitespace or a single line break).
         var titleScan = afterDest;
-        if (SkipCommonMarkLinkWhitespace(text, ref titleScan, allowBlockquoteContinuation: true)
+        if (SkipCommonMarkLinkWhitespace(text, ref titleScan, quoteDepth)
             && titleScan > afterDest
             && titleScan < text.Length
             && text[titleScan] is '"' or '\'' or '(')
@@ -1158,6 +1180,25 @@ public sealed class AssistantSourceAnchorRegistry
         }
 
         return false;
+    }
+
+    /// <summary>A word or a file name ("Contract", "contract.pdf") rather than an address: no scheme, path, escape or entity.</summary>
+    private static bool IsPlainWord(ReadOnlySpan<char> destination)
+    {
+        destination = destination.Trim();
+        if (destination is ['„' or '“' or '«' or '"', .., '”' or '“' or '»' or '"']) destination = destination[1..^1];
+        if (destination is [.., >= '0' and <= '9', '%']) destination = destination[..^1];
+        if (destination is ['§', ..]) destination = destination[1..];
+        if (destination.IsEmpty) return false;
+        foreach (var c in destination)
+        {
+            if (!char.IsLetterOrDigit(c) && c is not ('.' or ',' or '-' or '_' or '\u00A0' or '\u202F'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool TryConsumeLinkDestination(string text, ref int index, ref MarkdownLinkScanState state)
@@ -1361,7 +1402,11 @@ public sealed class AssistantSourceAnchorRegistry
         }
     }
 
-    private static bool SkipCommonMarkLinkWhitespace(string text, ref int index, bool allowBlockquoteContinuation)
+    /// <summary>
+    /// Whitespace inside a link, with at most one line break. On the next line it also skips the markers of the quote that the link stands in
+    /// (<paramref name="quoteDepth"/>). More markers than that begin another quote, so the link does not go on there: "[S1]:⏎> 95%".
+    /// </summary>
+    private static bool SkipCommonMarkLinkWhitespace(string text, ref int index, int quoteDepth)
     {
         var lineBreaks = 0;
         while (index < text.Length)
@@ -1382,9 +1427,16 @@ public sealed class AssistantSourceAnchorRegistry
                 }
 
                 ConsumeSingleLineBreak(text, ref index);
-                if (allowBlockquoteContinuation)
+                SkipOptionalBlockquoteMarkers(text, ref index, quoteDepth);
+                var next = index;
+                while (next < text.Length && text[next] is ' ' or '\t')
                 {
-                    SkipOptionalBlockquoteMarkers(text, ref index);
+                    next++;
+                }
+
+                if (next < text.Length && text[next] == '>')
+                {
+                    return false;
                 }
 
                 continue;
@@ -1403,31 +1455,19 @@ public sealed class AssistantSourceAnchorRegistry
         return true;
     }
 
-    private static void SkipOptionalBlockquoteMarkers(string text, ref int index)
+    /// <summary>
+    /// Up to <paramref name="limit"/> quote markers at the start of a next line. The indentation before them is not counted: a quote in a list
+    /// item has more of it.
+    /// </summary>
+    private static void SkipOptionalBlockquoteMarkers(string text, ref int index, int limit)
     {
-        while (index < text.Length)
+        for (var probe = index; limit > 0 && probe < text.Length && text[probe] is ' ' or '\t' or '>'; probe++)
         {
-            var probe = index;
-            var spaces = 0;
-            while (probe < text.Length && text[probe] == ' ' && spaces < 3)
+            if (text[probe] == '>')
             {
-                probe++;
-                spaces++;
+                index = probe + 1;
+                limit--;
             }
-
-            if (probe < text.Length && text[probe] == '>')
-            {
-                probe++;
-                if (probe < text.Length && text[probe] is ' ' or '\t')
-                {
-                    probe++;
-                }
-
-                index = probe;
-                continue;
-            }
-
-            break;
         }
     }
 
@@ -1486,6 +1526,33 @@ public sealed class AssistantSourceAnchorRegistry
             or >= ':' and <= '@'
             or >= '[' and <= '`'
             or >= '{' and <= '~';
+
+    /// <summary>
+    /// Whitespace in the label <c>[S1, S2]</c>, also across a line break: CommonMark collapses it to a space, so "[S1⏎]: url" is a
+    /// definition of the same [S1]. An empty line ends the label.
+    /// </summary>
+    private static void SkipLabelWhitespace(string text, ref int index)
+    {
+        while (true)
+        {
+            SkipWsOrHidden(text, ref index);
+            if (index >= text.Length || text[index] is not ('\r' or '\n'))
+            {
+                return;
+            }
+
+            var next = index;
+            ConsumeSingleLineBreak(text, ref next);
+            SkipOptionalBlockquoteMarkers(text, ref next, int.MaxValue);
+            SkipWsOrHidden(text, ref next);
+            if (next >= text.Length || text[next] is '\r' or '\n')
+            {
+                return;
+            }
+
+            index = next;
+        }
+    }
 
     private static void SkipWsOrHidden(string text, ref int index)
     {
@@ -1659,26 +1726,28 @@ public sealed class AssistantSourceAnchorRegistry
     }
 
     /// <summary>
-    /// Linear O(N) tracker of the CommonMark line prefix (<c>(?:[ ]{0,3}&gt;[ \t]?)*[ ]{0,3}</c>) for detecting reference
-    /// definitions <c>[S1]: https://...</c> without moving the cursor back.
+    /// Linear O(N) tracker of the start of a line for detecting reference definitions <c>[S1]: https://...</c> without moving the cursor
+    /// back. Whitespace, quote markers and list markers may stand before a definition. The indentation is not counted: how many spaces make
+    /// a code block depends on the list around it, and removing such a line from code does less harm than a replaced address under [S1].
     /// </summary>
     private struct LinkRefPrefixTracker
     {
         private int _cursor;
-        private int _spacesSinceBoundary;
         private bool _prefixValid;
 
         public LinkRefPrefixTracker()
         {
             _cursor = 0;
             LineStart = 0;
-            _spacesSinceBoundary = 0;
             _prefixValid = true;
         }
 
         public int LineStart { get; private set; }
 
         public bool IsPrefixValid => _prefixValid;
+
+        /// <summary>Number of quote markers before the text of the current line.</summary>
+        public int QuoteDepth { get; private set; }
 
         public void AdvanceTo(string text, int target)
         {
@@ -1701,38 +1770,27 @@ public sealed class AssistantSourceAnchorRegistry
                 {
                     ConsumeSingleLineBreak(text, ref _cursor);
                     LineStart = _cursor;
-                    _spacesSinceBoundary = 0;
+                    QuoteDepth = 0;
                     _prefixValid = true;
                     continue;
                 }
 
-                if (c == ' ')
+                if (c is ' ' or '\t' or '>')
                 {
-                    _spacesSinceBoundary++;
-                    if (_spacesSinceBoundary > 3)
-                    {
-                        _prefixValid = false;
-                    }
-
+                    QuoteDepth += c == '>' ? 1 : 0;
                     _cursor++;
                     continue;
                 }
 
-                if (c == '>')
+                if (ListMarkerLength(text.AsSpan(_cursor)) is > 0 and var marker)
                 {
-                    _spacesSinceBoundary = 0;
-                    _cursor++;
-                    if (_cursor < target && text[_cursor] is ' ' or '\t')
-                    {
-                        _cursor++;
-                    }
-
+                    _cursor += marker;
                     continue;
                 }
 
                 if (c < 0x80)
                 {
-                    if ((c < 0x20 && c != '\t') || c == 0x7F)
+                    if (c < 0x20 || c == 0x7F)
                     {
                         _cursor++;
                         continue;
@@ -1760,6 +1818,27 @@ public sealed class AssistantSourceAnchorRegistry
                 _prefixValid = false;
                 _cursor += consumed;
             }
+        }
+
+        /// <summary>A list marker with whitespace after it: "-", "+", "*", "1." or "1)"; 0 when it is not a list marker.</summary>
+        private static int ListMarkerLength(ReadOnlySpan<char> text)
+        {
+            var length = 0;
+            if (text[0] is '-' or '+' or '*')
+            {
+                length = 1;
+            }
+            else
+            {
+                while (length < 9 && length < text.Length && char.IsAsciiDigit(text[length]))
+                {
+                    length++;
+                }
+
+                length = length > 0 && length < text.Length && text[length] is '.' or ')' ? length + 1 : 0;
+            }
+
+            return length > 0 && length < text.Length && text[length] is ' ' or '\t' ? length : 0;
         }
     }
 }

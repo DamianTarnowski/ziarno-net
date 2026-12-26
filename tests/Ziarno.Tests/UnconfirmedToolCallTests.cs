@@ -682,7 +682,7 @@ public sealed class UnconfirmedToolCallTests
             JsonDocument.Parse("""{"type":"object","properties":{"waluta":{"type":"string"}}}""").RootElement);
         var response = await host.GetRequiredService<IZiarno>().Chat()
             .GetStreamingResponseAsync("Rates?", new ChatOptions { Tools = [declaration] }, Ct).ToChatResponseAsync(Ct);
-        return [.. response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().Select(c => $"{c.CallId}={c.Arguments?["waluta"]}")];
+        return [.. response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().Select(c => $"{c.CallId}={(c.Arguments?.TryGetValue("waluta", out var currency) == true ? currency : null)}")];
     }
 
     [Theory, InlineData(null), InlineData(0)]
@@ -830,6 +830,37 @@ public sealed class UnconfirmedToolCallTests
             Fragment(0, null, null, "]}")));
 
         Assert.Equal(LlmErrorKind.ServerError, error.Kind);
+    }
+
+    /// <summary>Two calls of a function without arguments. An empty fragment after complete arguments is still not another call.</summary>
+    [Fact]
+    public async Task Calls_of_one_function_without_arguments_and_index_are_told_apart_by_their_ids()
+    {
+        Assert.Equal(["call_a=", "call_b="], await AssembleAsync(ChatStream(
+            Fragment(null, "call_a", "pobierz_kurs", ""),
+            Fragment(null, "call_b", "pobierz_kurs", ""))));
+        Assert.Equal(["call_a=EUR"], await AssembleAsync(ChatStream(
+            Fragment(null, "call_a", "pobierz_kurs", """{"waluta":"EUR"}"""),
+            Fragment(null, "call_b", "pobierz_kurs", ""))));
+
+        // An index of its own makes the second one a separate call.
+        foreach (var id in new[] { "call_b", null })
+        {
+            Assert.Equal(["call_a=", "call_b="], await AssembleAsync(ChatStream(
+                Fragment(0, "call_a", "pobierz_kurs", "{}"),
+                Fragment(null, "call_b", "pobierz_kurs", ""),
+                Fragment(1, id, null, ""))));
+        }
+    }
+
+    /// <summary>The id of a call may come after its name. Two calls instead of one would run a write twice.</summary>
+    [Fact]
+    public async Task Call_that_gets_its_id_later_together_with_its_name_is_one_call()
+    {
+        Assert.Equal(["call_a="], await AssembleAsync(ChatStream(
+            Fragment(0, null, "pobierz_kurs", ""),
+            Fragment(null, "call_a", "pobierz_kurs", ""),
+            Fragment(0, "call_a", null, ""))));
     }
 
     [Fact]

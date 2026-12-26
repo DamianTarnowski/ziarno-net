@@ -298,7 +298,7 @@ public sealed partial class ConfidentialTextReview
                 if (text[signIndex] == '−')
                     sign = AmountSign.Negative;
                 else if (!currencyBefore)
-                    sign = AmountSign.Positive;
+                    sign = IsAttachedMinus(text, signIndex, index) ? AmountSign.Ambiguous : AmountSign.Positive;
                 else
                     // "PLN-500" can mean a hyphenated notation or a negative amount.
                     sign = char.IsLetter(text[signIndex - 1]) ? AmountSign.Ambiguous : AmountSign.Negative;
@@ -323,6 +323,10 @@ public sealed partial class ConfidentialTextReview
 
     private enum AmountSign { Positive, Negative, Ambiguous }
 
+    /// <summary>"1000 zł -500 zł": a space before the hyphen and none after it is a minus rather than the range "1000 - 500".</summary>
+    private static bool IsAttachedMinus(string text, int marker, int index) =>
+        text[marker] == '-' && marker == index - 1 && marker > 0 && char.IsWhiteSpace(text[marker - 1]);
+
     private static (int Index, AmountSign Sign) ReadSign(string text, int index)
     {
         var marker = BeforeHorizontalSpace(text, index);
@@ -335,7 +339,7 @@ public sealed partial class ConfidentialTextReview
 
         var prior = BeforeHorizontalSpace(text, marker);
         if (prior >= 0 && (char.IsDigit(text[prior]) || WordCategory(text, prior) == UnicodeCategory.CurrencySymbol))
-            return (index, AmountSign.Positive);
+            return IsAttachedMinus(text, marker, index) ? (marker, AmountSign.Ambiguous) : (index, AmountSign.Positive);
 
         // In a list, in a caption or after an abbreviation, a dash can set off the amount or be its sign.
         var ambiguous = marker < index - 1 || text[marker] != '-'

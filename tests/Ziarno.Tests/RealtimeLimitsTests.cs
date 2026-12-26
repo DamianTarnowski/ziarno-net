@@ -197,16 +197,23 @@ public sealed class RealtimeLimitsTests
         Assert.Equal(opens ? 1 : 0, provider.Opened);
     }
 
-    /// <summary>Another call took the counter in its own currency during the conversation, so the next answer could not be recorded.</summary>
+    /// <summary>
+    /// An open conversation keeps the counter in its currency. The counter of the next day starts empty, and another call can take it in its own
+    /// currency, so the next answer could not be recorded.
+    /// </summary>
     [Fact]
     public async Task Counter_taken_by_another_currency_ends_the_conversation_after_the_answer()
     {
         var provider = new ChannelProvider();
-        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m));
+        var clock = new BudgetClock();
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m), clock);
         await using var host = Host(provider, o => o.Models["rt"].Pricing!.Currency = "PLN", s => s.AddSingleton<ILlmBudget>(budget));
         using var payer = LlmBudget.For(Payer);
         await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
-        await budget.SettleAsync(await budget.ReserveAsync(new BudgetRequest(Payer, "chat", "m", 1m, "USD"), Ct), 1m, Ct);
+        var chat = new BudgetRequest(Payer, "chat", "m", 1m, "USD");
+        Assert.Equal(LlmErrorKind.InvalidRequest, (await Assert.ThrowsAsync<LlmException>(() => budget.ReserveAsync(chat, Ct).AsTask())).Kind);
+        clock.Now = clock.Now.AddDays(1);
+        await budget.SettleAsync(await budget.ReserveAsync(chat, Ct), 1m, Ct);
 
         provider.Emit(ResponseDone(outputTokens: 1000));
         var messages = await ReadAsync(session).WaitAsync(TimeSpan.FromSeconds(20), Ct);
@@ -488,9 +495,366 @@ public sealed class RealtimeLimitsTests
         Assert.Equal([0m], budget.Settled);
     }
 
+    /// <summary>Two paid answers wait in the provider's queue when the session ends: the usage table, the budget and the trace all get both.</summary>
+    [Theory]
+    [InlineData("unread")]
+    [InlineData("closed while reading")]
+    [InlineData("cost limit")]
+    public async Task Every_cost_still_queued_when_the_session_ends_is_charged(string how)
+    {
+        var provider = new ChannelProvider();
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: 5m));
+        using var stopped = new System.Diagnostics.ActivityListener
+        {
+            ShouldListenTo = source => source.Name == ZiarnoTelemetry.SourceName,
+            Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) => System.Diagnostics.ActivitySamplingResult.AllData,
+        };
+        var spans = new ConcurrentQueue<System.Diagnostics.Activity>();
+        stopped.ActivityStopped = spans.Enqueue;
+        System.Diagnostics.ActivitySource.AddActivityListener(stopped);
+        using var parent = new System.Diagnostics.Activity("test").Start();
+        await using var host = Host(provider, o => o.Realtime.Tasks["voice"].MaxSessionCost = how == "cost limit" ? 0.005m : null,
+            s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+        using var usage = UsageScope.Begin();
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        provider.Emit(ResponseDone(outputTokens: 1000));
+        provider.Emit(ResponseDone(outputTokens: 1000));
+
+        if (how == "cost limit")
+        {
+            await ReadAsync(session).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        }
+        else if (how == "closed while reading")
+        {
+            await foreach (var _ in session.GetStreamingResponseAsync(Ct))
+            {
+                await session.DisposeAsync();
+            }
+        }
+        else
+        {
+            await session.DisposeAsync();
+        }
+
+        Assert.Equal([0.01m, 0.01m], usage.Records.Select(r => r.Cost));
+        Assert.Equal(0.02m, budget.Spent(Payer.Tenant).Today);
+        Assert.Equal(2, ((RealtimeSessionInfo)session.GetService(typeof(RealtimeSessionInfo))!).Turns);
+        await session.DisposeAsync();
+        var span = Assert.Single(spans, a => a.TraceId == parent.TraceId && a.OperationName == "realtime voice-model");   // next to the span of the tool loop
+        Assert.Equal(0.02, (double)span.GetTagItem("ziarno.cost")!, 6);
+        Assert.Equal(how == "cost limit" ? "MaxCost" : null, span.GetTagItem("ziarno.end_reason"));
+        Assert.Equal(2, usage.Records.Count);
+    }
+
+    /// <summary>The budget fails after an answer was charged ahead of its tool calls: the answer is still queued, but it must not be charged again.</summary>
+    [Fact]
+    public async Task Answer_charged_before_the_budget_failed_is_not_charged_again_when_the_session_closes()
+    {
+        var provider = new ChannelProvider();
+        var budget = new BrokenBudget();
+        await using var host = Host(provider, services: s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+        using var usage = UsageScope.Begin();
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        var answer = ResponseDone(outputTokens: 1000);
+        provider.Emit(Announcement(answer));
+        provider.Emit(answer);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ReadAsync(session).WaitAsync(TimeSpan.FromSeconds(20), Ct));
+        await session.DisposeAsync();
+
+        Assert.Equal(0.01m, Assert.Single(usage.Records).Cost);
+        Assert.Equal([0.01m], budget.Settled);
+    }
+
+    [Fact]
+    public async Task Budget_that_fails_after_the_app_closed_the_session_does_not_break_the_reader()
+    {
+        var provider = new ChannelProvider();
+        var budget = new BrokenBudget();
+        await using var host = Host(provider, services: s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+        using var usage = UsageScope.Begin();
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        budget.BeforeFailure = () => session.DisposeAsync().AsTask();
+        provider.Emit(ResponseDone(outputTokens: 1000));
+
+        await ReadAsync(session).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Assert.Equal(2, budget.Requests);
+        Assert.Equal(0.01m, Assert.Single(usage.Records).Cost);
+        Assert.Equal([0.01m], budget.Settled);
+    }
+
+    /// <summary>One of the costs left in the queue cannot be charged: the next one still is, and the reservation does not stay open.</summary>
+    [Fact]
+    public async Task Cost_that_cannot_be_charged_after_the_close_does_not_hold_the_others()
+    {
+        var provider = new ChannelProvider();
+        var budget = new ChatUsageBudget();
+        var time = new HookedTime();
+        await using var host = Host(provider, services: s =>
+        {
+            s.AddSingleton<ILlmBudget>(budget);
+            s.AddSingleton<TimeProvider>(time);
+        });
+        using var payer = LlmBudget.For(Payer);
+        using var usage = UsageScope.Begin();
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        provider.Emit(ResponseDone(outputTokens: 1000));
+        provider.Emit(ResponseDone(outputTokens: 1000));
+
+        time.OnRead = () => throw new InvalidOperationException("The clock of the first record is broken.");
+        await session.DisposeAsync();
+
+        Assert.Single(usage.Records);
+        Assert.Equal([0.01m], budget.Settled);
+    }
+
+    /// <summary>A tool must not start once the conversation is over, whoever ended it.</summary>
+    [Theory, InlineData(false), InlineData(true)]
+    public async Task Tool_call_received_while_the_session_ends_is_not_given_out(bool timeLimit)
+    {
+        var provider = new ChannelProvider();
+        var time = new HookedTime();
+        await using var host = Host(provider, LongTimeLimit, s => s.AddSingleton<TimeProvider>(time));
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        provider.BeforeMessage = timeLimit ? time.PassLimitAsync : () => session.DisposeAsync().AsTask();
+        provider.Emit(Call());
+
+        var messages = await ReadAsync(session).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Assert.DoesNotContain(messages, m => m is ResponseOutputItemRealtimeServerMessage);
+        Assert.Equal(timeLimit ? 1 : 0, messages.OfType<RealtimeSessionEndedMessage>().Count());
+        await session.DisposeAsync();
+    }
+
+    /// <summary>The end of a response and its call arrive in one frame, received before the time limit and settled after it or while it passes.</summary>
+    [Theory, InlineData(false), InlineData(true)]
+    public async Task Call_of_a_response_that_was_not_settled_before_the_time_limit_is_not_given_out(bool limitDuringTheSettlement)
+    {
+        var provider = new ChannelProvider();
+        var time = new HookedTime();
+        await using var host = Host(provider, LongTimeLimit, s => s.AddSingleton<TimeProvider>(time));
+        using var usage = UsageScope.Begin();
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        if (limitDuringTheSettlement)
+        {
+            time.OnRead = () => time.PassLimitAsync();
+        }
+        else
+        {
+            provider.BeforeMessage = time.PassLimitAsync;
+        }
+
+        var answer = ResponseDone(outputTokens: 1000);
+        provider.Emit(Announcement(answer));
+        provider.Emit(new RealtimeServerMessage { Type = new RealtimeServerMessageType("test.text") });
+        provider.Emit(Call());
+        provider.Emit(answer);
+
+        var messages = await ReadAsync(session).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Assert.Equal(["test.text", "ziarno.session_ended"], messages.Select(m => m.Type.Value));
+        Assert.Equal(0.01m, Assert.Single(usage.Records).Cost);
+        await session.DisposeAsync();
+        Assert.Single(usage.Records);
+    }
+
+    /// <summary>The app stops reading exactly at the end of an answer and reads on later: that answer must not vouch for the call of the next one.</summary>
+    [Fact]
+    public async Task Answer_read_to_its_end_does_not_let_a_later_call_through_after_the_time_limit()
+    {
+        var provider = new ChannelProvider();
+        var time = new HookedTime();
+        await using var host = Host(provider, LongTimeLimit, s => s.AddSingleton<TimeProvider>(time));
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        var answer = ResponseDone(outputTokens: 1000);
+        provider.Emit(Announcement(answer));
+        provider.Emit(answer);
+        await foreach (var message in session.GetStreamingResponseAsync(Ct))
+        {
+            if (message.Type == RealtimeServerMessageType.ResponseDone) break;
+        }
+
+        provider.BeforeMessage = time.PassLimitAsync;
+        provider.Emit(Call());
+
+        Assert.IsType<RealtimeSessionEndedMessage>(Assert.Single(await ReadAsync(session).WaitAsync(TimeSpan.FromSeconds(20), Ct)));
+        await session.DisposeAsync();
+    }
+
+    /// <summary>The app may start another conversation while it handles the last answer, so the budget has to know its cost by then.</summary>
+    [Theory, InlineData(5), InlineData(0.01)]
+    public async Task Answer_that_reaches_the_cost_limit_is_charged_before_the_app_gets_it(double tenantDaily)
+    {
+        var provider = new ChannelProvider();
+        var budget = new InMemoryLlmBudget(new BudgetLimits(TenantDaily: (decimal)tenantDaily));
+        await using var host = Host(provider, o => o.Realtime.Tasks["voice"].MaxSessionCost = 0.01m, s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        provider.Emit(ResponseDone(outputTokens: 1000));
+        List<(RealtimeServerMessage Message, decimal Spent)> seen = [];
+
+        await foreach (var message in session.GetStreamingResponseAsync(Ct))
+        {
+            seen.Add((message, budget.Spent(Payer.Tenant).Today));
+        }
+
+        Assert.Equal([0.01m, 0.01m], seen.Select(s => s.Spent));
+        Assert.Equal(RealtimeEndReason.MaxCost, Assert.IsType<RealtimeSessionEndedMessage>(seen[^1].Message).Reason);
+        await session.DisposeAsync();
+        Assert.Equal(0.01m, budget.Spent(Payer.Tenant).Today);
+    }
+
+    /// <summary>A slow or broken budget must not hold a session that has to end now.</summary>
+    [Theory, InlineData(RealtimeEndReason.MaxCost), InlineData(RealtimeEndReason.MaxTurns)]
+    public async Task Limit_ends_the_session_without_asking_the_budget_again(RealtimeEndReason reason)
+    {
+        var provider = new ChannelProvider();
+        var budget = new BrokenBudget();
+        await using var host = Host(provider, o =>
+        {
+            if (reason == RealtimeEndReason.MaxCost) o.Realtime.Tasks["voice"].MaxSessionCost = 0.01m;
+            else o.Realtime.Tasks["voice"].MaxTurns = 1;
+        }, s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+        await using var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        provider.Emit(ResponseDone(outputTokens: 1000));
+
+        var messages = await ReadAsync(session).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Assert.Equal(reason, Assert.IsType<RealtimeSessionEndedMessage>(messages[^1]).Reason);
+        Assert.Equal([0.01m], budget.Settled);
+        Assert.Equal(1, budget.Requests);
+    }
+
+    [Fact]
+    public async Task Provider_that_refuses_questions_once_closed_does_not_hold_the_reservation()
+    {
+        var provider = new ChannelProvider { RefusesQuestionsOnceClosed = true };
+        var budget = new ChatUsageBudget();
+        await using var host = Host(provider, services: s => s.AddSingleton<ILlmBudget>(budget));
+        using var payer = LlmBudget.For(Payer);
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+
+        await session.DisposeAsync();
+
+        Assert.Equal([0m], budget.Settled);
+    }
+
+    /// <summary>A response that nobody has read yet starts with its own messages, not with the end of the previous one ten minutes ago.</summary>
+    [Fact]
+    public async Task Unread_response_is_not_recorded_with_the_time_since_the_previous_one()
+    {
+        var provider = new ChannelProvider();
+        var time = new HookedTime();
+        await using var host = Host(provider, services: s => s.AddSingleton<TimeProvider>(time));
+        using var usage = UsageScope.Begin();
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        provider.Emit(new ResponseCreatedRealtimeServerMessage(RealtimeServerMessageType.ResponseCreated) { ResponseId = "r1" });
+        provider.Emit(ResponseDone(outputTokens: 1000, id: "r1"));
+        await foreach (var message in session.GetStreamingResponseAsync(Ct))
+        {
+            if (message.Type == RealtimeServerMessageType.ResponseDone) break;
+        }
+
+        time.Skipped = TimeSpan.FromMinutes(10);
+        var answer = ResponseDone(outputTokens: 1000, id: "r2");
+        provider.Emit(Announcement(answer));
+        provider.Emit(new ResponseCreatedRealtimeServerMessage(RealtimeServerMessageType.ResponseCreated) { ResponseId = "r2" });
+        provider.Emit(answer);
+        await session.DisposeAsync();
+
+        Assert.Equal(2, usage.Records.Count);
+        Assert.All(usage.Records, r => Assert.InRange(r.Duration, TimeSpan.Zero, TimeSpan.FromMinutes(1)));
+    }
+
+    /// <summary>A provider written by the app may give the whole conversation again on every read, so closing must not read it.</summary>
+    [Fact]
+    public async Task Session_that_reports_no_unread_messages_is_not_read_again_when_it_closes()
+    {
+        var provider = new ChannelProvider { ReportsUnread = false };
+        await using var host = Host(provider);
+        using var usage = UsageScope.Begin();
+        var session = await host.GetRequiredService<IZiarno>().Realtime("voice").CreateSessionAsync(cancellationToken: Ct);
+        provider.Emit(ResponseDone(outputTokens: 1000));
+        provider.Emit(ResponseDone(outputTokens: 1000));
+        await foreach (var _ in session.GetStreamingResponseAsync(Ct))
+        {
+            break;
+        }
+
+        await session.DisposeAsync();
+
+        Assert.Equal(1, provider.Reads);
+        Assert.Single(usage.Records);
+    }
+
+    private sealed class BrokenBudget : ILlmBudget
+    {
+        public int Requests { get; private set; }
+
+        public Func<Task>? BeforeFailure { get; set; }
+
+        public List<decimal> Settled { get; } = [];
+
+        public async ValueTask<BudgetReservation> ReserveAsync(BudgetRequest request, CancellationToken cancellationToken)
+        {
+            if (Requests++ == 0)
+            {
+                return new BudgetReservation(request);
+            }
+
+            await (BeforeFailure?.Invoke() ?? Task.CompletedTask);
+            throw new InvalidOperationException("The budget database is gone.");
+        }
+
+        public ValueTask SettleAsync(BudgetReservation reservation, decimal actualCost, CancellationToken cancellationToken)
+        {
+            Settled.Add(actualCost);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class BudgetClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 9, 10, 12, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static void LongTimeLimit(ZiarnoOptions options) => options.Realtime.Tasks["voice"].MaxSessionSeconds = (int)HookedTime.Limit.TotalSeconds;
+
     private sealed class HookedTime : TimeProvider
     {
+        public static readonly TimeSpan Limit = TimeSpan.FromHours(1);
+        private Action? _limit;
+
+        /// <summary>The time limit of the session passes now.</summary>
+        public Task PassLimitAsync()
+        {
+            _limit!();
+            return Task.CompletedTask;
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (dueTime > Limit / 2)
+            {
+                _limit = () => callback(state);
+            }
+
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
+
         public Action? OnRead { get; set; }
+
+        /// <summary>Time that passed without waiting for it.</summary>
+        public TimeSpan Skipped { get; set; }
+
+        public override long GetTimestamp() => base.GetTimestamp() + (long)(Skipped.TotalSeconds * TimestampFrequency);
 
         public override DateTimeOffset GetUtcNow()
         {
@@ -537,8 +901,17 @@ public sealed class RealtimeLimitsTests
             .SelectMany(m => m.Item.Contents).OfType<FunctionResultContent>().Single(r => r.CallId == callId).Result?.ToString();
     }
 
-    private static ResponseCreatedRealtimeServerMessage ResponseDone(long outputTokens) => new(RealtimeServerMessageType.ResponseDone)
+    private static ResponseOutputItemRealtimeServerMessage Call() => new(RealtimeServerMessageType.ResponseOutputItemDone)
     {
+        Item = new RealtimeConversationItem([new FunctionCallContent("c1", "pay", new Dictionary<string, object?>())]),
+    };
+
+    /// <summary>What a provider session of Ziarno puts in front of a batch that ends with this response.</summary>
+    private static RealtimeServerMessage Announcement(RealtimeServerMessage answer) => new() { Type = new("ziarno.response_finished"), RawRepresentation = answer };
+
+    private static ResponseCreatedRealtimeServerMessage ResponseDone(long outputTokens, string? id = null) => new(RealtimeServerMessageType.ResponseDone)
+    {
+        ResponseId = id,
         Status = "completed",
         Usage = new UsageDetails { InputTokenCount = 0, OutputTokenCount = outputTokens },
     };
@@ -614,6 +987,18 @@ public sealed class RealtimeLimitsTests
 
         public TaskCompletionSource ClosedSignal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        /// <summary>Runs after a message was taken from the queue and before the reader gets it.</summary>
+        public Func<Task>? BeforeMessage { get; set; }
+
+        /// <summary>The session of Gemini Live hands over what nobody has read; a session written by an app does not.</summary>
+        public bool ReportsUnread { get; init; } = true;
+
+        /// <summary>A session written by an app may throw at any call after its end.</summary>
+        public bool RefusesQuestionsOnceClosed { get; init; }
+
+        /// <summary>How many times the conversation was read.</summary>
+        public int Reads { get; private set; }
+
         IReadOnlyCollection<string> IZiarnoProvider.Types => [Type];
 
         public RealtimeSessionOptions? Options { get; private set; }
@@ -655,13 +1040,33 @@ public sealed class RealtimeLimitsTests
 
         public async IAsyncEnumerable<RealtimeServerMessage> GetStreamingResponseAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            Reads++;
             await foreach (var message in _messages.Reader.ReadAllAsync(cancellationToken))
             {
+                if (BeforeMessage is { } before)
+                {
+                    await before();
+                }
+
                 yield return message;
             }
         }
 
-        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            RefusesQuestionsOnceClosed && ClosedSignal.Task.IsCompleted ? throw new ObjectDisposedException(nameof(ChannelProvider))
+            : serviceKey is "ziarno.unread_messages" && ReportsUnread ? new Func<IReadOnlyList<RealtimeServerMessage>>(TakeUnread)
+            : null;
+
+        private List<RealtimeServerMessage> TakeUnread()
+        {
+            List<RealtimeServerMessage> left = [];
+            while (_messages.Reader.TryRead(out var message))
+            {
+                left.Add(message);
+            }
+
+            return left;
+        }
 
         public ValueTask DisposeAsync()
         {

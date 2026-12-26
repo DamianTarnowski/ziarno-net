@@ -344,15 +344,18 @@ internal sealed partial class SinkUsageReporter(
     public ValueTask ReportAsync(LlmUsageRecord record, CancellationToken cancellationToken = default) =>
         ReportAsync(record, cancellationToken, payer: null);
 
-    /// <summary>Distributes a record; the payer (tenant, user) comes from the call, from the current async flow or from the budget default.</summary>
-    public async ValueTask ReportAsync(LlmUsageRecord record, CancellationToken cancellationToken, Budgets.BudgetSubject? payer)
+    /// <summary>
+    /// Distributes a record; the payer (tenant, user) comes from the call, from the current async flow or from the budget default. With
+    /// <paramref name="exactPayer"/> only <paramref name="payer"/> counts, and null means "no payer" (a batch sent without one and collected by another process).
+    /// </summary>
+    public async ValueTask ReportAsync(LlmUsageRecord record, CancellationToken cancellationToken, Budgets.BudgetSubject? payer, bool exactPayer = false)
     {
         if (record.AiOperation is null && AiOperationScope.Current is { } aiOperation)
         {
             record = record with { AiOperation = aiOperation };
         }
 
-        var subject = payer ?? Budgets.LlmBudget.Subject ?? defaultPayer;
+        var subject = exactPayer ? payer : payer ?? Budgets.LlmBudget.Subject ?? defaultPayer;
         var attributionSubject = payer ?? (record.Tenant is null && record.User is null ? subject : null);
         if (record.Tenant is null && subject is not null)
         {
@@ -972,8 +975,8 @@ internal sealed class UsageReporter(
     }
 
     /// <summary>Distributes a record; the payer (tenant, user) comes from the call or from the current async flow.</summary>
-    public ValueTask ReportAsync(LlmUsageRecord record, CancellationToken cancellationToken, Budgets.BudgetSubject? payer = null) =>
-        _sinks.ReportAsync(record, cancellationToken, payer);
+    public ValueTask ReportAsync(LlmUsageRecord record, CancellationToken cancellationToken, Budgets.BudgetSubject? payer = null, bool exactPayer = false) =>
+        _sinks.ReportAsync(record, cancellationToken, payer, exactPayer);
 
     private static long BatchCount(UsageDetails usage, string key) => usage.AdditionalCounts?.GetValueOrDefault(key) ?? 0;
 }
