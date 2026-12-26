@@ -1,5 +1,7 @@
 # Ziarno
 
+[![CI](https://github.com/DamianTarnowski/ziarno-net/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DamianTarnowski/ziarno-net/actions/workflows/ci.yml)
+
 [Run without a key](#try-a-budget-without-a-key) · [Connect a model](#connect-a-model) · [Packages](#packages) · [Tools](docs/tools.md) · [Documentation](#documentation)
 
 **One named task can use several model providers.** Your .NET application asks for `assistant` or `read-invoice`. Configuration picks the model, fallback order and data residency. Your application sets spending limits. The client in your application is still `IChatClient` from Microsoft.Extensions.AI.
@@ -115,6 +117,8 @@ The libraries target .NET 10 and .NET 11. Install the core and the providers you
 - **[Ziarno.Google](https://www.nuget.org/packages/Ziarno.Google/0.2.1)** supports Gemini on Vertex AI and through the Gemini API.
 - **[Ziarno.Ollama](https://www.nuget.org/packages/Ziarno.Ollama/0.2.1)** supports local Ollama models, whisper.cpp and Piper.
 - **[Ziarno.Generators](https://www.nuget.org/packages/Ziarno.Generators/0.2.1)** generates tools from `[ZiarnoTool]` methods.
+
+The five runtime packages include [debugging support through NuGet symbols and Source Link](docs/testing.md#debug-a-released-package). The generator runs at compile time.
 
 [Core](src/Ziarno/) · [OpenAI](src/Ziarno.OpenAI/) · [Anthropic](src/Ziarno.Anthropic/) · [Google](src/Ziarno.Google/) · [Ollama](src/Ziarno.Ollama/) · [Generator](src/Ziarno.Generators/)
 
