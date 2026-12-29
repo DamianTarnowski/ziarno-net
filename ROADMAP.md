@@ -4,9 +4,7 @@ This is the current intention, not a promise. The order may change with what use
 
 ## Available now
 
-The [six public packages](README.md#packages) support .NET 10 and .NET 11. The [0.2.1 upgrade guide](docs/upgrading.md) covers changes to masking, budgets, tools and voice. The [budget sample](samples/Budget/README.md) runs offline.
-
-The source for 0.3.0 adds [usage records and budgets in PostgreSQL and SQLite](docs/databases.md). These two packages are not on NuGet yet.
+The [eight public packages](README.md#packages) support .NET 10 and .NET 11. Two of them keep [usage records and budgets in PostgreSQL or SQLite](docs/databases.md). The [upgrade guide](docs/upgrading.md) covers changes to budgets, tools, drafts and voice in 0.3.0. The [budget sample](samples/Budget/README.md) runs offline.
 
 ## Next
 

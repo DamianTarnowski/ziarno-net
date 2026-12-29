@@ -6,7 +6,7 @@
 dotnet test tests/Ziarno.Tests
 ```
 
-The [0.2.1 source](https://github.com/DamianTarnowski/ziarno-net/tree/v0.2.1) passed 6,516 offline tests on .NET 10 and 6,556 on .NET 11. Counts vary by revision. Once packages are restored, the tests need no network or keys. With the .NET 11 SDK and both runtimes, the command above runs both targets.
+The [0.3.0 source](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.0) passed 7,059 offline tests on .NET 10 and 7,100 on .NET 11. Counts vary by revision. Once packages are restored, the tests need no network or keys. With the .NET 11 SDK and both runtimes, the command above runs both targets.
 
 To exercise just the changes to contact fields and balances, run `dotnet test tests/Ziarno.Tests --filter "FullyQualifiedName~PhoneMaskingTests|FullyQualifiedName~BudgetTests"`. To try the installed package in a clean console project, run the [two masking examples](data-masking.md).
 
@@ -26,15 +26,15 @@ The SQLite package needs no server. Its tests are among the offline ones.
 
 ## Continuous integration
 
-The [CI workflow](../.github/workflows/ci.yml) runs on pushes and pull requests to `main`. It restores and builds the solution in Release on Ubuntu, then runs `Ziarno.Tests` separately on .NET 10 and .NET 11. The solution includes the live test project for compilation. CI runs only the offline suite and needs no provider keys.
+The [CI workflow](../.github/workflows/ci.yml) runs on pushes and pull requests to `main`. It restores and builds the solution in Release on Ubuntu, then runs `Ziarno.Tests` separately on .NET 10 and .NET 11. `Ziarno.DatabaseTests` follows on both, against a temporary PostgreSQL server that the job starts from the binaries on the runner. The live test project is only compiled. CI calls no model and needs no provider keys.
 
 [Latest runs and test output](https://github.com/DamianTarnowski/ziarno-net/actions/workflows/ci.yml)
 
 ## Debug a released package
 
-For 0.2.1, the core and four provider libraries have separate `.snupkg` symbol packages on NuGet. Each has a Portable PDB for .NET 10 and .NET 11. The source generator is an analyzer and has no separate symbol package.
+The core, the four providers and the two database packages have separate `.snupkg` symbol packages on NuGet. Each has a Portable PDB for .NET 10 and .NET 11. The source generator is an analyzer and has no separate symbol package.
 
-Enable the [NuGet symbol server](https://learn.microsoft.com/dotnet/standard/library-guidance/nuget#symbol-packages) and Source Link in your debugger. When you step into Ziarno, Source Link resolves the file at the commit that built the package. For 0.2.1 that is [22fcf66](https://github.com/DamianTarnowski/ziarno-net/tree/v0.2.1). Subsequent documentation changes on `main` do not move the release tag.
+Enable the [NuGet symbol server](https://learn.microsoft.com/dotnet/standard/library-guidance/nuget#symbol-packages) and Source Link in your debugger. When you step into Ziarno, Source Link resolves the file at the commit that built the package. For 0.3.0 that is the commit of the tag [v0.3.0](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.0). Subsequent documentation changes on `main` do not move the release tag.
 
 ## Live tests
 

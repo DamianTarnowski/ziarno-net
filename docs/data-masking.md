@@ -7,7 +7,7 @@ Both examples below run locally with the core package. Each is a complete `Progr
 ```sh
 dotnet new console -o ContactCheck
 cd ContactCheck
-dotnet add package Ziarno --version 0.2.1
+dotnet add package Ziarno --version 0.3.0
 ```
 
 ## Count and remove recognized values

@@ -15,7 +15,7 @@ This project uses the source tree. Use the .NET 11 SDK. From the repository root
 
 The program runs the real in-memory budget twice. A local clock advances instantly. All amounts are illustrative. The example creates no AI client and needs no credentials. The first package restore can require an internet connection.
 
-If you are evaluating the public package, follow the [0.2.1 upgrade guide](../../docs/upgrading.md) and try the [console examples](../../docs/data-masking.md) directly on NuGet.
+If you are evaluating the public package, follow the [upgrade guide](../../docs/upgrading.md) and try the [console examples](../../docs/data-masking.md) directly on NuGet.
 
 ## Change the time
 

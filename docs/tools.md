@@ -42,7 +42,7 @@ A parameter can be a type with several shapes, described with `[JsonPolymorphic]
 
 ## Optional fields and strict mode
 
-For OpenAI and compatible servers, a property may be valid only when omitted or set to a non-null value. Strict mode can force the model to invent that value. Ziarno 0.2.1 checks nested objects, list items and schema references as well as top-level parameters. It sends the tool without strict mode when a field can only be omitted to express absence.
+For OpenAI and compatible servers, a property may be valid only when omitted or set to a non-null value. Strict mode can force the model to invent that value. Ziarno checks nested objects, list items and schema references as well as top-level parameters. It sends the tool without strict mode when a field can only be omitted to express absence.
 
 Mark fields that must be present as `required`. Allow `null` explicitly when it is a meaningful input. Keep a field optional if a caller can leave it out. A constructor parameter of a record class without a default is required. For a record struct this rule applies to generated tools.
 

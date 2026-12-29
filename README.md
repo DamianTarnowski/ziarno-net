@@ -6,9 +6,7 @@
 
 **One named task can use several model providers.** Your .NET application asks for `assistant` or `read-invoice`. Configuration picks the model, fallback order and data residency. Your application sets spending limits. The client in your application is still `IChatClient` from Microsoft.Extensions.AI.
 
-**Public release [0.2.1](https://www.nuget.org/packages/Ziarno/0.2.1)** for .NET 10 and .NET 11 fixes overlapping personal data in text and JSON, expired budget reservations and interrupted tool runs. [Upgrade from 0.2.0](docs/upgrading.md) · [Changes](CHANGELOG.md#021-2026-12-26) · [Source at v0.2.1](https://github.com/DamianTarnowski/ziarno-net/tree/v0.2.1)
-
-This branch contains work for **0.2.2 (unreleased)**. The install commands use the published 0.2.1 packages. See [what to test before upgrading](docs/upgrading.md#testing-the-022-source) when evaluating this source tree.
+**Release [0.3.0](https://www.nuget.org/packages/Ziarno/0.3.0)** for .NET 10 and .NET 11 keeps usage records and budgets in PostgreSQL or SQLite, so several instances can share one limit. It also fixes tool calls, drafts, voice and the cost of failed answers. [Upgrade from 0.2.x](docs/upgrading.md) · [Changes](CHANGELOG.md#030-2026-12-30) · [Source at v0.3.0](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.0)
 
 [Follow a request](docs/architecture.md) · [Task configuration](docs/configuration.md) · [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai)
 
@@ -100,7 +98,7 @@ The cost can be unknown. Check for `null` before displaying a total. This exampl
 
 - **Routing.** Configuration maps a task to a model, its alternatives and reasoning settings. Startup validation finds incomplete references. A live `CheckAsync` also asks the configured models a short question, which can incur a charge.
 - **Retries and fallback.** Retries respect `Retry-After`. The routing policy can move to the next model and temporarily skip one that keeps failing.
-- **Cost.** Usage includes tool rounds and embeddings. Per-user and per-tenant limits are checked before dispatch. Several instances can [share a budget in PostgreSQL](docs/databases.md) from the 0.3.0 source.
+- **Cost.** Usage includes tool rounds and embeddings. Per-user and per-tenant limits are checked before dispatch. Several instances can [share a budget in PostgreSQL](docs/databases.md).
 - **Tools.** The application chooses which calls can run, which need approval and which tools stay unavailable. It can hold writes after a tool has read untrusted content. The source generator builds JSON schemas at compile time.
 - **Personal data.** [Remove contact details or restore them in one case](docs/data-masking.md). Both examples work with the core package alone and run without a key.
 - **Runtime.** Providers use HTTP directly. Generated tools can run under Native AOT. The library also handles batches, compaction, token counting, voice, speech and images.
@@ -111,24 +109,24 @@ The cost can be unknown. Check for `null` before displaying a total. This exampl
 
 The libraries target .NET 10 and .NET 11. Install the core and the providers you use. Keep the same version across packages. NuGet can report incompatible versions as warning `NU1608`.
 
-- **[Ziarno](https://www.nuget.org/packages/Ziarno/0.2.1)** handles tasks, routing, retries, costs, budgets, tools and structured extraction.
-- **[Ziarno.OpenAI](https://www.nuget.org/packages/Ziarno.OpenAI/0.2.1)** supports OpenAI, Azure OpenAI, compatible chat endpoints and Azure Speech.
-- **[Ziarno.Anthropic](https://www.nuget.org/packages/Ziarno.Anthropic/0.2.1)** supports Anthropic Messages.
-- **[Ziarno.Google](https://www.nuget.org/packages/Ziarno.Google/0.2.1)** supports Gemini on Vertex AI and through the Gemini API.
-- **[Ziarno.Ollama](https://www.nuget.org/packages/Ziarno.Ollama/0.2.1)** supports local Ollama models, whisper.cpp and Piper.
-- **[Ziarno.Generators](https://www.nuget.org/packages/Ziarno.Generators/0.2.1)** generates tools from `[ZiarnoTool]` methods.
+- **[Ziarno](https://www.nuget.org/packages/Ziarno/0.3.0)** handles tasks, routing, retries, costs, budgets, tools and structured extraction.
+- **[Ziarno.OpenAI](https://www.nuget.org/packages/Ziarno.OpenAI/0.3.0)** supports OpenAI, Azure OpenAI, compatible chat endpoints and Azure Speech.
+- **[Ziarno.Anthropic](https://www.nuget.org/packages/Ziarno.Anthropic/0.3.0)** supports Anthropic Messages.
+- **[Ziarno.Google](https://www.nuget.org/packages/Ziarno.Google/0.3.0)** supports Gemini on Vertex AI and through the Gemini API.
+- **[Ziarno.Ollama](https://www.nuget.org/packages/Ziarno.Ollama/0.3.0)** supports local Ollama models, whisper.cpp and Piper.
+- **[Ziarno.Generators](https://www.nuget.org/packages/Ziarno.Generators/0.3.0)** generates tools from `[ZiarnoTool]` methods.
+- **[Ziarno.Usage.PostgreSql](https://www.nuget.org/packages/Ziarno.Usage.PostgreSql/0.3.0)** keeps usage records and [budgets shared by several instances](docs/databases.md#postgresql).
+- **[Ziarno.Usage.Sqlite](https://www.nuget.org/packages/Ziarno.Usage.Sqlite/0.3.0)** keeps both [in a file on one machine](docs/databases.md#sqlite). It is experimental.
 
-Two more are in the source for 0.3.0 and not on NuGet yet: [Ziarno.Usage.PostgreSql](docs/databases.md#postgresql) and [Ziarno.Usage.Sqlite](docs/databases.md#sqlite). They keep usage records and budgets in a database.
+The seven runtime packages include [debugging support through NuGet symbols and Source Link](docs/testing.md#debug-a-released-package). The generator runs at compile time.
 
-The five runtime packages include [debugging support through NuGet symbols and Source Link](docs/testing.md#debug-a-released-package). The generator runs at compile time.
-
-[Core](src/Ziarno/) · [OpenAI](src/Ziarno.OpenAI/) · [Anthropic](src/Ziarno.Anthropic/) · [Google](src/Ziarno.Google/) · [Ollama](src/Ziarno.Ollama/) · [Generator](src/Ziarno.Generators/)
+[Core](src/Ziarno/) · [OpenAI](src/Ziarno.OpenAI/) · [Anthropic](src/Ziarno.Anthropic/) · [Google](src/Ziarno.Google/) · [Ollama](src/Ziarno.Ollama/) · [Generator](src/Ziarno.Generators/) · [PostgreSQL](src/Ziarno.Usage.PostgreSql/) · [SQLite](src/Ziarno.Usage.Sqlite/)
 
 For the two-provider example above, run these commands inside your application project.
 
-1. `dotnet add package Ziarno --version 0.2.1`
-2. `dotnet add package Ziarno.OpenAI --version 0.2.1`
-3. `dotnet add package Ziarno.Anthropic --version 0.2.1`
+1. `dotnet add package Ziarno --version 0.3.0`
+2. `dotnet add package Ziarno.OpenAI --version 0.3.0`
+3. `dotnet add package Ziarno.Anthropic --version 0.3.0`
 
 ## Try it
 

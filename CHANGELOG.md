@@ -2,17 +2,17 @@
 
 Changes in behavior are listed even when no signature changed. Before 1.0 a minor version may contain breaking changes.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-30)
 
-Two new packages keep usage and budgets in a database. The six existing packages have the changes listed under 0.2.2 below and no others in behavior. See [Usage and budgets in a database](docs/databases.md).
+Two new packages keep usage and budgets in a database. Nothing was removed from the public API of the six existing packages. They gain fixes to tools, budgets, voice and provider errors. When upgrading, move all installed packages to 0.3.0 together.
+
+[Upgrade guide](docs/upgrading.md) · [Usage and budgets in a database](docs/databases.md) · [NuGet](https://www.nuget.org/packages/Ziarno/0.3.0) · [Compare v0.2.1 and v0.3.0](https://github.com/DamianTarnowski/ziarno-net/compare/v0.2.1...v0.3.0)
+
+### New packages
 
 - `Ziarno.Usage.PostgreSql` writes every model call to a table and shares one set of limits between instances. Settlements and records wait in memory while the database is away. A connection that breaks at COMMIT neither loses a cost nor charges it twice. Totals by tenant, model and day are stable API; `ByDimensionAsync` (by user, role, team, function or data class) is experimental under `ZIARNO006`.
 - `Ziarno.Usage.Sqlite` does the same in a file on one machine. It is experimental under the new identifier `ZIARNO031`.
 - Both can remove the identifier of a deleted user and keep the costs of the tenant.
-
-## 0.2.2 (unreleased)
-
-This section covers changes since the published [0.2.1 source](https://github.com/DamianTarnowski/ziarno-net/tree/v0.2.1). See [what to test in your application](docs/upgrading.md#testing-the-022-source).
 
 ### Before upgrading
 

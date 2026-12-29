@@ -37,7 +37,7 @@ When a price is about to change, put the new one in `Pricing:Changes` with `Effe
 
 ## Store usage
 
-Two packages in the 0.3.0 source write the records and count the budget [in PostgreSQL or in a SQLite file](databases.md). To keep records anywhere else, implement `ILlmUsageSink`:
+Two packages write the records and count the budget [in PostgreSQL or in a SQLite file](databases.md). To keep records anywhere else, implement `ILlmUsageSink`:
 
 ```csharp
 builder.Services.AddZiarno(builder.Configuration).AddOpenAI().AddUsageSink<DatabaseUsageSink>();
@@ -78,7 +78,7 @@ app.Use(async (http, next) =>
 
 Each limit uses one currency. The built-in prices use US dollars. Use `Spent(tenant, user, currency)` to read amounts separately.
 
-In 0.2.1, a charge already incurred in a different currency can be kept outside the limit. In the 0.2.2 source, `AlreadyIncurred` bypasses an exhausted amount limit only. A positive estimate or a reservation marked `CostUnknown` with a different currency from an active limit raises `InvalidRequest` with `LlmException.BudgetCurrencyMismatchCode` as its provider code. Reconcile any work already billed with the provider.
+Before 0.3.0, a charge already incurred in a different currency could be kept outside the limit. Since 0.3.0, `AlreadyIncurred` bypasses an exhausted amount limit only. A positive estimate or a reservation marked `CostUnknown` with a different currency from an active limit raises `InvalidRequest` with `LlmException.BudgetCurrencyMismatchCode` as its provider code. Reconcile any work already billed with the provider.
 
 The cost of a voice conversation is not known before the first response, so a budget that already counts in another currency refuses the conversation before it connects. Give the model, its fallbacks and the transcription of a voice task prices in the same currency. `MaxSessionCost` adds up the same prices, so a task with this limit needs one currency for the model and its transcription also without a budget.
 
@@ -94,7 +94,7 @@ Before each request Ziarno reserves an estimated amount, and afterwards it settl
 
 A budget does not see the calls to a model without a price; they go through with one warning per model in the log. Check that every paid model has a price. The [experimental](experimental-apis.md) option `RequirePricing` in `BudgetOptions` (`ZIARNO006`) refuses chat and embeddings of models without one. It looks only at calls with a payer, so use it together with `RequireSubject`.
 
-The [experimental](experimental-apis.md) `CompositeLlmBudget` (`ZIARNO006`) puts several budgets together, for example one of the tenant and one of a single case. The tiers are asked in order, and a call has to fit into every one of them. In 0.2.2 a `Monitor` tier reports an exhausted amount or a budget currency mismatch after all enforcing tiers have accepted the reservation. Other errors still propagate.
+The [experimental](experimental-apis.md) `CompositeLlmBudget` (`ZIARNO006`) puts several budgets together, for example one of the tenant and one of a single case. The tiers are asked in order, and a call has to fit into every one of them. Since 0.3.0 a `Monitor` tier reports an exhausted amount or a budget currency mismatch after all enforcing tiers have accepted the reservation. Other errors still propagate.
 
 ## Read a pending balance
 
@@ -109,7 +109,7 @@ Compare **Before the next job** at minutes four and five. The caption job fits o
   and charges the full actual cost to counters that still exist for the original period. Submitting the same receipt again within the in-memory history
   returns `AlreadySettled`.
 
-In the 0.2.2 source, an ordinary voice reservation with `CostUnknown` and a zero estimate holds the currency until settlement. When an answer arrives on a later day, its charge follows that day even across a month boundary. A clock correction cannot move the charge behind the latest day observed by the budget. A pending export still belongs to its original periods.
+Since 0.3.0, an ordinary voice reservation with `CostUnknown` and a zero estimate holds the currency until settlement. When an answer arrives on a later day, its charge follows that day even across a month boundary. A clock correction cannot move the charge behind the latest day observed by the budget. A pending export still belongs to its original periods.
 
 In-memory counters and the bounded duplicate history are local to the current process. Exporting
 reservation state alone does not persist that history. The durable reservation API is experimental.
@@ -118,7 +118,7 @@ reservation state alone does not persist that history. The durable reservation A
 
 ## Background jobs
 
-A batch keeps the payer that was set when you sent it, or the one from `WithBudget` in the options of its requests. All its requests need the same payer. In 0.2.1 a batch submitted without a payer leaves usage records without a tenant. A collector’s current payer or default subject cannot take over that cost. With a budget configured, Ziarno logs a warning.
+A batch keeps the payer that was set when you sent it, or the one from `WithBudget` in the options of its requests. All its requests need the same payer. A batch submitted without a payer leaves usage records without a tenant. A collector’s current payer or default subject cannot take over that cost. With a budget configured, Ziarno logs a warning.
 
 The payer follows the asynchronous flow, and a job queue breaks that flow. Capture the context when you add the job and restore it when the job runs:
 
