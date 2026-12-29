@@ -333,14 +333,16 @@ public sealed partial class PostgresUsageSink : ILlmUsageSink, IAsyncDisposable
             _ => " AND tenant = @tenant",
         };
         long affected = 0;
+        // Another instance may already write columns that the owner has just added. Without the identifier nobody would find the role and team in them again.
+        if (Volatile.Read(ref _shape) is not { Complete: true }) InvalidateShape();
         await ReadWithShapeAsync(async shape =>
         {
             var set = "user_id = NULL";
             if (shape.Has("usage_role")) set += ", usage_role = NULL";
             if (shape.Has("usage_team")) set += ", usage_team = NULL";
             await using var command = _dataSource.CreateCommand($"UPDATE {_table} SET {set} WHERE user_id = @user{filter}");
-            command.Parameters.AddWithValue("user", userId);
-            if (tenant is not null and not NoTenant) command.Parameters.AddWithValue("tenant", tenant);
+            command.Parameters.AddWithValue("user", StorableText.Clean(userId));   // as the records were stored
+            if (tenant is not null and not NoTenant) command.Parameters.AddWithValue("tenant", StorableText.Clean(tenant));
             affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }, cancellationToken).ConfigureAwait(false);
         return affected;
@@ -768,7 +770,7 @@ public sealed partial class PostgresUsageSink : ILlmUsageSink, IAsyncDisposable
     {
         var records = previous.Records;
         var withOperationId = previous.WithOperationId;
-        static string? Text(string? value) => value is null ? null : StorableText.Clean(value);
+        static string? Text(string? value) => StorableText.Clean(value);   // nullable, as in the rows
 
         // The database keeps microseconds; Npgsql cuts off the rest.
         var expected = records.CountBy(r => (

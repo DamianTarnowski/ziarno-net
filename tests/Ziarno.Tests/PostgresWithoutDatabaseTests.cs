@@ -79,6 +79,29 @@ public sealed class PostgresWithoutDatabaseTests
         Assert.DoesNotContain("private-user", string.Join('\n', log.All), StringComparison.Ordinal);
     }
 
+    /// <summary>A caller may settle again after an error elsewhere (CompositeLlmBudget). One cost waits once and is reported once.</summary>
+    [Fact]
+    public async Task A_settlement_repeated_while_it_waits_is_counted_once()
+    {
+        var log = new Lines();
+        var budget = Budget(log);
+        var reservation = Reservation(budget, "tenant-a");
+        for (var i = 0; i < 3; i++) await budget.SettleAsync(reservation, 0.02m, Ct);
+        await budget.DisposeAsync();
+        Assert.Equal(1, budget.Unsettled);
+        Assert.Contains("0.02 USD for tenant-a (1 settlements)", Assert.Single(log.All, static line => line.StartsWith("Error", StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
+    /// <summary>With several hosts in the connection string Npgsql wraps one error for each of them. It is an outage as with one host, so the cost waits in the queue.</summary>
+    [Fact]
+    public async Task Several_hosts_that_do_not_answer_are_an_outage_too()
+    {
+        await using var source = NpgsqlDataSource.Create("Host=127.0.0.1:1,127.0.0.1:2;Database=none;Username=none;Timeout=2");
+        var error = await Assert.ThrowsAsync<NpgsqlException>(() => source.OpenConnectionAsync(Ct).AsTask());
+        Assert.IsType<AggregateException>(error.InnerException);
+        Assert.True(PostgresOutage.Is(error));
+    }
+
     [Fact]
     public async Task A_durable_reservation_gives_the_error_to_the_caller()
     {

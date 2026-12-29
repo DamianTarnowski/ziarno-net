@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace Ziarno.Usage.PostgreSql;
 
 /// <summary>
@@ -7,8 +9,14 @@ namespace Ziarno.Usage.PostgreSql;
 internal static class StorableText
 {
     /// <summary>Without U+0000 and with U+FFFD in place of half a character. Correct text is returned without copying.</summary>
-    public static string Clean(string text)
+    [return: NotNullIfNotNull(nameof(text))]
+    public static string? Clean(string? text)
     {
+        if (text is null)
+        {
+            return null;
+        }
+
         if (text.Contains('\0', StringComparison.Ordinal))
         {
             text = text.Replace("\0", "", StringComparison.Ordinal);

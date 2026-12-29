@@ -58,14 +58,14 @@ DELETE FROM ziarno_usage.llm_usage WHERE at < now() - interval '13 months';
 
 The application does not need the right to create tables. When something is missing and its role may not create it, `EnsureCreatedAsync` throws an `InvalidOperationException` whose message contains the script for the owner. The same script comes from `GetSchemaScript("app_role")` on both classes, with the rights that the role needs.
 
-A later version of the package may add columns to the usage table. If the role may not add them, records are written without the new fields, and the log has one warning with the command for the owner. No restart is needed after it is run.
+A later version of the package may add columns to the usage table. Let the owner run its `GetSchemaScript` before you deploy that version. Without it `EnsureCreatedAsync` throws the `PostgresException` of the refusal (42501), and the log has the command for the owner. An application that catches this error keeps writing records without the new fields, and fills them in without a restart once the owner has run the command.
 
 ### When the database is away
 
-- **A reservation** is tried again for up to two seconds, and then the model call fails. With `FailOpen` the call goes through without a budget, with a warning in the log.
+- **A reservation** is tried once more, for up to two seconds, and then the model call fails. With `FailOpen` the call goes through without a budget, with a warning in the log. A wrong password, a missing table or a payer that cannot be stored is not an outage, so it is an error also with `FailOpen`.
 - **A settlement** does not hold up the answer. It waits in a queue of up to 10,000 entries, and meanwhile its estimate still counts. When the application closes, it gives the queue 8 seconds. What could not be written is in the log with the tenant and the amount, and `Unsettled` counts it.
 - **Usage records** wait in memory, 10,000 by default (`Capacity`). Above that they are dropped, and `Dropped` counts them. Closing takes up to 10 seconds.
-- **A connection that breaks during COMMIT** leaves the application without an answer. The next attempt first finds out whether the previous one was written, so a cost is charged once and a record is stored once.
+- **A connection that breaks during COMMIT** leaves the application without an answer. The next attempt first finds out whether the previous one was written, so a cost is charged once and a record is stored once. If the reservation has expired in the meantime, the budget cannot tell; it charges nothing more and reports the amount in the log and in `Unsettled`.
 
 A process that dies loses what was still in its memory. Its reservations stop counting after `ReservationTtl`, 15 minutes by default.
 
@@ -87,9 +87,11 @@ Add `ZIARNO031` to `NoWarn`. Both can share one file, and several processes on o
 
 ## Delete a user
 
-When an account is deleted, call `AnonymizeUserAsync` on the usage table and on the budget. Records keep the cost, model and time and lose the user, role and team. The counters of the user disappear, and the spending of the tenant stays. A call that was in progress still charges the tenant and does not bring the user back.
+When an account is deleted, call `AnonymizeUserAsync` on the usage table and on the budget. Records keep the cost, model and time and lose the user, role and team. The counters of the user disappear, and the spending of the tenant stays. Settling a call that was in progress charges the tenant and does not bring the counters back.
 
-With several instances, records waiting in the memory of another one can arrive a moment later with the identifier. Stop the calls of the user first, and repeat `AnonymizeUserAsync` after a few seconds.
+The usage record of such a call is a different matter: it is written when the call ends, with the identifier. The same applies to records waiting in the memory of another instance. Stop the calls of the user first, and repeat `AnonymizeUserAsync` after a few seconds.
+
+SQLite keeps old pages in its write-ahead log until nobody is reading the file. `AnonymizeUserAsync` empties the log, but not while a report is running. Repeat the call at a quiet moment.
 
 ## Tests
 

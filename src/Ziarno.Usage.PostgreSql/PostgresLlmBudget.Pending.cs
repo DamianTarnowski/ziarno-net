@@ -39,12 +39,18 @@ public sealed partial class PostgresLlmBudget
     {
         lock (_pendingLock)
         {
+            if (state.Queued || state.Confirmed)
+            {
+                return true;
+            }
+
             if (_pendingClosed || _pending.Count >= PendingCapacity || (error is null && !_pendingRunning))
             {
                 return false;
             }
 
             _pending.Enqueue(new PendingSettlement(reservation, state, cost));
+            state.Queued = true;
             if (!_pendingRunning)
             {
                 _pendingRunning = true;
@@ -103,9 +109,10 @@ public sealed partial class PostgresLlmBudget
 
             lock (_pendingLock)
             {
-                if (_pending.TryDequeue(out var tried) && !done)
+                if (_pending.TryDequeue(out var tried))
                 {
-                    _pending.Enqueue(tried);
+                    tried.State.Queued = !done;
+                    if (!done) _pending.Enqueue(tried);
                 }
             }
 

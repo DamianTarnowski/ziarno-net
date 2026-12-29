@@ -243,7 +243,7 @@ public sealed partial class PostgresLlmBudget : ILlmBudget, IAsyncDisposable
             {
                 expires = await ReserveOnceAsync(request, counters, id, estimate, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (PostgresOutage.Is(ex) && !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when ((PostgresOutage.Is(ex) || IsConflict(ex)) && !cancellationToken.IsCancellationRequested)
             {
                 // After a restart of the database the first query meets a dead pooled connection and the second a new one. The repeated attempt has the same
                 // identifier and removes its own reservation first, so after a COMMIT without an answer the estimate does not count twice.
@@ -497,7 +497,7 @@ public sealed partial class PostgresLlmBudget : ILlmBudget, IAsyncDisposable
                 var (settlement, updated) = await SettleOnceAsync(reservation.Request, state, cost, captureSnapshots, cancellationToken).ConfigureAwait(false);
                 return (settlement, settlement == BudgetSettlement.AlreadySettled ? null : updated);
             }
-            catch (PostgresException ex) when (ex.SqlState is "40P01" or "40001" && attempt < 3)
+            catch (PostgresException ex) when (IsConflict(ex) && attempt < 3)
             {
                 _logger?.LogDebug(ex, "Budget: settlement repeated ({SqlState})", ex.SqlState);
             }
@@ -859,13 +859,15 @@ public sealed partial class PostgresLlmBudget : ILlmBudget, IAsyncDisposable
             },
         };
 
-    // Reservations of dead processes from past periods, which no later reservation of the same key would remove.
+    // Reservations of dead processes from past periods, which no later reservation of the same key would remove. Rows locked by a reservation in progress
+    // are skipped: waiting for them while holding others could end in a deadlock.
     private async Task CleanupAsync()
     {
         try
         {
             await using var command = _dataSource.CreateCommand($"""
-                DELETE FROM {_s}.llm_budget_reservations WHERE expires_at < @before;
+                WITH old AS (SELECT ctid FROM {_s}.llm_budget_reservations WHERE expires_at < @before FOR UPDATE SKIP LOCKED)
+                DELETE FROM {_s}.llm_budget_reservations r USING old WHERE r.ctid = old.ctid;
                 DELETE FROM {_s}.llm_budget_settlements WHERE settled_at < @settledBefore;
                 """);
             command.Parameters.AddWithValue("before", _time.GetUtcNow() - TimeSpan.FromHours(1));
@@ -1036,7 +1038,7 @@ public sealed partial class PostgresLlmBudget : ILlmBudget, IAsyncDisposable
                     return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
-            catch (PostgresException ex) when (ex.SqlState is "40P01" or "40001" && attempt < 3)
+            catch (PostgresException ex) when (IsConflict(ex) && attempt < 3)
             {
                 _logger?.LogDebug(ex, "Budget: removal of a user repeated ({SqlState})", ex.SqlState);
             }
@@ -1072,13 +1074,17 @@ public sealed partial class PostgresLlmBudget : ILlmBudget, IAsyncDisposable
     }
 
     /// <summary>
-    /// Whether the database is unavailable (connection, timeout, server error), which <see cref="PostgresBudgetOptions.FailOpen"/> covers. A
-    /// configuration error that will not pass by itself is not: class 42 (no rights, no table) and 3F (no schema). Otherwise the budget would silently
-    /// stop counting every call.
+    /// Whether the database is unavailable (connection, timeout, server error), which <see cref="PostgresBudgetOptions.FailOpen"/> covers. An error that
+    /// will not pass by itself is not: class 22 (text that cannot be stored, such as U+0000 in a payer), 28 (login), 3D (no database), 3F (no schema) and
+    /// 42 (no rights, no table). Otherwise the budget would silently stop counting.
     /// </summary>
     private static bool IsUnavailable(Exception error) =>
         error is TimeoutException
-        || error is NpgsqlException && error is not PostgresException { SqlState: [ '4', '2', ..] or [ '3', 'F', ..] };
+        || error is NpgsqlException
+            && error is not PostgresException { SqlState: ['2', '2' or '8', ..] or ['3', 'D' or 'F', ..] or ['4', '2', ..] };
+
+    /// <summary>A deadlock or a serialization failure: the server rolled everything back, so the operation can run again.</summary>
+    private static bool IsConflict(Exception error) => error is PostgresException { SqlState: "40P01" or "40001" };
 
     private const string UserScope = "user";
 
@@ -1168,6 +1174,12 @@ public sealed partial class PostgresLlmBudget : ILlmBudget, IAsyncDisposable
         /// <summary>Whether the settlement uses the mark; decided before the first COMMIT, so that a repeated attempt looks for the same trace.</summary>
         public bool SettleByMark { get; private set; }
 
+        /// <summary>
+        /// The settlement waits in the queue of postponed ones or is being written from it. Changed under the lock of the queue. Another call with the same
+        /// reservation then has nothing to add: a second entry would report the cost twice, and a write beside the queue could charge it twice.
+        /// </summary>
+        public bool Queued { get; set; }
+
         /// <summary>When the settlement began, to the microsecond as in the database; written in the mark.</summary>
         public DateTimeOffset StartedAt { get; private set; }
 
@@ -1176,7 +1188,7 @@ public sealed partial class PostgresLlmBudget : ILlmBudget, IAsyncDisposable
 
         public void Begin(DateTimeOffset now)
         {
-            if (!CommitSent)
+            if (!CommitSent && !Queued)
             {
                 (SettleByMark, StartedAt) = (Durable, now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond)));
             }

@@ -21,6 +21,8 @@ internal static class PostgresOutage
     {
         PostgresException postgres => postgres.SqlState is "57P01" or "57P02" or "57P03" or "57P05" or "53300" or ['0', '8', ..],
         NpgsqlException { InnerException: { } inner } => inner is IOException or SocketException or TimeoutException || Is(inner),
+        // Several hosts in the connection string: one error for each host that did not answer.
+        AggregateException hosts => hosts.InnerExceptions.Any(static host => host is IOException or SocketException || Is(host)),
         TimeoutException => true,
         _ => false,
     };
