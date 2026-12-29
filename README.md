@@ -100,7 +100,7 @@ The cost can be unknown. Check for `null` before displaying a total. This exampl
 
 - **Routing.** Configuration maps a task to a model, its alternatives and reasoning settings. Startup validation finds incomplete references. A live `CheckAsync` also asks the configured models a short question, which can incur a charge.
 - **Retries and fallback.** Retries respect `Retry-After`. The routing policy can move to the next model and temporarily skip one that keeps failing.
-- **Cost.** Usage includes tool rounds and embeddings. Per-user and per-tenant limits are checked before dispatch. Multiple application instances need a shared budget store.
+- **Cost.** Usage includes tool rounds and embeddings. Per-user and per-tenant limits are checked before dispatch. Several instances can [share a budget in PostgreSQL](docs/databases.md) from the 0.3.0 source.
 - **Tools.** The application chooses which calls can run, which need approval and which tools stay unavailable. It can hold writes after a tool has read untrusted content. The source generator builds JSON schemas at compile time.
 - **Personal data.** [Remove contact details or restore them in one case](docs/data-masking.md). Both examples work with the core package alone and run without a key.
 - **Runtime.** Providers use HTTP directly. Generated tools can run under Native AOT. The library also handles batches, compaction, token counting, voice, speech and images.
@@ -117,6 +117,8 @@ The libraries target .NET 10 and .NET 11. Install the core and the providers you
 - **[Ziarno.Google](https://www.nuget.org/packages/Ziarno.Google/0.2.1)** supports Gemini on Vertex AI and through the Gemini API.
 - **[Ziarno.Ollama](https://www.nuget.org/packages/Ziarno.Ollama/0.2.1)** supports local Ollama models, whisper.cpp and Piper.
 - **[Ziarno.Generators](https://www.nuget.org/packages/Ziarno.Generators/0.2.1)** generates tools from `[ZiarnoTool]` methods.
+
+Two more are in the source for 0.3.0 and not on NuGet yet: [Ziarno.Usage.PostgreSql](docs/databases.md#postgresql) and [Ziarno.Usage.Sqlite](docs/databases.md#sqlite). They keep usage records and budgets in a database.
 
 The five runtime packages include [debugging support through NuGet symbols and Source Link](docs/testing.md#debug-a-released-package). The generator runs at compile time.
 
@@ -141,7 +143,7 @@ The budget example works without a provider. The two samples below require the .
 
 [Getting started](docs/getting-started.md) · [Upgrading](docs/upgrading.md) · [Masking personal data](docs/data-masking.md) · [Configuration](docs/configuration.md) · [Providers](docs/providers.md) · [Testing](docs/testing.md)
 
-[Tools](docs/tools.md) · [Costs and budgets](docs/budgets.md) · [Architecture](docs/architecture.md) · [Experimental APIs](docs/experimental-apis.md)
+[Tools](docs/tools.md) · [Costs and budgets](docs/budgets.md) · [Databases](docs/databases.md) · [Architecture](docs/architecture.md) · [Experimental APIs](docs/experimental-apis.md)
 
 ## Do you need it?
 

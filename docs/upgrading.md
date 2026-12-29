@@ -34,6 +34,10 @@ dotnet build --no-restore
 
 Run the [budget example](../samples/Budget/README.md) from the source tree or either [masking example](data-masking.md) against the installed package. The [web service guide](getting-started.md#check-startup-without-a-key) also has a local startup check. Calling a model or running live tests can incur a charge.
 
+## Moving a budget to a database
+
+The 0.3.0 source has [two packages for usage and budgets in a database](databases.md). Nothing changes until you register one. The counters of `InMemoryLlmBudget` are not copied, so the limits of the current day and month start from zero. Remove your registration of `InMemoryLlmBudget`. If you leave it, it wins over the database, whichever is registered first.
+
 ## Testing the 0.2.2 source
 
 This section applies to the development branch. The commands above install 0.2.1. Use a matching local build of all the packages you consume to evaluate the following changes.

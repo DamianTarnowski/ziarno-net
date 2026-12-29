@@ -12,6 +12,18 @@ To exercise just the changes to contact fields and balances, run `dotnet test te
 
 Parsers are tested on recorded responses of real providers in `tests/Ziarno.Tests/Fixtures`. A test may cut or damage a copy of a recording to check an error path. Ziarno's own logic, such as the order of fallback models or the limits of the tool loop, is tested with scripted clients and short invented responses. Such a test never proves how a model behaves; that is what the live tests are for.
 
+## Database tests
+
+`tests/Ziarno.DatabaseTests` runs the PostgreSQL package on a real server. It calls no model. Point it at a server that is only for tests. We run it on PostgreSQL 16 and 17:
+
+```sh
+ZIARNO_TEST_POSTGRES="Host=localhost;Username=postgres;Password=<password>;Database=postgres" dotnet test tests/Ziarno.DatabaseTests -f net11.0
+```
+
+Without this variable the tests are skipped. Each test creates its own schema `ziarno_test_…` and drops it at the end. Some also create a role with the same prefix, so the user needs `CREATEROLE`. The run takes about a minute. It breaks connections before, during and after COMMIT, and checks that every cost is counted once.
+
+The SQLite package needs no server. Its tests are among the offline ones.
+
 ## Continuous integration
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pushes and pull requests to `main`. It restores and builds the solution in Release on Ubuntu, then runs `Ziarno.Tests` separately on .NET 10 and .NET 11. The solution includes the live test project for compilation. CI runs only the offline suite and needs no provider keys.

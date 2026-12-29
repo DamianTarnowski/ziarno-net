@@ -38,6 +38,8 @@ Set the key as `Ziarno:Providers:openai:ApiKey` in user secrets or `Ziarno__Prov
 | [Ziarno.Anthropic](https://www.nuget.org/packages/Ziarno.Anthropic) | Claude |
 | [Ziarno.Google](https://www.nuget.org/packages/Ziarno.Google) | Gemini on Vertex AI and through the Gemini API |
 | [Ziarno.Ollama](https://www.nuget.org/packages/Ziarno.Ollama) | Ollama, whisper.cpp, Piper |
+| [Ziarno.Usage.PostgreSql](https://github.com/DamianTarnowski/ziarno-net/blob/main/docs/databases.md#postgresql) | Usage records and budgets shared by several instances |
+| [Ziarno.Usage.Sqlite](https://github.com/DamianTarnowski/ziarno-net/blob/main/docs/databases.md#sqlite) | Usage records and budgets in a file |
 | [Ziarno.Generators](https://www.nuget.org/packages/Ziarno.Generators) | Source generator for `[ZiarnoTool]` methods |
 
 Before 1.0, a minor release can introduce breaking changes. Check the [changelog](https://github.com/DamianTarnowski/ziarno-net/blob/main/CHANGELOG.md) and [experimental API policy](https://github.com/DamianTarnowski/ziarno-net/blob/main/docs/experimental-apis.md) before upgrading.

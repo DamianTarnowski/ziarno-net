@@ -37,7 +37,7 @@ When a price is about to change, put the new one in `Pricing:Changes` with `Effe
 
 ## Store usage
 
-Implement `ILlmUsageSink` to write records wherever you keep such data:
+Two packages in the 0.3.0 source write the records and count the budget [in PostgreSQL or in a SQLite file](databases.md). To keep records anywhere else, implement `ILlmUsageSink`:
 
 ```csharp
 builder.Services.AddZiarno(builder.Configuration).AddOpenAI().AddUsageSink<DatabaseUsageSink>();
@@ -90,7 +90,7 @@ Before each request Ziarno reserves an estimated amount, and afterwards it settl
 
 `RequireSubject` makes a call without a payer fail with an `InvalidOperationException`. Without it, a forgotten payer means a call without a limit, which is easy to miss in a background job.
 
-`InMemoryLlmBudget` counts inside one process and starts from zero after a restart. With several instances, implement `ILlmBudget` on your database: `ReserveAsync` refuses a call over the limit with `LlmBudget.Exceeded(…)`, and `SettleAsync` replaces the reservation with the real cost. For `AlreadyIncurred`, accept a charge in the correct currency even if it exceeds the amount limit. Preserve the currency check for unknown costs too. A PostgreSQL version is on the [roadmap](../ROADMAP.md).
+`InMemoryLlmBudget` counts inside one process and starts from zero after a restart. For a budget that survives a restart or is shared by several instances, use [a database](databases.md). With another store, implement `ILlmBudget`: `ReserveAsync` refuses a call over the limit with `LlmBudget.Exceeded(…)`, and `SettleAsync` replaces the reservation with the real cost. For `AlreadyIncurred`, accept a charge in the correct currency even if it exceeds the amount limit. Preserve the currency check for unknown costs too.
 
 A budget does not see the calls to a model without a price; they go through with one warning per model in the log. Check that every paid model has a price. The [experimental](experimental-apis.md) option `RequirePricing` in `BudgetOptions` (`ZIARNO006`) refuses chat and embeddings of models without one. It looks only at calls with a payer, so use it together with `RequireSubject`.
 
