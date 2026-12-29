@@ -6,6 +6,7 @@
     <Project Path="src/Ziarno.Google/Ziarno.Google.csproj" />
     <Project Path="src/Ziarno.Ollama/Ziarno.Ollama.csproj" />
     <Project Path="src/Ziarno.Generators/Ziarno.Generators.csproj" />
+    <Project Path="src/Ziarno.Usage.Sqlite/Ziarno.Usage.Sqlite.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Ziarno.Tests/Ziarno.Tests.csproj" />

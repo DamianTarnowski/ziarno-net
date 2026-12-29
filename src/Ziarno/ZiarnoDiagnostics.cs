@@ -57,6 +57,9 @@ internal static class ZiarnoDiagnostics
 
     internal const string AzureAppServiceIdentity = "ZIARNO030";
 
+    /// <summary>Usage records and budgets in a SQLite file (<c>Ziarno.Usage.Sqlite</c>).</summary>
+    internal const string UsageSqlite = "ZIARNO031";
+
     /// <summary>Durable, checkpointed agent runs that resume after a restart and support human approval (HITL).</summary>
     internal const string DurableRuns = "ZIARNO033";
 }

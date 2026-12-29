@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Usage records and budgets for Ziarno in a SQLite file: exact costs in each currency, limits that survive a restart, and removal of a user's data.</Description>
+    <PackageTags>$(PackageTags);usage;cost-tracking;budget;sqlite</PackageTags>
+    <NoWarn>$(NoWarn);ZIARNO006;ZIARNO031</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <ProjectReference Include="..\Ziarno\Ziarno.csproj" />
+    <Compile Include="..\Ziarno\ZiarnoDiagnostics.cs" Link="ZiarnoDiagnostics.cs" />
+  </ItemGroup>
+
+</Project>

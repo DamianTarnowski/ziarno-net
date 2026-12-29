@@ -11,7 +11,7 @@
     <Deterministic>true</Deterministic>
     <IsPackable>false</IsPackable>
 
-    <Version>0.2.2</Version>
+    <Version>0.3.0</Version>
     <Authors>Damian Tarnowski</Authors>
     <Company>Damian Tarnowski</Company>
     <Product>Ziarno</Product>
@@ -59,6 +59,6 @@
 
   <!-- Young API areas carry [Experimental("ZIARNO0xx")] (docs/experimental-apis.md). Tests exercise them on purpose. -->
   <PropertyGroup Condition="$(_ZiarnoProjectArea.StartsWith('tests/'))">
-    <NoWarn>$(NoWarn);MEAI001;ZIARNO006;ZIARNO008;ZIARNO009;ZIARNO010;ZIARNO012;ZIARNO013;ZIARNO014;ZIARNO015;ZIARNO017;ZIARNO018;ZIARNO019;ZIARNO026;ZIARNO027;ZIARNO033</NoWarn>
+    <NoWarn>$(NoWarn);MEAI001;ZIARNO006;ZIARNO008;ZIARNO009;ZIARNO010;ZIARNO012;ZIARNO013;ZIARNO014;ZIARNO015;ZIARNO017;ZIARNO018;ZIARNO019;ZIARNO026;ZIARNO027;ZIARNO031;ZIARNO033</NoWarn>
   </PropertyGroup>
 </Project>
