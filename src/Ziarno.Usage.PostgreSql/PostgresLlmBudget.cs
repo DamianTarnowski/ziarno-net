@@ -1075,13 +1075,13 @@ public sealed partial class PostgresLlmBudget : ILlmBudget, IAsyncDisposable
 
     /// <summary>
     /// Whether the database is unavailable (connection, timeout, server error), which <see cref="PostgresBudgetOptions.FailOpen"/> covers. An error that
-    /// will not pass by itself is not: class 22 (text that cannot be stored, such as U+0000 in a payer), 28 (login), 3D (no database), 3F (no schema) and
-    /// 42 (no rights, no table). Otherwise the budget would silently stop counting.
+    /// will not pass by itself is not: class 22 (text that cannot be stored, such as U+0000 in a payer), 28 (login), 3D (no database), 3F (no schema),
+    /// 42 (no rights, no table), and a refusal of the driver, such as a missing password. Otherwise the budget would silently stop counting.
     /// </summary>
     private static bool IsUnavailable(Exception error) =>
-        error is TimeoutException
-        || error is NpgsqlException
-            && error is not PostgresException { SqlState: ['2', '2' or '8', ..] or ['3', 'D' or 'F', ..] or ['4', '2', ..] };
+        error is PostgresException postgres
+            ? postgres.SqlState is not (['2', '2' or '8', ..] or ['3', 'D' or 'F', ..] or ['4', '2', ..])
+            : PostgresOutage.Is(error);
 
     /// <summary>A deadlock or a serialization failure: the server rolled everything back, so the operation can run again.</summary>
     private static bool IsConflict(Exception error) => error is PostgresException { SqlState: "40P01" or "40001" };

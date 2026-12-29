@@ -62,7 +62,7 @@ A later version of the package may add columns to the usage table. Let the owner
 
 ### When the database is away
 
-- **A reservation** is tried once more, for up to two seconds, and then the model call fails. With `FailOpen` the call goes through without a budget, with a warning in the log. A wrong password, a missing table or a payer that cannot be stored is not an outage, so it is an error also with `FailOpen`.
+- **A reservation** is tried once more, for up to two seconds, and then the model call fails. With `FailOpen` the call goes through without a budget, with a warning in the log. A wrong or missing password, a missing table or a payer that cannot be stored is not an outage, so it is an error also with `FailOpen`.
 - **A settlement** does not hold up the answer. It waits in a queue of up to 10,000 entries, and meanwhile its estimate still counts. When the application closes, it gives the queue 8 seconds. What could not be written is in the log with the tenant and the amount, and `Unsettled` counts it.
 - **Usage records** wait in memory, 10,000 by default (`Capacity`). Above that they are dropped, and `Dropped` counts them. Closing takes up to 10 seconds.
 - **A connection that breaks during COMMIT** leaves the application without an answer. The next attempt first finds out whether the previous one was written, so a cost is charged once and a record is stored once. If the reservation has expired in the meantime, the budget cannot tell; it charges nothing more and reports the amount in the log and in `Unsettled`.

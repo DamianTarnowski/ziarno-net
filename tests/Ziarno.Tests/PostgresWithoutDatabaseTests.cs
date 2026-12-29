@@ -1,6 +1,9 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -100,6 +103,35 @@ public sealed class PostgresWithoutDatabaseTests
         var error = await Assert.ThrowsAsync<NpgsqlException>(() => source.OpenConnectionAsync(Ct).AsTask());
         Assert.IsType<AggregateException>(error.InnerException);
         Assert.True(PostgresOutage.Is(error));
+    }
+
+    /// <summary>A server that asks for a password when the connection string has none is a wrong setting, so FailOpen must not switch the budget off.</summary>
+    [Fact]
+    public async Task Fail_open_does_not_cover_a_missing_password()
+    {
+        using var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        var asking = Task.Run(async () =>
+        {
+            using var client = await server.AcceptTcpClientAsync(Ct);
+            var stream = client.GetStream();
+            var length = new byte[4];
+            await stream.ReadExactlyAsync(length, Ct);
+            await stream.ReadExactlyAsync(new byte[BinaryPrimitives.ReadInt32BigEndian(length) - 4], Ct);   // StartupMessage
+            await stream.WriteAsync(new byte[] { (byte)'R', 0, 0, 0, 8, 0, 0, 0, 3 }, Ct);   // AuthenticationCleartextPassword
+            await stream.ReadAtLeastAsync(length, 1, throwOnEndOfStream: false, Ct);   // until the client closes
+        }, Ct);
+        var passwords = Path.GetTempFileName();   // empty, instead of the one of the developer
+        await using var budget = new PostgresLlmBudget(new()
+        {
+            ConnectionString = $"Host=127.0.0.1;Port={((IPEndPoint)server.LocalEndpoint).Port};Database=none;Username=none;Passfile={passwords};SSL Mode=Disable;GSS Encryption Mode=Disable;Timeout=5",
+            FailOpen = true,
+        });
+        var request = new BudgetRequest(new BudgetSubject("tenant-a"), "chat", "model", 0.01m, "USD");
+        var error = await Assert.ThrowsAsync<NpgsqlException>(() => budget.ReserveAsync(request, Ct).AsTask());
+        Assert.Contains("No password", error.Message, StringComparison.Ordinal);
+        await asking;
+        File.Delete(passwords);
     }
 
     [Fact]
