@@ -6,11 +6,13 @@
     <Project Path="src/Ziarno.Google/Ziarno.Google.csproj" />
     <Project Path="src/Ziarno.Ollama/Ziarno.Ollama.csproj" />
     <Project Path="src/Ziarno.Generators/Ziarno.Generators.csproj" />
+    <Project Path="src/Ziarno.Usage.PostgreSql/Ziarno.Usage.PostgreSql.csproj" />
     <Project Path="src/Ziarno.Usage.Sqlite/Ziarno.Usage.Sqlite.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Ziarno.Tests/Ziarno.Tests.csproj" />
     <Project Path="tests/Ziarno.LiveTests/Ziarno.LiveTests.csproj" />
+    <Project Path="tests/Ziarno.DatabaseTests/Ziarno.DatabaseTests.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/Budget/Budget.csproj" />

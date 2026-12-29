@@ -22,6 +22,7 @@
     <ProjectReference Include="..\..\src\Ziarno.Anthropic\Ziarno.Anthropic.csproj" />
     <ProjectReference Include="..\..\src\Ziarno.Google\Ziarno.Google.csproj" />
     <ProjectReference Include="..\..\src\Ziarno.Ollama\Ziarno.Ollama.csproj" />
+    <ProjectReference Include="..\..\src\Ziarno.Usage.PostgreSql\Ziarno.Usage.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Ziarno.Usage.Sqlite\Ziarno.Usage.Sqlite.csproj" />
   </ItemGroup>
 

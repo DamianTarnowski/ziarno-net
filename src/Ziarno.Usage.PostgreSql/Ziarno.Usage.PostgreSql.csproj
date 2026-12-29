@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Usage records and budgets for Ziarno in PostgreSQL: every model call with its tenant, user and cost, reports by tenant, model and day, limits shared by many instances, and removal of a user's data.</Description>
+    <PackageTags>$(PackageTags);usage;cost-tracking;budget;postgresql</PackageTags>
+    <NoWarn>$(NoWarn);ZIARNO006;ZIARNO026</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <ProjectReference Include="..\Ziarno\Ziarno.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ziarno.Tests" />
+    <!-- Internal classes shared by source, because Ziarno does not open its internals to this package. -->
+    <Compile Include="..\Ziarno\ZiarnoDiagnostics.cs" Link="ZiarnoDiagnostics.cs" />
+    <Compile Include="..\Ziarno\Budgets\SubjectLimitsCache.cs" Link="SubjectLimitsCache.cs" />
+  </ItemGroup>
+
+</Project>
