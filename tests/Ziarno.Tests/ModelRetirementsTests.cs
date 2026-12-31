@@ -30,6 +30,25 @@ public sealed class ModelRetirementsTests
     public void No_warning_when_the_model_stays_or_is_local(string model, string type, bool local) =>
         Assert.Empty(ModelRetirements.Warnings(Options(model, type, local), Day(2026, 12, 22)));
 
+    [Theory]
+    [InlineData("gpt-audio-mini", "OpenAI", "2027-01-20")]
+    [InlineData("gpt-5-2025-08-07", "OpenAI", "2026-12-11")]
+    [InlineData("gpt-image-1.5-2025-12-16", "OpenAI", "2026-12-01")]
+    [InlineData("gemini-live-2.5-flash-native-audio", "Vertex", "2027-03-31")]
+    [InlineData("multimodalembedding@001", "Vertex", "2027-04-01")]
+    [InlineData("gemini-2.5-flash-native-audio-preview-12-2025", "GeminiApi", "2027-03-31")]
+    [InlineData("gemini-4-argon", "GeminiApi", "2026-12-15")]
+    public void Dates_read_on_December_31(string model, string type, string date) =>
+        Assert.Contains(date, Assert.Single(ModelRetirements.Warnings(Options(model, type), Day(2027, 1, 2))), StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData("claude-opus-4-6", "Anthropic")]   // "not sooner than" is not a shutdown date
+    [InlineData("gemini-3.5-flash", "Vertex")]
+    [InlineData("gpt-5.4", "OpenAI")]
+    [InlineData("gpt-5.1", "AzureOpenAI")]
+    public void No_warning_without_a_near_date_from_the_provider(string model, string type) =>
+        Assert.Empty(ModelRetirements.Warnings(Options(model, type), Day(2027, 1, 20)));
+
     [Fact]
     public void Only_90_days_before_the_date_and_none_after_a_replacement_in_RetiredModels()
     {

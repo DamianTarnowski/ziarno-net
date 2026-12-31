@@ -43,21 +43,31 @@ public sealed record Claim(ClaimKind Kind, string Text, bool Supported, bool App
 /// <summary>Result of checking an answer.</summary>
 public sealed record AnswerCheck(IReadOnlyList<Claim> Claims)
 {
-    /// <summary>All quotes and numbers are in the sources.</summary>
+    /// <summary>
+    /// All checked quotes and numbers are in the sources. Also <c>true</c> when the answer has nothing to check, so look at
+    /// <see cref="NothingChecked"/> before showing "verified".
+    /// </summary>
     public bool AllSupported => Claims.All(c => c.Supported);
+
+    /// <summary>The answer had no quote or number to check, so <see cref="AllSupported"/> confirms nothing.</summary>
+    public bool NothingChecked => Claims.Count == 0;
 
     /// <summary>Claims not supported by the sources.</summary>
     public IEnumerable<Claim> Unsupported => Claims.Where(c => !c.Supported);
 
     /// <summary>Short description for a log or a user interface (how many claims lack support, and which ones).</summary>
-    public string Describe() => AllSupported
+    public string Describe() => NothingChecked
+        ? (ZiarnoTexts.Polish
+            ? "W odpowiedzi nie ma cytatów ani liczb do sprawdzenia."
+            : "The answer has no quotes or numbers to check.")
+        : AllSupported
         ? (ZiarnoTexts.Polish
             ? $"Wszystkie twierdzenia ({Claims.Count}) mają pokrycie w źródłach."
             : $"All claims ({Claims.Count}) are supported by the sources.")
         : (ZiarnoTexts.Polish
             ? $"{Unsupported.Count()} z {Claims.Count} twierdzeń bez pokrycia w źródłach: "
             : $"{Unsupported.Count()} of {Claims.Count} claims are not supported by the sources: ")
-          + string.Join(", ", Unsupported.Select(c => c.Kind == ClaimKind.Quote ? $"„{c.Text}”" : c.Text)) + ".";
+          + string.Join(", ", Unsupported.Select(c => c.Kind != ClaimKind.Quote ? c.Text : ZiarnoTexts.Polish ? $"„{c.Text}”" : $"\"{c.Text}\"")) + ".";
 }
 
 /// <summary>Settings of <see cref="AnswerVerifier"/>.</summary>
@@ -77,9 +87,8 @@ public sealed record AnswerVerifierOptions
     public bool AllowRounding { get; init; } = true;
 
     /// <summary>
-    /// Skip the integers 0–10: sources often write them as words („trzech dni”), and enumerations and point numbers would cause
-    /// false alarms.
-    /// Always check signed negative numbers and decimal amounts even when their absolute value is small.
+    /// Skip the integers 0–10, because enumerations and point numbers would cause false alarms. A signed negative number, a decimal amount
+    /// and a period ("7 days", "seven days") are always checked. The source has to give a period of the same length.
     /// </summary>
     public bool IgnoreSmallIntegers { get; init; } = true;
 
@@ -528,12 +537,70 @@ public static partial class AnswerVerifier
 
             var listDashes = ListDashes(masked);
             List<Span>? negativeLines = null;
+            HashSet<decimal>? differences = null;
             HashSet<int>? listNumbers = null;
-            foreach (var number in Numbers(masked, dates: dates))
+            var numbers = Numbers(masked, dates: dates).ToList();
+            var durations = DurationsIn(masked, numbers, source: false);
+            var durationAt = new Dictionary<int, Duration>();
+            foreach (var duration in durations)
+            {
+                if (duration.Number >= 0)
+                {
+                    durationAt.TryAdd(duration.Number, duration);
+                }
+                else if (duration.Written != 1)
+                {
+                    AddDuration(duration);   // "one day" and "within a year" are more often a phrase than a term; "seven days" needs support just like "7 days"
+                }
+            }
+
+            void AddDuration(Duration duration)
+            {
+                var (from, length) = (duration.Span.Start, duration.Span.Length);
+                var text = masked.Substring(from, length);
+                bool? positive = null;
+                bool Positive() => positive ??= !MayBeNegativeInAnswer(new NumberToken(duration.Written ?? 1m, 1, false, text, from)) && !SaysShorter(from, from + length);
+                var scope = Scope(from, from + length);
+                var fragments = Fragments(from, from + length);
+                var exact = FindIn(rounded: false);
+                var found = exact ?? (options.AllowRounding && ApproximationBefore(answer, from) ? FindIn(rounded: true) : null);
+                claims.Add(new Claim(ClaimKind.Number, text, found is not null, exact is null && found is not null, found?.Source, from)
+                {
+                    Page = found is { } hit ? sources[hit.Source].PageAt(hit.At.Start) : null,
+                });
+
+                (int Source, Span At)? FindIn(bool rounded)
+                {
+                    foreach (var i in scope)
+                    {
+                        if (sources[i].Find(duration, rounded, Positive, fragments is null ? null : s => Allowed(i, s, fragments)) is { } at)
+                        {
+                            return (i, at);
+                        }
+                    }
+
+                    return null;
+                }
+            }
+
+            // "The contract was shortened by 14 days" and "14 days earlier" stand for "-14 days" in the source.
+            bool SaysShorter(int start, int end)
+            {
+                var (first, last) = SentenceRange(sentences, start, end);
+                var from = Math.Max(first.Start, start - 100);
+                return ShorterWord().IsMatch(masked.AsSpan(from, Math.Min(last.Start + last.Length, end + 40) - from));
+            }
+
+            foreach (var number in numbers)
             {
                 var year = IsYearLike(masked, number);
                 var minus = number.Value == 0 ? -1 : MinusBefore(masked, number, year, listDashes);
                 var negative = minus >= 0;
+                if (!negative && number.Value > 0 && durationAt.TryGetValue(number.Start, out var period))
+                {
+                    AddDuration(period);
+                    continue;
+                }
 
                 // Check x = -5 and 10,00 zł as amounts even with small integers disabled.
                 if (options.IgnoreSmallIntegers && number.Value is >= 0 and <= 10 && decimal.Truncate(number.Value) == number.Value && !number.Percent
@@ -559,7 +626,7 @@ public static partial class AnswerVerifier
                 Span? at = null;
                 foreach (var i in scope)
                 {
-                    if (sources[i].Find(v => v == number.Value || (number.Alternative is { } alternative && v == alternative), year, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments)) is { } hit)
+                    if (sources[i].Find(v => v == number.Value || (number.Alternative is { } alternative && v == alternative), year, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments), number.Percent) is { } hit)
                     {
                         exact = i;
                         at = hit;
@@ -578,7 +645,7 @@ public static partial class AnswerVerifier
                     var digits = thousands is { } whole ? Significant(whole.ToString("0", CultureInfo.InvariantCulture)) : 0;
                     foreach (var i in scope)
                     {
-                        if (sources[i].Find(v => v != 0 && (Round(v, number.Significant) == number.Value || (thousands is not null && Round(v, digits) == thousands)), year: false, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments)) is { } hit)
+                        if (sources[i].Find(v => v != 0 && (Round(v, number.Significant) == number.Value || (thousands is not null && Round(v, digits) == thousands)), year: false, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments), number.Percent) is { } hit)
                         {
                             rounded = i;
                             at = hit;
@@ -615,8 +682,47 @@ public static partial class AnswerVerifier
                     (from, to) = OwnClause(masked, span, from, to);   // "Rabat wyniósł 50,00 zł, a wynik: +1200,00 zł": the discount belongs to another amount
                 }
 
-                return SaysNegative(masked.AsSpan(from, span.Start - from)) || (to > end && SaysNegative(masked.AsSpan(end, to - end)))
-                    || Contains(negativeLines ??= LinesUnderNegativeHeading(masked), span.Start);
+                if (SaysNegative(masked.AsSpan(from, span.Start - from)) || (to > end && SaysNegative(masked.AsSpan(end, to - end)))
+                    || Contains(negativeLines ??= LinesUnderNegativeHeading(masked), span.Start))
+                {
+                    return true;
+                }
+
+                if (HasPlus(masked, span))
+                {
+                    return false;
+                }
+
+                // "58,904 − 41,236 = 17,668": the answer shows where the difference comes from, so its sign does not mislead.
+                if ((differences ??= DifferencesShown(masked)).Contains(number.Value))
+                {
+                    return true;
+                }
+
+                // „Różnica to -1 200,00 zł netto, czyli łącznie -1 476,00 zł (1 200,00 + 276,00)” and „pozostało -8 520 zł, czyli wydano o 8 520 zł
+                // więcej”: a calculation in parentheses or a difference after the same amount with a minus sign.
+                var bracket = span.Start > from ? masked.LastIndexOf('(', span.Start - 1, span.Start - from) : -1;
+                var inBracket = bracket >= 0 && !masked.AsSpan(bracket, span.Start - bracket).Contains(')');
+                if ((inBracket || DifferenceBefore().IsMatch(masked.AsSpan(from, span.Start - from)))
+                    && Numbers(masked[from..span.Start]).Any(n => n.Value == number.Value && n.Percent == number.Percent
+                        && HasNegativeNotation(masked, new Span(from + n.Start, n.Span.Length))
+                        && !PositiveWord().IsMatch(masked.AsSpan(from + n.Start, Math.Min(to, end + 30) - from - n.Start))))
+                {
+                    return true;
+                }
+
+                // „Nabywca otrzyma zwrot 1 476,00 zł. Kwota obejmuje 1 200,00 zł netto”: the sentence breaks down the amount of the previous sentence.
+                var sum = inBracket && SumInBracket().IsMatch(masked.AsSpan(bracket, Math.Min(200, masked.Length - bracket)));
+                if (first.Start == 0 || !(sum || BreakdownWord().IsMatch(masked.AsSpan(from, end - from))))
+                {
+                    return false;
+                }
+
+                var earlier = SentenceRange(sentences, first.Start - 1, first.Start - 1).From;
+                var previous = masked.AsSpan(Math.Max(earlier.Start, first.Start - 200)..first.Start);
+                var own = masked.AsSpan(first.Start, first.Length);
+                var sameParagraph = !previous[previous.TrimEnd().Length..].Contains('\n') && !own[..^own.TrimStart().Length].Contains('\n');
+                return sameParagraph && SaysNegative(previous) && Numbers(previous.ToString()).Any(n => !n.Percent && n.Value >= number.Value);
             }
         }
 
@@ -876,7 +982,7 @@ public static partial class AnswerVerifier
     /// A source prepared once for all claims: normalized text with a map of positions to the original (for quotes), numbers with positions
     /// (without parts of dates and times), years from dates, dates, times and, for a paged document, the page starts.
     /// </summary>
-    private sealed class SourceText
+    private sealed partial class SourceText
     {
         private readonly string _values = "";   // Text with the separators of compact JSON and CSV replaced; the same positions
         private readonly Dictionary<int, bool> _mayBeNegative = [];
@@ -1157,8 +1263,10 @@ public static partial class AnswerVerifier
         /// position of their notation). <paramref name="year"/>: the number from the answer looks like a year, so the year of a source date matches
         /// too. <paramref name="negative"/>: the number from the answer has a minus sign, so only an occurrence that may be negative matches.
         /// <paramref name="positive"/>: whether the answer gives the number as positive, so that an occurrence with a minus sign does not match.
+        /// <paramref name="percent"/>: the number from the answer is a percentage, so a fraction matches too ("18.4%" against
+        /// <c>"change": 0.184</c> from a tool).
         /// </summary>
-        public Span? Find(Func<decimal, bool> match, bool year, bool negative, Func<bool> positive, Func<Span, bool>? allowed)
+        public Span? Find(Func<decimal, bool> match, bool year, bool negative, Func<bool> positive, Func<Span, bool>? allowed, bool percent)
         {
             foreach (var token in Tokens)
             {
@@ -1169,6 +1277,13 @@ public static partial class AnswerVerifier
                 }
 
                 if ((match(token.Value) || (token.Alternative is { } alternative && match(alternative))) && SignMatches(span))
+                {
+                    return span;
+                }
+
+                if (percent && token is { Percent: false, Multiplier: 1m, DecimalPlaces: > 0, Value: > 0 and < 1 } && match(token.Value * 100)
+                    && FractionField().Match(Text, Math.Max(0, span.Start - 80), Math.Min(80, span.Start)) is { Success: true } field
+                    && !NotFractionField().IsMatch(field.Groups["name"].ValueSpan) && SignMatches(span))
                 {
                     return span;
                 }
@@ -1201,7 +1316,7 @@ public static partial class AnswerVerifier
         }
 
         /// <summary>Whether the source certainly gives the number at this place with a minus sign.</summary>
-        public bool IsNegative(Span span) => (_negatives ??= NegativeNumbers(_values, Tokens)).Contains(span.Start);
+        public bool IsNegative(Span span) => (_negatives ??= NegativeNumbers(_values, Tokens, position => ScalesAt(position).Count > 0)).Contains(span.Start);
 
         /// <summary>
         /// Whether an occurrence of a number in the source may mean a negative value: a dash or an accounting bracket at the number, or a word
@@ -1884,9 +1999,10 @@ public static partial class AnswerVerifier
     /// <summary>
     /// Starts of the numbers that a source certainly gives with a minus sign: „-120,00”, „−120,00”, „-$120.00”, „120,00-” and „(120,00)”. Doubtful
     /// notation is left out, because it would give a false warning: a list dash, a range, a dash after a word („Montaż –1 200 zł”) and an
-    /// amount in a parenthesis after a word („kara (120,00 zł)”, „czternaście (14) dni”).
+    /// amount in a parenthesis after a word („kara (120,00 zł)”, „czternaście (14) dni”). In a statement in thousands or millions
+    /// (<paramref name="scaled"/>) a whole number in parentheses that ends a cell or follows the name of a result is negative too („Przepływy razem (253)”).
     /// </summary>
-    private static HashSet<int> NegativeNumbers(string text, List<NumberToken> numbers)
+    private static HashSet<int> NegativeNumbers(string text, List<NumberToken> numbers, Func<int, bool> scaled)
     {
         var found = new HashSet<int>();
         var listDashes = ListDashes(text);
@@ -1912,7 +2028,11 @@ public static partial class AnswerVerifier
                         && !IsDashAfterWord(text, minus, amount))
                     || TrailingMinus().IsMatch(after)
                     || (amount && NegativeBracketEnd().IsMatch(after)
-                        && (NegativeBracketStart().IsMatch(before) || (after.TrimStart() is [')', ..] && NegativeBracketAfterLabel().IsMatch(before))))))
+                        && (NegativeBracketStart().IsMatch(before) || (after.TrimStart() is [')', ..] && NegativeBracketAfterLabel().IsMatch(before))))
+                    || (number.Value > 10 && !number.Percent && BracketEndsCell().IsMatch(after) && !IsYearLike(text, number)
+                        && (NegativeBracketStart().IsMatch(before)
+                            || (NegativeBracketAfterLabel().IsMatch(before) && FlowLabel().IsMatch(before[(before.LastIndexOf('\n') + 1)..]) && !ReferenceBeforeBracket().IsMatch(before)))
+                        && scaled(number.Start))))
             {
                 found.Add(number.Start);
             }
@@ -1933,7 +2053,8 @@ public static partial class AnswerVerifier
         var from = Math.Max(0, dash - 40);
         var before = text.AsSpan(from, dash - from);
         return text[dash] != '\u2212' && WordAtEnd().IsMatch(before) && !CurrencyAtEnd().IsMatch(before)
-            && (text[dash] == '\u2013' || !(amount || ColumnGapAtEnd().IsMatch(before) || ResultLabelAtEnd().IsMatch(before)));
+            && (text[dash] == '\u2013' || !(amount || ColumnGapAtEnd().IsMatch(before) || ResultLabelAtEnd().IsMatch(before)
+                || (dash + 1 < text.Length && char.IsAsciiDigit(text[dash + 1]) && ChangeLabelAtEnd().IsMatch(before))));
     }
 
     /// <summary>Whether the number has a dash or an accounting bracket that may be a minus sign. Broad on purpose: without certainty there is no warning.</summary>
@@ -1944,6 +2065,34 @@ public static partial class AnswerVerifier
         return DashBefore().IsMatch(text.AsSpan(from, span.Start - from))
             || (end < text.Length && text[end] is '-' or '\u2212' && (end + 1 == text.Length || !char.IsLetterOrDigit(text[end + 1])))
             || InAccountingBracket(text, span);
+    }
+
+    /// <summary>Results of the subtractions written in the text ("2,310 − 1,842 = 468 kWh"), confirmed by calculation.</summary>
+    private static HashSet<decimal> DifferencesShown(string text)
+    {
+        var found = new HashSet<decimal>();
+        if (!text.Contains('='))
+        {
+            return found;
+        }
+
+        var numbers = Numbers(text, dates: []);
+        for (var i = 2; i < numbers.Count; i++)
+        {
+            var (from, less, result) = (numbers[i - 2], numbers[i - 1], numbers[i]);
+            if (from.Value - less.Value == result.Value && MinusBetween().IsMatch(Between(from, less)) && EqualsBetween().IsMatch(Between(less, result)))
+            {
+                found.Add(result.Value);
+            }
+        }
+
+        return found;
+
+        ReadOnlySpan<char> Between(NumberToken left, NumberToken right)
+        {
+            var end = left.Start + left.Span.Length;
+            return right.Start > end ? text.AsSpan(end, right.Start - end) : default;
+        }
     }
 
     /// <summary>Whether the number has an explicit plus ("+1200", "+ 1 200 zł", "+$120") and is not a part of a sum ("100 + 20").</summary>
@@ -2262,6 +2411,10 @@ public static partial class AnswerVerifier
         + @"|net|gross|profit|income|loss)){0,2}[ \t\u00A0\u202F*_]*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ResultLabelAtEnd();
 
+    // "variance -3.2%", „pozostało -8 520 zł”: only with the minus sign attached to the number, because „pozostało - 14 dni” has a dash.
+    [GeneratedRegex(@"(?<!\p{L})(?:odchylenie|pozostało|pozostaje|variance|deviation|remaining)[ \t\u00A0\u202F*_]*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ChangeLabelAtEnd();
+
     // A currency next to a sign, also with a country („US$”).
     private const string SignedCurrency = @"(?:(?<!\p{L})\p{Lu}{1,3}\$|" + CurrencyExpression + ")";
 
@@ -2299,6 +2452,17 @@ public static partial class AnswerVerifier
     [GeneratedRegex(@"(?:^|[|:\t\[]|\)[ ]|[ ]{2})[ \u00A0*_]*(?:""[ \u00A0*_]*)?\([ \u00A0]*[€$£]?\z", RegexOptions.Multiline)]
     private static partial Regex NegativeBracketStart();
 
+    [GeneratedRegex(@"\A[ \u00A0]*\)[ \u00A0*_]*(?:[|\t\r\n]|[ ]{2}|\z)")]
+    private static partial Regex BracketEndsCell();
+
+    // „Przepływy razem (253)” is an amount, and „Liczba pracowników (340)” has ordinary parentheses.
+    [GeneratedRegex(@"(?<!\p{L})(?:przepływ|wynik|zysk|strat|sald|bilans|razem|sum|różnic|zmian|nakład|wydat|koszt|cash|flow|result|net(?!\p{L})|loss|profit|income|total|change)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex FlowLabel();
+
+    // „Koszty finansowe, nota (12)” and "section (253)" are references.
+    [GeneratedRegex(@"(?<!\p{L})(?:not[aęyo]\p{L}?|pkt|punk\p{L}+|str|stron\p{L}+|ust|art|sekcj\p{L}+|poz|pozycj\p{L}+|nr|numer\p{L}*|zał|załącznik\p{L}*|tabel\p{L}+|rozdz\p{L}*|notes?|pages?|sections?|tables?|items?)\.?[ \u00A0*_]*\([ \u00A0]*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ReferenceBeforeBracket();
+
     [GeneratedRegex(@"(?<!(?i:zł|złoty|złotych|złote|groszy|grosze|pln|eur|euro|usd))(?<=\p{L})[ \u00A0*_]+\([ \u00A0]*\z")]
     private static partial Regex NegativeBracketAfterLabel();
 
@@ -2311,20 +2475,51 @@ public static partial class AnswerVerifier
     [GeneratedRegex(@"\A[> \t]*(?:[-*+\u2010\u2011\u2013\u2022]|\d{1,3}[.)])")]
     private static partial Regex ListItem();
 
+    [GeneratedRegex(@"(?<!\p{L})(?:skr[óa]c|wcześniej|przyspiesz|ujemn|minus|shorten|reduc|earlier)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ShorterWord();
+
     // Words that express a minus sign: loss, negative balance, decrease, deduction, expense and cost („strata 1 200 zł” and „-1 200 zł” are the
     // same amount, and reports give costs and payments sometimes with the sign and sometimes without). „Do zapłaty” is not an outflow, only
     // the amount on an invoice. Money that goes out or is overpaid („wydał 120,50 zł”, „nadpłata”) is negative in a statement of an account.
     [GeneratedRegex(@"minus|(?<!\p{L})(?:strat(?!eg)|strac(?:i[łlć]|on)|ujemn|niedob|debet|deficyt|spad|zmniejsz|obniż|pomniejsz|potrąc|odlicz|odj[ąę]|rabat|upust|bonifik"
-        + @"|zniż|korekt|zwrot|zwróc|wydat|wydał|wydan[eoy](?!\p{L})|kupi|pobra[nł]|przela[nł]|nadpłat|oszczęd|wypłat|rozch|obciąż|zadłuż|niedopłat|uby[tłl]|odpis|niższ|mal(?:ał|ej|eją)|zmal|reduk|poniżej|mróz|mroz|(?<!nie\s)mniej"
-        + @"|koszt|opłat|opłac|płatnoś|zapłac|(?<!do\s)zapłat|wychodz|utrat|utrac|tani|tańsz|dług(?!o|ie(?!m)|a|ą)|dłużn|zaleg(?!aliz)|(?:za)?brak(?:uj|ł|ował)"
+        + @"|zniż|korekt|zwrot|zwróc|wydat|wypływ|odpływ|wydał|wydan[eoy](?!\p{L})|kupi|pobra[nł]|przela[nł]|nadpłat|oszczęd|wypła(?:t|c(?!aln))|rozch|obciąż|zadłuż|niedopłat|uby[tłl]|odpis|niższ|mal(?:ał|ej|eją)|zmal|reduk|poniżej|mróz|mroz|(?<!nie\s)mniej"
+        + @"|koszt|opłat|opłac|płatnoś|zapłac|(?<!do\s)zapłat|wychodz|utrat|utrac|tani|tańsz|dług(?!o|ie(?!m)|a|ą)|dłużn|zaleg(?!aliz)|zaniech|kar[aęyą](?!\p{L})"
+        + @"|(?:za)?brak(?:uj|ł|ował|(?:i|ów)?:?[ \u00A0]+[*_]*(?=\d|\z))|najwięks\p{L}+\s+brak"
         // „Winien firmie 500 zł” is a debt, and „winien wnieść 500 zł” a duty. „Przekroczono o 500 zł” is a difference, and „przekroczył 500 zł” a value.
         + @"|win(?:ien|na|ne|ni)(?!\p{L})(?!(?:[^\n.!?;]|\.(?=\d)){0,60}?(?<!\p{L})\p{L}*(?:(?<!oś|zęś|ę)ć|móc)(?!\p{L}))"
-        + @"|przekrocz(?:enie(?!\p{L})|(?=(?:[^\n.!?;]|\.(?=\d|\s+(?-i:\p{Ll}))){0,60}?(?<!\p{L})o(?!\p{L})))"
-        + @"|loss|lost|owe[ds]?(?!\p{L})|negativ|decreas|declin|deficit|discount|refund|debit|below|fell|fall|drop|down(?!l)|lower|reduc|expens|cost|payment|paid|withdr|spent|spend|bought|charged|overpa|saving"
+        + @"|odzysk(?!\p{L}*\s+(?:ciep|energ|wtórn|rentown|płynn|równowag))|z\s+powrotem(?!\s+do(?!\p{L}))|zabra(?:ł|l[iy]|no)(?!\p{L}*\s+głos)|komorni|przekrocz(?:enie(?!\p{L})|(?=(?:[^\n.!?;]|\.(?=\d|\s+(?-i:\p{Ll}))){0,60}?(?<!\p{L})o(?!\p{L})))"
+        + @"|loss|lost|missing|penalt|owe[ds]?(?!\p{L})|negativ|decreas|declin|deficit|discount|refund|debit|below|fell|fall|drop|down(?!l)|lower|reduc|expens|cost|payment|paid|withdr|spent|spend|bought|charged|overpa|saving"
         + @"|fees?(?!\p{L})|commission|tax(?:es)?(?!\p{L})|rent(?!\p{L})|purchas|sent(?!\p{L})|transferred|deduct|outflow|shortfall|overdra|shr[aiu]nk|slip(?:s|ped)?(?!\p{L})|less(?!\p{L})"
         + @"|prowizj|podat(?:ek|k)|składk|czynsz|rat[aęyą](?!\p{L})|zakup|wysłał|wysłano|gorsz|skurcz)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NegativeWord();
+
+    // A breakdown of the amount from the previous sentence. „W tym” alone is not enough: „w tym okresie wynik wyniósł…”.
+    [GeneratedRegex(@"(?<!\p{L})(?:obejmuj|składa(?:ją)?\s+się|w\s+tym:?\s+[*_]*\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex BreakdownWord();
+
+    // „Różnica wynosi 1 476,00 zł (1 200,00 zł netto + 276,00 zł VAT)”.
+    [GeneratedRegex(@"\A\([^()\n+]*\d[^()\n+]*[ \u00A0]\+[ \u00A0][^()\n\d]*\d[^()\n]*\)")]
+    private static partial Regex SumInBracket();
+
+    [GeneratedRegex(@"wzr(?:os|ast)|zwięk|przyro|zysk|nadwyż|popraw|dodatn|increas|gain|grow|grew|rose|rise|surplus|profit|improv", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PositiveWord();
+
+    [GeneratedRegex(@"(?<!\p{L})[Oo][ \u00A0]+[*_]*\z")]
+    private static partial Regex DifferenceBefore();
+
+    [GeneratedRegex(@"\A[ \u00A0\u202F]*(?:\p{L}{1,5}\.?[ \u00A0\u202F]*)?[-\u2013\u2212][ \u00A0\u202F]*\z")]
+    private static partial Regex MinusBetween();
+
+    [GeneratedRegex(@"\A[ \u00A0\u202F]*(?:\p{L}{1,5}\.?[ \u00A0\u202F]*)?=[ \u00A0\u202F*_]*\z")]
+    private static partial Regex EqualsBetween();
+
+    [GeneratedRegex(@"""(?<name>[^""\n]{1,60})""\s*:\s*-?\z")]
+    private static partial Regex FractionField();
+
+    // "fee": 0.99 is not 99%, and "changePct": 0.5 is half a percent.
+    [GeneratedRegex(@"%|proc|percent|pct|pkt|cen[aęy]|kwot|opłat|oplat|kurs|koszt|stawkaZa|wag[aęi]|ilo[sś]|temp|price|amount|fee|cost|weight|qty|quantity|hours|godzin", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NotFractionField();
 
     /// <summary>
     /// The same stems; longer ones may differ at the end by 1–2 letters (alternations that stemming does not remove). A word with a digit is
@@ -2507,7 +2702,7 @@ public static partial class AnswerVerifier
             var window = text.Substring(Math.Max(0, boundary.Index - 12), Math.Min(12, boundary.Index));
             if (!certain && AbbreviationBefore().Match(window) is { Success: true } abbreviation
                 && Abbreviations.Contains(abbreviation.Groups[1].Value.ToLowerInvariant())
-                && !(abbreviation.Groups[1].Value == "r" && boundary.Index + boundary.Length < text.Length
+                && !(abbreviation.Groups[1].Value is "r" or "szt" or "proc" or "opak" or "kpl" or "min" or "maks" && boundary.Index + boundary.Length < text.Length
                     && char.IsUpper(text[boundary.Index + boundary.Length])))
             {
                 continue;
@@ -2538,7 +2733,7 @@ public static partial class AnswerVerifier
     {
         "art", "ust", "pkt", "lit", "r", "nr", "tj", "np", "tzw", "godz", "ok", "dr", "mgr", "inż", "ul", "al", "m.in", "in", "św",
         "par", "poz", "str", "s", "zob", "por", "tys", "wg", "ww", "dot", "jw", "pt", "pn",
-        "sp", "o.o", "z.o.o", "k", "j", "a", "b", "c", "d", "e", "f",
+        "sp", "o.o", "z.o.o", "k", "j", "a", "b", "c", "d", "e", "f", "szt", "proc", "opak", "kpl", "min", "maks",
     };
 
     [GeneratedRegex(@"(?<![\p{L}.])([\p{L}.]{1,8})\.$")]
@@ -2955,8 +3150,8 @@ public static partial class AnswerVerifier
         + @"[ \u00A0]?(?:[-\u2010-\u2014]|do|to)[ \u00A0]?\z")]
     private static partial Regex FirstDayOfRange();
 
-    // Without the zone offset after the seconds (in „10:30:00+01:00” the „01:00” is not a time).
-    [GeneratedRegex(@"(?<![\d:.,])(?<!:\d\d:\d\d[+-])(?<h>\d{1,2})(?::(?<m>\d{2})(?::(?<s>\d{2}))?(?![\d:])(?:\s?(?<half>[aApP])\.?[mM](?![\p{L}\d]))?|\s?(?<half>[aApP])\.?[mM](?![\p{L}\d]))")]
+    // Without the zone offset after the seconds (in „10:30:00+01:00” the „01:00” is not a time). A colon after the time may be ordinary punctuation („06:30: -17,5 °C”).
+    [GeneratedRegex(@"(?<![\d:.,])(?<!:\d\d:\d\d[+-])(?<h>\d{1,2})(?::(?<m>\d{2})(?::(?<s>\d{2}))?(?!\d|:[\p{L}\d:])(?:\s?(?<half>[aApP])\.?[mM](?![\p{L}\d]))?|\s?(?<half>[aApP])\.?[mM](?![\p{L}\d]))")]
     private static partial Regex TimePattern();
 
     // Unit or currency right after a number: „2026 zł” is an amount, not a year. In „2026 $500” the symbol belongs to the next number.

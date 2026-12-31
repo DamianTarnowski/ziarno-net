@@ -463,6 +463,8 @@ public sealed class UsageBreakdownAndRouteDiagnosticsTests
         Assert.Equal(4, main.Candidates.Count);
         Assert.Equal(3, main.MaxRetries);
         Assert.Equal(1, main.TimeoutRetriesWithFallback);
+        Assert.Equal(3, main.RetriesWithFallback); // the task sets MaxRetries itself
+        Assert.Equal(main.MaxRetryAfterSeconds, main.MaxRetryAfterSecondsWithFallback);
         Assert.Equal(1, main.EffectivePrimaryTimeoutRetries);
         Assert.Equal(120, main.MaxBreakSeconds); // raised from 60 to BreakSeconds=120
         Assert.True(main.HedgingActive);

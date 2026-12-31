@@ -283,9 +283,10 @@ public sealed class TaskOptions
 
     /// <summary>
     /// How many times to retry a transient error (429, 5xx, broken connection, timeout) on the same model in this task;
-    /// replaces <see cref="RetryOptions.MaxRetries"/> (for example 4 for Vertex in chat, 2 in invoice reading). The other retry
-    /// settings (delays, Retry-After, a timeout when a fallback exists) come from <see cref="ZiarnoOptions.Retry"/>. 0 means no
-    /// retries. Not set means the global value.
+    /// replaces <see cref="RetryOptions.MaxRetries"/> (for example 4 for Vertex in chat, 2 in invoice reading). In chat it also replaces
+    /// <see cref="RetryOptions.RetriesWithFallback"/>, so it applies with a fallback model too, together with the ordinary
+    /// <see cref="RetryOptions.MaxRetryAfterSeconds"/>. The other retry settings (delays, a timeout when a fallback exists) come from
+    /// <see cref="ZiarnoOptions.Retry"/>. 0 means no retries. Not set means the global value.
     /// </summary>
     public int? MaxRetries { get; set; }
 
@@ -1111,9 +1112,23 @@ public sealed class RetryOptions
     /// when the task still has a model that failover can try. 0 by default, so the next model is used immediately: a silent
     /// provider would otherwise cost (1 + <see cref="MaxRetries"/>) × the timeout before the fallback. Without a fallback (a single model, the
     /// last one in order, the others without credentials) retries go up to <see cref="MaxRetries"/>. Other errors (429, 5xx, broken
-    /// connection) are always retried up to <see cref="MaxRetries"/>. To retry timeouts like other errors, set it equal to <see cref="MaxRetries"/>.
+    /// connection) follow <see cref="RetriesWithFallback"/>. To retry timeouts like other errors, set it equal to <see cref="MaxRetries"/>.
     /// </summary>
     public int TimeoutRetriesWithFallback { get; set; }
+
+    /// <summary>
+    /// How many times chat retries 429, 5xx or a broken connection on the same model while a healthy fallback model is waiting.
+    /// 1 by default: a short disturbance passes at the first retry, and a longer outage does not hold the user for 1 + 2 + 4 s.
+    /// A fallback that is itself skipped after errors does not count. <see cref="TaskOptions.MaxRetries"/> of the task takes precedence.
+    /// For the behavior before 0.3.1 set it equal to <see cref="MaxRetries"/> and raise <see cref="MaxRetryAfterSecondsWithFallback"/>.
+    /// </summary>
+    public int RetriesWithFallback { get; set; } = 1;
+
+    /// <summary>
+    /// Longest Retry-After that chat waits for while a healthy fallback model is waiting. A longer one switches at once.
+    /// It does not raise <see cref="MaxRetryAfterSeconds"/> and does not apply to tasks with their own <see cref="TaskOptions.MaxRetries"/>.
+    /// </summary>
+    public int MaxRetryAfterSecondsWithFallback { get; set; } = 5;
 }
 
 /// <summary>Network connections to providers.</summary>

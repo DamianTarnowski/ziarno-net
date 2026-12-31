@@ -129,7 +129,7 @@ public sealed class AmountLayoutEdgeTests
     [Theory]
     [InlineData("Termin − 14 dni.", "Termin wynosi 14 dni.")]
     [InlineData("Etap -5 zaczyna się jutro.", "Etapy.")]
-    [InlineData("Długość: 3-5 dni.", "Okres.")]
+    [InlineData("Długość: 3-5 m.", "Okres.")]
     [InlineData("Temperatura spadła o -8°C.", "Spadek temperatury o 8°C.")]
     public void A_dash_or_a_decrease_is_not_a_changed_sign(string answer, string source) =>
         Assert.True(Supported(answer, source));

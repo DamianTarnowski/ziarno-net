@@ -308,7 +308,9 @@ internal sealed class ZiarnoCatalog
             else if (!types.Contains(provider.Type))
             {
                 var known = types.Count == 0 ? "none — add e.g. .AddOpenAI() or .AddOllama()" : string.Join(", ", types.Order());
-                errors.Add($"Providers:{name}: unknown type '{provider.Type}' (registered: {known}).");
+                errors.Add(PackageOf(provider.Type) is { } package
+                    ? $"Providers:{name}: type '{provider.Type}' is in the package Ziarno.{package}. Install it and add .Add{package}() after AddZiarno(…) (registered: {known})."
+                    : $"Providers:{name}: unknown type '{provider.Type}' (registered: {known}).");
             }
 
             Providers.PrivateNetworkHttp.ValidateProvider(name, provider, referenced.Contains(name), errors);
@@ -525,6 +527,16 @@ internal sealed class ZiarnoCatalog
         if (options.Retry.TimeoutRetriesWithFallback < 0)
         {
             errors.Add("Retry:TimeoutRetriesWithFallback must not be negative (0 — fail over immediately when there is a fallback model).");
+        }
+
+        if (options.Retry.RetriesWithFallback < 0)
+        {
+            errors.Add("Retry:RetriesWithFallback must not be negative (0 — fail over immediately when there is a healthy fallback model).");
+        }
+
+        if (options.Retry.MaxRetryAfterSecondsWithFallback < 0)
+        {
+            errors.Add("Retry:MaxRetryAfterSecondsWithFallback must not be negative (0 — do not wait when there is a healthy fallback model).");
         }
 
         if (options.Retry.BaseDelayMs < 0 || options.Retry.MaxDelayMs < 0)
@@ -790,6 +802,16 @@ internal sealed class ZiarnoCatalog
 
         return null;
     }
+
+    /// <summary>End of the package name, and of its <c>Add…</c> method, that has this provider type; null for a type outside Ziarno.</summary>
+    private static string? PackageOf(string type) => type.Trim().ToLowerInvariant() switch
+    {
+        "openai" or "azureopenai" or "openaicompatible" or "azurespeech" => "OpenAI",
+        "anthropic" => "Anthropic",
+        "vertex" or "geminiapi" => "Google",
+        "ollama" or "whispercpp" or "piper" => "Ollama",
+        _ => null,
+    };
 
     internal static string MapRetired(ZiarnoOptions options, string model, List<string> warnings)
     {

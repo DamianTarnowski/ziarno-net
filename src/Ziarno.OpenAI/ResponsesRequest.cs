@@ -84,6 +84,7 @@ internal static partial class ResponsesRequest
             body["input"] = BuildInput(messages, model, settings.ProviderName, binding);
         }
 
+        MoveInstructions(body, model, settings);
         AskForJson(body);
         if (stream)
         {
@@ -91,6 +92,33 @@ internal static partial class ResponsesRequest
         }
 
         return body;
+    }
+
+    /// <summary>
+    /// Instructions as the first <c>developer</c> message in models that always bill the <c>instructions</c> field at the full rate
+    /// (<see cref="OpenAIModels.AppendsInstructions"/>). The cache breakpoint at their end is needed because on its own the API writes the cache
+    /// only after the last message, so a new conversation with the same instructions would miss it. The request does not change when it is
+    /// stored or belongs to a conversation kept by the provider (the message would stay there for good, while the field applies to one
+    /// request), nor on a pinned route whose content somebody approved.
+    /// </summary>
+    private static void MoveInstructions(JsonObject body, string model, OpenAISettings settings)
+    {
+        if (!OpenAIModels.AppendsInstructions(model) || settings.ResponsesScope is not null
+            || Str(body["instructions"]) is not { Length: > 0 } instructions || body["input"] is not JsonArray input
+            || body["previous_response_id"] is not null || body["conversation"] is not null
+            || body["store"] is not JsonValue store || !store.TryGetValue<bool>(out var stored) || stored)
+        {
+            return;
+        }
+
+        var part = new JsonObject { ["type"] = "input_text", ["text"] = instructions };
+        if (Str((body["prompt_cache_options"] as JsonObject)?["mode"]) != "explicit")
+        {
+            part["prompt_cache_breakpoint"] = new JsonObject { ["mode"] = "explicit" };   // in explicit mode it would turn on the cache that the task turned off
+        }
+
+        body.Remove("instructions");
+        input.Insert(0, new JsonObject { ["role"] = "developer", ["content"] = new JsonArray(part) });
     }
 
     /// <summary>

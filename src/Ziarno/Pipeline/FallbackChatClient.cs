@@ -37,13 +37,13 @@ internal sealed partial class FallbackChatClient(
         }
 
         LlmException? last = null;
-        var order = Order();
+        var order = Order(out var ready);
         for (var i = 0; i < order.Count; i++)
         {
             var candidate = order[i];
             try
             {
-                var response = await FailoverAlternatives.Start(Alternative(order, i), () => candidate.GetResponseAsync(history, options, cancellationToken))
+                var response = await FailoverAlternatives.Start(FailoverNext.After(i, ready, order.Count), () => candidate.GetResponseAsync(history, options, cancellationToken))
                     .ConfigureAwait(false);
                 health.Success(candidate.Route.ModelAlias);
                 if (!failover.OnContentFilter || i == order.Count - 1 || !IsBlocked(response.FinishReason, response.Messages.SelectMany(m => m.Contents)))
@@ -96,12 +96,12 @@ internal sealed partial class FallbackChatClient(
         }
 
         LlmException? last = null;
-        var order = Order();
+        var order = Order(out var ready);
         for (var i = 0; i < order.Count; i++)
         {
             var candidate = order[i];
-            var hasAlternative = Alternative(order, i);
-            var yielded = false;
+            var next = FailoverNext.After(i, ready, order.Count);
+            var (started, yielded) = (false, false);
             var failed = false;
             // With OnContentFilter the updates without content wait: a block comes as the end of an answer that had none.
             var held = failover.OnContentFilter && i < order.Count - 1 ? new List<ChatResponseUpdate>() : null;
@@ -114,8 +114,9 @@ internal sealed partial class FallbackChatClient(
                     try
                     {
                         // Retries (and their question about a fallback) happen before the first chunk, i.e. in the first MoveNextAsync.
-                        hasNext = await (yielded ? updates.MoveNextAsync() : FailoverAlternatives.Start(hasAlternative, updates.MoveNextAsync))
-                            .ConfigureAwait(false);
+                        var step = started ? updates.MoveNextAsync() : FailoverAlternatives.Start(next, updates.MoveNextAsync);
+                        started = true;
+                        hasNext = await step.ConfigureAwait(false);
                     }
                     catch (LlmException ex) when (CanFailover(ex) || StopsOnBillingFailure(ex))
                     {
@@ -223,8 +224,8 @@ internal sealed partial class FallbackChatClient(
     /// <summary>A race of models: the next one starts after <paramref name="hedge"/> of silence or after the previous one fails; the first successful response wins.</summary>
     private async Task<ChatResponse> HedgedResponseAsync(IList<ChatMessage> history, ChatOptions? options, TimeSpan hedge, CancellationToken cancellationToken)
     {
-        var queue = new Queue<ModelDefaultsChatClient>(Order());
-        var alternatives = new RaceAlternatives(queue.Count);   // timeout while running: is anyone still waiting in the queue
+        var queue = new Queue<ModelDefaultsChatClient>(Order(out var ready));
+        var alternatives = new RaceAlternatives(queue.Count, ready);   // timeout while running: is anyone still waiting in the queue
         var running = new List<(ModelDefaultsChatClient Candidate, Task<ChatResponse> Task, HedgeCancellation Cancel)>();
         LlmException? last = null;
         LlmException? stop = null;   // error without failover: no new models are started, only the running ones are awaited
@@ -236,7 +237,7 @@ internal sealed partial class FallbackChatClient(
             var cancel = new HedgeCancellation(cancellationToken);
             try
             {
-                var attempt = cancel.InvokeActivity(() => FailoverAlternatives.Start(alternatives.Any,
+                var attempt = cancel.InvokeActivity(() => FailoverAlternatives.Start(alternatives.Next,
                     () => candidate.GetResponseAsync(history, options, cancel.Token)));
                 running.Add((candidate, attempt, cancel));
             }
@@ -468,8 +469,8 @@ internal sealed partial class FallbackChatClient(
     private async Task<((ModelDefaultsChatClient Candidate, IAsyncEnumerator<ChatResponseUpdate> Enumerator) Winner, HedgeCancellation Cancel, bool HasFirst)>
         RaceForFirstUpdateAsync(IList<ChatMessage> history, ChatOptions? options, TimeSpan hedge, List<Task> abandoned, CancellationToken cancellationToken)
     {
-        var queue = new Queue<ModelDefaultsChatClient>(Order());
-        var alternatives = new RaceAlternatives(queue.Count);   // timeout before the first chunk: is anyone waiting in the queue
+        var queue = new Queue<ModelDefaultsChatClient>(Order(out var ready));
+        var alternatives = new RaceAlternatives(queue.Count, ready);   // timeout before the first chunk: is anyone waiting in the queue
         var running = new List<(ModelDefaultsChatClient Candidate, IAsyncEnumerator<ChatResponseUpdate> Enumerator, Task<bool> First, HedgeCancellation Cancel)>();
         (ModelDefaultsChatClient Candidate, IAsyncEnumerator<ChatResponseUpdate> Enumerator, Task<bool> First, HedgeCancellation Cancel)? empty = null;
         LlmException? last = null;
@@ -487,7 +488,7 @@ internal sealed partial class FallbackChatClient(
                 {
                     var started = candidate.GetStreamingResponseAsync(history, options, cancel.Token).GetAsyncEnumerator(cancel.Token);
                     enumerator = started;
-                    return (Enumerator: started, First: FailoverAlternatives.Start(alternatives.Any, () => started.MoveNextAsync().AsTask()));
+                    return (Enumerator: started, First: FailoverAlternatives.Start(alternatives.Next, () => started.MoveNextAsync().AsTask()));
                 });
                 running.Add((candidate, attempt.Enumerator, attempt.First, cancel));
             }
@@ -645,12 +646,13 @@ internal sealed partial class FallbackChatClient(
     /// (without walking through further models without credentials and without warnings about a failover that does not exist). The order is
     /// fixed once, at the start of the call: the retry layer must know in advance whether anyone is left after a given model.
     /// </summary>
-    private List<ModelDefaultsChatClient> Order()
+    private List<ModelDefaultsChatClient> Order(out int ready)
     {
         var dataRank = dataClasses?.CurrentRank();
         bool Allowed(ModelDefaultsChatClient candidate) =>
             dataClasses is null || dataClasses.TrySelect(candidate.Route.ModelId, dataRank!.Value, out _);
 
+        ready = 1;
         if (_configured == 0)
         {
             return [candidates.FirstOrDefault(Allowed) ?? throw LiteLlmDataClassPolicy.Refused("No route for this data class.")];
@@ -658,6 +660,7 @@ internal sealed partial class FallbackChatClient(
 
         var order = new List<ModelDefaultsChatClient>(candidates.Count);
         var skipped = new List<ModelDefaultsChatClient>();
+        var stoppedAt = -1;
         foreach (var candidate in candidates)
         {
             var alias = candidate.Route.ModelAlias;
@@ -674,22 +677,20 @@ internal sealed partial class FallbackChatClient(
             }
 
             // The circuit breaker protects against an ordinary outage. A known billing refusal stays ahead of the later fallbacks.
+            if (open && stoppedAt < 0)
+            {
+                stoppedAt = order.Count;
+            }
+
             order.Add(candidate);
         }
 
+        ready = stoppedAt < 0 ? order.Count : stoppedAt;   // a billing refusal ends the call, so nobody waits behind it
         order.AddRange(skipped);
         if (order.Count == 0)
             throw LiteLlmDataClassPolicy.Refused("No model is available for this data class.");
         return order;
     }
-
-    /// <summary>
-    /// Whether failover has anyone left to try after the candidate at <paramref name="index"/>. A model temporarily skipped by the circuit
-    /// breaker counts: failover calls it anyway (last), and it usually fails right away or already works. A model without credentials does
-    /// not count: it is not in the order.
-    /// </summary>
-    private static Func<bool> Alternative(List<ModelDefaultsChatClient> order, int index) =>
-        index < order.Count - 1 ? FailoverAlternatives.Yes : FailoverAlternatives.No;
 
     /// <summary>
     /// A block that the provider reports as the end of an answer (Gemini <c>SAFETY</c>, <c>content_filter</c>, a refusal of Claude) instead of an

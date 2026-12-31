@@ -2,13 +2,34 @@
 
 [![CI](https://github.com/DamianTarnowski/ziarno-net/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DamianTarnowski/ziarno-net/actions/workflows/ci.yml)
 
-[Run without a key](#try-a-budget-without-a-key) · [Connect a model](#connect-a-model) · [Packages](#packages) · [Tools](docs/tools.md) · [Documentation](#documentation)
+[Run without a key](#check-an-answer-without-a-key) · [Connect a model](#connect-a-model) · [Packages](#packages) · [Tools](docs/tools.md) · [Documentation](#documentation)
 
 **One named task can use several model providers.** Your .NET application asks for `assistant` or `read-invoice`. Configuration picks the model, fallback order and data residency. Your application sets spending limits. The client in your application is still `IChatClient` from Microsoft.Extensions.AI.
 
 **Release [0.3.0](https://www.nuget.org/packages/Ziarno/0.3.0)** for .NET 10 and .NET 11 keeps usage records and budgets in PostgreSQL or SQLite, so several instances can share one limit. It also fixes tool calls, drafts, voice and the cost of failed answers. [Upgrade from 0.2.x](docs/upgrading.md) · [Changes](CHANGELOG.md#030-2026-12-30) · [Source at v0.3.0](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.0)
 
 [Follow a request](docs/architecture.md) · [Task configuration](docs/configuration.md) · [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai)
+
+## Check an answer without a key
+
+A model reads your contract and answers with confidence. Did it copy the deadline correctly? Save this as `check.cs` in an empty folder. With the .NET 10 SDK or newer, run `dotnet run check.cs`. There is nothing to clone.
+
+```csharp
+#:package Ziarno@0.3.1
+using Ziarno.Verification;
+
+string[] sources = ["Payment is due within 14 days of delivery. Total: EUR 1,230.00."];
+var check = AnswerVerifier.Verify("You have 7 days to pay EUR 1,230.", sources);
+Console.WriteLine(check.Describe());
+```
+
+```text
+1 of 2 claims are not supported by the sources: 7 days.
+```
+
+The amount is accepted in another notation. The period is not. The check compares numbers, dates, periods and quotations with the source texts, without calling a model.
+
+[What it covers and what it misses](docs/verification.md) · [Five answers to run](samples/AnswerCheck/README.md)
 
 ## Try a budget without a key
 
@@ -100,6 +121,7 @@ The cost can be unknown. Check for `null` before displaying a total. This exampl
 - **Retries and fallback.** Retries respect `Retry-After`. The routing policy can move to the next model and temporarily skip one that keeps failing.
 - **Cost.** Usage includes tool rounds and embeddings. Per-user and per-tenant limits are checked before dispatch. Several instances can [share a budget in PostgreSQL](docs/databases.md).
 - **Tools.** The application chooses which calls can run, which need approval and which tools stay unavailable. It can hold writes after a tool has read untrusted content. The source generator builds JSON schemas at compile time.
+- **Answers.** [Check numbers, dates, periods and quotations](docs/verification.md) in an answer against the documents or tool results it came from. The check runs in code, without a second model.
 - **Personal data.** [Remove contact details or restore them in one case](docs/data-masking.md). Both examples work with the core package alone and run without a key.
 - **Runtime.** Providers use HTTP directly. Generated tools can run under Native AOT. The library also handles batches, compaction, token counting, voice, speech and images.
 
@@ -139,7 +161,7 @@ The budget example works without a provider. The two samples below require the .
 
 ## Documentation
 
-[Getting started](docs/getting-started.md) · [Upgrading](docs/upgrading.md) · [Masking personal data](docs/data-masking.md) · [Configuration](docs/configuration.md) · [Providers](docs/providers.md) · [Testing](docs/testing.md)
+[Getting started](docs/getting-started.md) · [Upgrading](docs/upgrading.md) · [Checking answers](docs/verification.md) · [Masking personal data](docs/data-masking.md) · [Configuration](docs/configuration.md) · [Providers](docs/providers.md) · [Testing](docs/testing.md)
 
 [Tools](docs/tools.md) · [Costs and budgets](docs/budgets.md) · [Databases](docs/databases.md) · [Architecture](docs/architecture.md) · [Experimental APIs](docs/experimental-apis.md)
 

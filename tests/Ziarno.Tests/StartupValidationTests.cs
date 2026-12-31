@@ -69,6 +69,8 @@ public sealed class StartupValidationTests
     [InlineData("Retry:MaxRetries")]
     [InlineData("Retry:MaxRetryAfterSeconds")]
     [InlineData("Retry:TimeoutRetriesWithFallback")]
+    [InlineData("Retry:RetriesWithFallback")]
+    [InlineData("Retry:MaxRetryAfterSecondsWithFallback")]
     [InlineData("Retry:BaseDelayMs")]
     public void Negative_retry_setting_is_a_startup_error(string setting)
     {
@@ -79,6 +81,8 @@ public sealed class StartupValidationTests
             case "Retry:MaxRetries": options.Retry.MaxRetries = -1; break;
             case "Retry:MaxRetryAfterSeconds": options.Retry.MaxRetryAfterSeconds = -1; break;
             case "Retry:TimeoutRetriesWithFallback": options.Retry.TimeoutRetriesWithFallback = -1; break;
+            case "Retry:RetriesWithFallback": options.Retry.RetriesWithFallback = -1; break;
+            case "Retry:MaxRetryAfterSecondsWithFallback": options.Retry.MaxRetryAfterSecondsWithFallback = -1; break;
             default: options.Retry.BaseDelayMs = -1; break;
         }
 

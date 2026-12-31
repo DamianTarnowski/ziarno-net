@@ -8,10 +8,10 @@ The [eight public packages](README.md#packages) support .NET 10 and .NET 11. Two
 
 ## Next
 
-- Retrieval (RAG) with PostgreSQL: hybrid search, access per tenant, checked quotations
-- Small decision models for routing, moderation and inspection of untrusted data
+- Checking answers in code: whether the numbers, dates, periods and quotations in an answer are in the documents it was based on. The first part is `AnswerVerifier`. What comes next depends on reports of [wrong alarms and missed errors](https://github.com/DamianTarnowski/ziarno-net/issues).
+- A public set of answers with known errors, so that anyone can measure how often the check is wrong
 
-These parts already exist and are used in private applications. They need English documentation, neutral tests and a stable shape before they are published.
+Document retrieval and small decision models are not planned for this repository at the moment. Good libraries for both already exist.
 
 ## Before 1.0
 

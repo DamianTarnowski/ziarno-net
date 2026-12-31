@@ -85,6 +85,15 @@ public sealed record EffectiveTaskRoute
     public int TimeoutRetriesWithFallback { get; init; }
 
     /// <summary>
+    /// Limit of retries after 429, 5xx and broken connections on a model when another healthy candidate is available
+    /// (<see cref="TaskOptions.MaxRetries"/> or <see cref="RetryOptions.RetriesWithFallback"/>, at most <see cref="MaxRetries"/>).
+    /// </summary>
+    public int RetriesWithFallback { get; init; }
+
+    /// <summary>Longest Retry-After to wait for when another healthy candidate is available (<see cref="RetryOptions.MaxRetryAfterSecondsWithFallback"/>).</summary>
+    public int MaxRetryAfterSecondsWithFallback { get; init; }
+
+    /// <summary>
     /// Effective number of retries after a timeout on the first configured candidate: <c>0</c> when no candidate has credentials,
     /// <c>min(MaxRetries, TimeoutRetriesWithFallback)</c> when at least two are configured, or <c>MaxRetries</c> when exactly one
     /// candidate is configured.
@@ -217,7 +226,7 @@ public sealed record EffectiveTaskRoute
         }
 
         sb.Append(string.Create(ic,
-            $"  Retry: max={MaxRetries}, primaryTimeoutRetries={EffectivePrimaryTimeoutRetries} (withFallback={TimeoutRetriesWithFallback}), delay={RetryBaseDelayMs}..{RetryMaxDelayMs}ms, maxRetryAfter={MaxRetryAfterSeconds}s"));
+            $"  Retry: max={MaxRetries} (withFallback={RetriesWithFallback}), primaryTimeoutRetries={EffectivePrimaryTimeoutRetries} (withFallback={TimeoutRetriesWithFallback}), delay={RetryBaseDelayMs}..{RetryMaxDelayMs}ms, maxRetryAfter={MaxRetryAfterSeconds}s (withFallback={MaxRetryAfterSecondsWithFallback}s)"));
         sb.AppendLine();
         sb.Append(string.Create(ic,
             $"  Failover: breakAfter={BreakAfterFailures}, break={BreakSeconds}..{MaxBreakSeconds}s, onContentFilter={FailoverOnContentFilter} | Hedge: {(HedgeAfterSeconds is { } h ? string.Create(ic, $"{h:0.###}s (active={HedgingActive}, maxInput={HedgeMaxInputTokens})") : "off")} | RoundTimeout: {(RoundTimeoutSeconds is { } rt ? string.Create(ic, $"{rt}s") : "none")} | KeepAlive: {KeepAliveSeconds}s"));
@@ -253,6 +262,8 @@ public sealed record EffectiveTaskRoute
             || ConfiguredCandidateCount != other.ConfiguredCandidateCount
             || MaxRetries != other.MaxRetries
             || TimeoutRetriesWithFallback != other.TimeoutRetriesWithFallback
+            || RetriesWithFallback != other.RetriesWithFallback
+            || MaxRetryAfterSecondsWithFallback != other.MaxRetryAfterSecondsWithFallback
             || EffectivePrimaryTimeoutRetries != other.EffectivePrimaryTimeoutRetries
             || RetryBaseDelayMs != other.RetryBaseDelayMs
             || RetryMaxDelayMs != other.RetryMaxDelayMs
@@ -316,6 +327,8 @@ public sealed record EffectiveTaskRoute
         hash.Add(ConfiguredCandidateCount);
         hash.Add(MaxRetries);
         hash.Add(TimeoutRetriesWithFallback);
+        hash.Add(RetriesWithFallback);
+        hash.Add(MaxRetryAfterSecondsWithFallback);
         hash.Add(EffectivePrimaryTimeoutRetries);
         hash.Add(HedgeAfterSeconds);
         hash.Add(HedgingActive);
@@ -421,6 +434,9 @@ public sealed record EffectiveTaskRoute
             ConfiguredCandidateCount = configured,
             MaxRetries = maxRetries,
             TimeoutRetriesWithFallback = timeoutRetriesWithFallback,
+            RetriesWithFallback = route.MaxRetries is null ? Math.Min(maxRetries, Math.Max(0, options.Retry.RetriesWithFallback)) : maxRetries,
+            MaxRetryAfterSecondsWithFallback = route.MaxRetries is null
+                ? Math.Min(options.Retry.MaxRetryAfterSeconds, options.Retry.MaxRetryAfterSecondsWithFallback) : options.Retry.MaxRetryAfterSeconds,
             EffectivePrimaryTimeoutRetries = effectivePrimaryTimeoutRetries,
             RetryBaseDelayMs = options.Retry.BaseDelayMs,
             RetryMaxDelayMs = options.Retry.MaxDelayMs,

@@ -165,7 +165,7 @@ public sealed class AnswerVerifierTests
     {
         var check = AnswerVerifier.Verify("1. Zwrot w 14 dni [1].\n2. Trzeba wypełnić 2 formularze [2].", Sources);
 
-        Assert.Equal(["14"], check.Claims.Select(c => c.Text));
+        Assert.Equal(["14 dni"], check.Claims.Select(c => c.Text));
         Assert.True(check.AllSupported);
     }
 

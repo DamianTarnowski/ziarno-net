@@ -15,6 +15,7 @@
     <Project Path="tests/Ziarno.DatabaseTests/Ziarno.DatabaseTests.csproj" />
   </Folder>
   <Folder Name="/samples/">
+    <Project Path="samples/AnswerCheck/AnswerCheck.csproj" />
     <Project Path="samples/Budget/Budget.csproj" />
     <Project Path="samples/Quickstart/Quickstart.csproj" />
     <Project Path="samples/SafeTools/SafeTools.csproj" />

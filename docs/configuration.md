@@ -56,11 +56,21 @@ A task called `default` is what you get from a plain `IChatClient` in dependency
 
 ## Retries
 
-Network errors, rate limits (429) and 5xx responses are retried on the same model, by default up to three times, with growing delays and with respect for `Retry-After`. If the provider asks to wait longer than `Retry:MaxRetryAfterSeconds` (60), Ziarno stops waiting and moves on. An exhausted quota is not retried, although providers also report it with status 429.
+Network errors, rate limits (429) and 5xx responses are retried on the same model with growing delays and with respect for `Retry-After`. How many times depends on whether another model can take over.
+
+| Situation in chat | Retries | Longest `Retry-After` it waits for |
+|---|---|---|
+| No healthy fallback is waiting | `Retry:MaxRetries` (3) | `Retry:MaxRetryAfterSeconds` (60) |
+| A healthy fallback is waiting | `Retry:RetriesWithFallback` (1) | `Retry:MaxRetryAfterSecondsWithFallback` (5) |
+| The task sets its own `MaxRetries` | That number, with or without a fallback | `Retry:MaxRetryAfterSeconds` (60) |
+
+A fallback counts as healthy when it has credentials and is not being skipped after errors of its own. When the wait would be longer than the limit, Ziarno does not wait: the next model answers, or your code gets the error if there is none. Speech, images and video always use `Retry:MaxRetries`, because another model there means another voice or style. An exhausted quota is not retried, although providers also report it with status 429.
 
 In a streamed answer, retries and failover work until the first part of the answer arrives. After that an error reaches your code, because the user has already seen some text.
 
 A timeout is not retried when the task has a fallback, because a silent provider would otherwise cost several timeouts in a row. Change this with `Retry:TimeoutRetriesWithFallback`.
+
+To get the behavior from before 0.3.1, set `Retry:RetriesWithFallback` to 3 and `Retry:MaxRetryAfterSecondsWithFallback` to 60.
 
 ## Failover
 
@@ -120,6 +130,18 @@ Prompts and answers are not included, unless you set the standard variable `OTEL
 builder.Services.AddOpenTelemetry()
     .WithTracing(tracing => tracing.AddSource(ZiarnoTelemetry.SourceName))
     .WithMetrics(metrics => metrics.AddMeter(ZiarnoTelemetry.MeterName));
+```
+
+During an outage most of the log comes from `HttpClient`, which writes four lines for every attempt. Ziarno itself reports each retry and each switch to another model as a warning. To keep only those:
+
+```json
+{
+  "Logging": {
+    "LogLevel": {
+      "System.Net.Http.HttpClient": "Warning"
+    }
+  }
+}
 ```
 
 `Ziarno:Telemetry` set to `false` turns off the spans of chat and embedding calls. Tool calls, moderation, token counting and Vertex ranking keep their own short spans, which cost nothing when nobody listens to the source.

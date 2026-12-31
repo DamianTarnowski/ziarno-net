@@ -1,0 +1,51 @@
+# Check an answer against its sources
+
+A model that reads the right document can still write 7 days instead of 14, or EUR 1,320 instead of EUR 1,230. `AnswerVerifier` compares the numbers, dates, periods and quotations in an answer with the texts the answer was based on. It runs in your process and does not call a model, so the same input always gives the same result.
+
+```csharp
+using Ziarno.Verification;
+
+string[] sources = ["Payment is due within 14 days of delivery. Total: EUR 1,230.00."];
+var check = AnswerVerifier.Verify("You have 7 days to pay EUR 1,230.", sources);
+
+Console.WriteLine(check.AllSupported);   // False
+Console.WriteLine(check.Describe());     // 1 of 2 claims are not supported by the sources: 7 days.
+```
+
+The [AnswerCheck sample](../samples/AnswerCheck/README.md) runs five answers offline.
+
+## What is compared
+
+| In the answer | Accepted in the source |
+|---|---|
+| Amount or other number: `1,230` | The same value in another notation: `1230.00`, `1 230,00`. A lost or added minus sign is reported unless a word such as "loss" or "owe" explains it |
+| Rounded number: `about 1.2 million` | A number that rounds to it: `1,234,567`. Without "about" or "million" the number must match exactly |
+| Percentage: `18.4%` | Also a fraction from a JSON field: `0.184` |
+| Date or time: `4 December 2026`, `9:30` | The same date or time in another notation: `2026-12-04`, `9:30 AM` |
+| Period: `14 days`, `fourteen days` | The same length: `two weeks`, `14-day`, a table column called `Term (days)`. Days are not converted to months |
+| Quotation in quotation marks | The same words in the same order. Letter case, line breaks and Markdown marks do not matter |
+
+Whole numbers up to 10 are skipped unless they are a period, because list numbers and phrases such as "2 options" would cause many false alarms. Set `IgnoreSmallIntegers` to `false` to check them too. Number and period words are recognized in English and Polish.
+
+## Numbered sources
+
+If the answer refers to its sources as `[1]` and `[2]`, a sentence is checked only against the sources it cites. The numbers follow the order of the list. `RequireValidCitedSource` also reports a claim whose citation points to a source that does not exist.
+
+For an answer built from tool results, pass `AnswerVerifier.ToolResults(messages)` as the sources. For a document with pages, `VerifyPages` also says on which page each claim was found.
+
+## What it does not catch
+
+The check answers one question: does this value or quotation occur in the source? It does not read the sentence. These errors pass:
+
+- The right number in the wrong role, for example rent and deposit exchanged, when both amounts are in the source.
+- A wrong currency or unit next to a correct number, except for units of time.
+- A wrong name, or a missing "not".
+- An answer without numbers and quotations. `AllSupported` is then `true`, and `NothingChecked` tells you that nothing was confirmed.
+
+Use it to stop answers with invented values, not as proof that an answer is correct.
+
+## When a claim is not supported
+
+`check.Unsupported` lists the claims with their position in the answer, so that you can highlight them. The application decides what happens next: show the answer with a warning, ask the model again with the list of unsupported claims, or send it to a person.
+
+If the check is wrong in your documents, please [report it](https://github.com/DamianTarnowski/ziarno-net/issues) with the sentence and the fragment of the source, with names and amounts changed.

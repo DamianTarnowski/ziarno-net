@@ -59,7 +59,7 @@ public sealed class AnswerVerifierAmountTests
     [InlineData("Cena jednostkowa: 10,00 zł.", "Cena jednostkowa: 12,50 zł.", false)]
     [InlineData("Cena jednostkowa: 10,00 zł.", "Cena jednostkowa: 10 zł.", true)]
     [InlineData("Zaległość: 0,00 zł.", "Brak zaległości.", true)]
-    [InlineData("Umowa ma 5 stron i trwa 3-5 dni.", "Umowa.", true)]
+    [InlineData("Umowa ma 5 stron i 3-5 załączników.", "Umowa.", true)]
     [InlineData("- 5 sztuk\n- 3 worki", "Lista.", true)]
     [InlineData("-5 sztuk\n-3 worki", "Lista.", true)]
     [InlineData("Etap -5 zaczyna się jutro.", "Etapy.", true)]

@@ -320,6 +320,15 @@ internal sealed class BoundConfiguration(IConfiguration section)
         (nameof(ZiarnoOptions.Embeddings), Names(typeof(EmbeddingModelOptions).GetProperties())),
     ];
 
+    private static readonly string[] Sections = Names(typeof(ZiarnoOptions).GetProperties());
+
+    /// <summary>Sections that hold settings directly, without entries named by the application.</summary>
+    private static readonly (string Section, string[] Names)[] Flat =
+    [
+        (nameof(ZiarnoOptions.Retry), Names(typeof(RetryOptions).GetProperties())),
+        (nameof(ZiarnoOptions.Failover), Names(typeof(FailoverOptions).GetProperties())),
+    ];
+
     /// <summary>
     /// Settings that Ziarno does not know. Binding skips them silently, so "Fallbacks" instead of "Fallback" leaves a task without a fallback model,
     /// and that comes out only when the first model fails. They stop nothing, because an application may keep its own entries there.
@@ -327,23 +336,88 @@ internal sealed class BoundConfiguration(IConfiguration section)
     /// </summary>
     public IEnumerable<string> Warnings()
     {
+        // Sections of the application may lie next to these, so only a name similar to a known one is reported.
+        foreach (var key in _section.GetChildren().Select(static c => c.Key).Where(static k => !IsComment(k) && !Sections.Contains(k, StringComparer.OrdinalIgnoreCase)))
+        {
+            if (Sections.Where(s => IsTypo(key, s)).MinBy(s => Distance(key.ToLowerInvariant(), s.ToLowerInvariant())) is { } close)
+            {
+                yield return $"{(_section is IConfigurationSection parent ? parent.Path + ":" : "")}{key}: Ziarno has no such section and ignores it. Did you mean '{close}'?";
+            }
+        }
+
+        foreach (var (name, names) in Flat)
+        {
+            foreach (var warning in Unknown(_section.GetSection(name), names))
+            {
+                yield return warning;
+            }
+        }
+
         foreach (var (name, names) in Known)
         {
             foreach (var entry in _section.GetSection(name).GetChildren())
             {
-                foreach (var key in entry.GetChildren().Select(static c => c.Key))
+                foreach (var warning in Unknown(entry, names))
                 {
-                    if (key is ['_' or '$' or '/', ..] || names.Contains(key, StringComparer.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var close = names.Where(n => n.StartsWith(key, StringComparison.OrdinalIgnoreCase) || key.StartsWith(n, StringComparison.OrdinalIgnoreCase))
-                        .MaxBy(static n => n.Length);
-                    yield return $"{entry.Path}: Ziarno has no setting '{key}' and ignores it." + (close is null ? "" : $" Did you mean '{close}'?");
+                    yield return warning;
                 }
             }
         }
+    }
+
+    private static IEnumerable<string> Unknown(IConfigurationSection entry, string[] names)
+    {
+        foreach (var key in entry.GetChildren().Select(static c => c.Key))
+        {
+            if (IsComment(key) || names.Contains(key, StringComparer.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var close = names
+                .Where(n => n.StartsWith(key, StringComparison.OrdinalIgnoreCase) || key.StartsWith(n, StringComparison.OrdinalIgnoreCase) || IsTypo(key, n))
+                .MinBy(n => Distance(key.ToLowerInvariant(), n.ToLowerInvariant()));
+            yield return $"{entry.Path}: Ziarno has no setting '{key}' and ignores it." + (close is null ? "" : $" Did you mean '{close}'?");
+        }
+    }
+
+    private static bool IsComment(string key) => key is ['_' or '$' or '/', ..];
+
+    /// <summary>"Task", "Retries" or "Provdiers": the same beginning and only a few other letters, fewer of them in short names.</summary>
+    private static bool IsTypo(string key, string known)
+    {
+        var (a, b) = (key.ToLowerInvariant(), known.ToLowerInvariant());
+        var shorter = Math.Min(a.Length, b.Length);
+        var same = 0;
+        while (same < shorter && a[same] == b[same])
+        {
+            same++;
+        }
+
+        if (same == shorter)
+        {
+            return shorter >= 4 && Math.Abs(a.Length - b.Length) <= 2;
+        }
+
+        return same >= 2 && shorter >= 5 && Distance(a, b) <= (same >= 4 ? 3 : 2);
+    }
+
+    private static int Distance(string a, string b)
+    {
+        var row = Enumerable.Range(0, b.Length + 1).ToArray();
+        for (var i = 1; i <= a.Length; i++)
+        {
+            var diagonal = row[0];
+            row[0] = i;
+            for (var j = 1; j <= b.Length; j++)
+            {
+                var change = diagonal + (a[i - 1] == b[j - 1] ? 0 : 1);
+                diagonal = row[j];
+                row[j] = Math.Min(change, Math.Min(row[j], row[j - 1]) + 1);
+            }
+        }
+
+        return row[^1];
     }
 
     private static string[] Names(System.Reflection.PropertyInfo[] properties) => [.. properties.Select(static p => p.Name)];

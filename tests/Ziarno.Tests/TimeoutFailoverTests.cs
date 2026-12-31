@@ -180,7 +180,7 @@ public sealed class TimeoutFailoverTests : TimeoutFailoverTestBase
         var (error, _) = await FailsAsync(host.GetRequiredService<IZiarno>().Chat("zrywa-z-zapasem"), streaming: false);
 
         Assert.Equal(LlmErrorKind.InvalidRequest, error.Kind);
-        Assert.Equal(3, _dropping.Connections);   // Unavailable: 1 + MaxRetries, then the fallback
+        Assert.Equal(2, _dropping.Connections);   // Unavailable: 1 + RetriesWithFallback, then the fallback
         Assert.Equal(1, _rejecting.Connections);
     }
 }

@@ -1033,6 +1033,9 @@ internal sealed partial class ZiarnoClient : IZiarno, IDisposable
                 MaxDelayMs = options.Retry.MaxDelayMs,
                 MaxRetryAfterSeconds = options.Retry.MaxRetryAfterSeconds,
                 TimeoutRetriesWithFallback = options.Retry.TimeoutRetriesWithFallback,
+                // A number given for the task also applies with a fallback, together with the ordinary Retry-After limit.
+                RetriesWithFallback = maxRetries,
+                MaxRetryAfterSecondsWithFallback = options.Retry.MaxRetryAfterSeconds,
             }
             : options.Retry;
         client = new RetryingChatClient(client, retry, _logger, route.StopOnBillingFailure);

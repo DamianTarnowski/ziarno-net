@@ -2,6 +2,28 @@
 
 Changes in behavior are listed even when no signature changed. Before 1.0 a minor version may contain breaking changes.
 
+## 0.3.1 (unreleased)
+
+No signature was removed. Chat now behaves differently during provider outages, GPT-6.2 requests have another shape, and answer checks find more errors.
+
+### Before upgrading
+
+- **Chat reaches the fallback model sooner.** While a healthy fallback is waiting, 429, 5xx and broken connections are retried once instead of three times, and a `Retry-After` above 5 seconds switches at once. The new settings are `Retry:RetriesWithFallback` and `Retry:MaxRetryAfterSecondsWithFallback`. A task with its own `MaxRetries` works as before, and so do speech, images and video. [How retries work](docs/configuration.md#retries)
+- **Instructions for GPT-6.2 and newer go first.** The API places the `instructions` field after the conversation, out of reach of the prompt cache, and always bills it at the full rate. Ziarno now sends them as the first `developer` message with a cache breakpoint. The first call can cost more because of the cache write. Stored conversations, `previous_response_id` and pinned routes are unchanged. Azure deployments are recognized by a name that starts with the model name, such as `gpt-6.2-sol-eu`.
+
+### Checking answers
+
+- `AnswerVerifier` checks periods together with their unit. An answer that says 14 months where the source says 14 days, or 7 days where the source says 14, is reported as unsupported. Small numbers next to a unit of time are no longer skipped. The text of such a claim includes the unit ("14 days" instead of "14"). [What the check covers](docs/verification.md)
+- `AnswerCheck.NothingChecked` says that the answer had no number or quotation to check. `AllSupported` is `true` in that case too.
+- Fewer false alarms about a missing minus sign. They were found on real model answers: a loss given in words, a calculation shown next to the result, amounts in parentheses in financial statements, and a percentage given in the source as a fraction.
+- A new [sample](samples/AnswerCheck/README.md) checks five answers offline.
+
+### Configuration
+
+- The startup log points out misspelled section and setting names, for example `Retries` or `Failover:BreakAfter`, and suggests the correct one.
+- A provider whose package is not installed is reported with the name of that package and the method to call.
+- The list of announced model shutdowns has 37 more entries, read on 2026-12-31 from OpenAI, Azure and Google.
+
 ## 0.3.0 (2026-12-30)
 
 Two new packages keep usage and budgets in a database. Nothing was removed from the public API of the six existing packages. They gain fixes to tools, budgets, voice and provider errors. When upgrading, move all installed packages to 0.3.0 together.
