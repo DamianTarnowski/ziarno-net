@@ -456,19 +456,19 @@ public static class KnownModelPricing
                 },
             ],
         };
-        var geminiLiteTts = new ModelPricing
+        static ModelPricing GeminiTts(decimal audio) => new()
         {
             InputPerMillion = 0.50m,
-            OutputPerMillion = 6.00m,
-            AudioOutputPerMillion = 6.00m,
+            OutputPerMillion = audio,
+            AudioOutputPerMillion = audio,
             Changes =
             [
                 new ModelPricing
                 {
                     EffectiveFrom = Jan2027Utc,
                     InputPerMillion = 1.00m,
-                    OutputPerMillion = 12.00m,
-                    AudioOutputPerMillion = 12.00m,
+                    OutputPerMillion = 2 * audio,
+                    AudioOutputPerMillion = 2 * audio,
                 },
             ],
         };
@@ -575,7 +575,8 @@ public static class KnownModelPricing
             new("Vertex", "gemini-4-carbon", null, new(2026, 11, 11), "Vertex / AI Studio pricing", "Introductory price until 2026-11-30; from 2026-12-01 USD 4.00 / 0.20 / 20.00.", carbon),
             new("Vertex", "gemini-embedding-2", null, new(2026, 11, 6), "Vertex / AI Studio pricing", null, new ModelPricing { InputPerMillion = 0.20m }),
             new("Vertex", "gemini-3.5-transcribe", null, new(2026, 11, 7), "aistudio.google.com/docs/pricing", null, new ModelPricing { InputPerMillion = 2.00m, OutputPerMillion = 12.00m }),
-            new("Vertex", "gemini-3.8-flash-lite-tts", null, new(2026, 11, 7), "aistudio.google.com/docs/pricing", "Introductory price until 2026-12-31; from 2027-01-01 USD 1.00 / 12.00.", geminiLiteTts),
+            new("Vertex", "gemini-3.8-flash-tts", null, new(2026, 12, 31), "aistudio.google.com/docs/pricing", "Introductory price until 2026-12-31; from 2027-01-01 USD 1.00 / 18.00.", GeminiTts(9.00m)),
+            new("Vertex", "gemini-3.8-flash-lite-tts", null, new(2026, 12, 31), "aistudio.google.com/docs/pricing", "Introductory price until 2026-12-31; from 2027-01-01 USD 1.00 / 12.00.", GeminiTts(6.00m)),
         ];
     }
 }

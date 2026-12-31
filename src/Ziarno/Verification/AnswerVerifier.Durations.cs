@@ -975,7 +975,8 @@ public static partial class AnswerVerifier
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex JoinedDuration();
 
-    [GeneratedRegex(@"(?:(?<!\p{L})[IVX]{1,4}|\d\.?|(?i:pierwsz|drugi|trzeci|czwart|kolejn|każd|dan|ostatni|ubiegł|zeszł|bieżąc|first|second)\p{Ll}*)\s+\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:(?<!\p{L})[IVX]{1,4}|\d\.?|(?<!\p{L})(?i:(?:pierwsz|drugi|trzeci|czwart|każd|dan|ostatni|ubiegł|zeszł|bieżąc|obecn|minion|poprzedn|zamknięt|zakończon)\p{Ll}*|tym|tamtym|first|second|this|last"
+        + @"|(?<!(?:przez|na|for)\s+(?:the\s+)?)(?:(?:kolejn|następn|przyszł)\p{Ll}*|next)))\s+\z", RegexOptions.CultureInvariant)]
     private static partial Regex CalendarPartBefore();
 
     [GeneratedRegex(@"\A\s+(?:19|20)\d\d(?!\d)")]

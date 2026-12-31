@@ -434,7 +434,8 @@ public sealed class VerifierMultipliersAndQuoteBoundsTests
     [InlineData("{\"brutto\":-120.00}")]
     public void Amount_that_the_source_gives_only_as_negative_needs_its_minus_sign(string source)
     {
-        var lost = Assert.Single(AnswerVerifier.Verify("Faktura korekta opiewa na 120,00 zł brutto.", [source]).Unsupported);
+        string InSourceCurrency(string answer) => source.Contains('$') ? answer.Replace("zł", "USD", StringComparison.Ordinal) : answer;
+        var lost = Assert.Single(AnswerVerifier.Verify(InSourceCurrency("Faktura korekta opiewa na 120,00 zł brutto."), [source]).Unsupported);
         Assert.Equal("120,00", lost.Text);
         foreach (var answer in new[]
         {
@@ -442,7 +443,7 @@ public sealed class VerifierMultipliersAndQuoteBoundsTests
             "Do zwrotu jest 120 zł.", "Należność zmniejszono o 120,00 zł.", "Potrącenia:\n- 120,00 zł z faktury", "| Rabat |\n|---|\n| 120,00 |",
         })
         {
-            Assert.True(AnswerVerifier.Verify(answer, [source]).AllSupported, answer);
+            Assert.True(AnswerVerifier.Verify(InSourceCurrency(answer), [source]).AllSupported, answer);
         }
 
         // The same rule for an extracted value.
@@ -662,6 +663,7 @@ public sealed class QuoteScannerTimingTests
     [InlineData("Suma 42.\n- ", " ", 200_000, 1)]
     [InlineData("Suma 42.\n", "[2] ", 40_000, 1)]
     [InlineData("", "saldo $ \u2212 1 200 zł ", 5_000, 5_000)]
+    [InlineData("", "saldo 1 200 EUR ", 5_000, 5_000)]
     public void Blockquote_and_minus_signs_are_checked_quickly(string open, string repeated, int count, int rows)
     {
         var answer = open + string.Concat(Enumerable.Repeat(repeated, count)) + "”";

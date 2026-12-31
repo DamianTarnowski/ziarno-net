@@ -114,6 +114,11 @@ public sealed class KnownPricingAndModelCapabilitiesTests
         Assert.Equal(0.75m, flash.Pricing.At(new DateTimeOffset(2026, 12, 31, 23, 59, 59, TimeSpan.Zero)).InputPerMillion);
         Assert.Equal(1.50m, flash.Pricing.At(new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero)).InputPerMillion);
 
+        Assert.True(KnownModelPricing.TryGet("GeminiApi", "gemini-3.8-flash-tts", out var speech));
+        Assert.Equal((0.50m, 9.00m), (speech.Pricing.InputPerMillion, speech.Pricing.AudioOutputPerMillion));
+        var speechIn2027 = speech.Pricing.At(new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        Assert.Equal((1.00m, 18.00m), (speechIn2027.InputPerMillion, speechIn2027.AudioOutputPerMillion));
+
         // Mutation isolation: changing the returned ModelPricing and its Changes does not affect later catalog reads.
         flash.Pricing.InputPerMillion = 999m;
         flash.Pricing.Changes![0].InputPerMillion = 888m;

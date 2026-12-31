@@ -14,6 +14,10 @@ No signature was removed. Chat now behaves differently during provider outages, 
 ### Checking answers
 
 - `AnswerVerifier` checks periods together with their unit. An answer that says 14 months where the source says 14 days, or 7 days where the source says 14, is reported as unsupported. Small numbers next to a unit of time are no longer skipped. The text of such a claim includes the unit ("14 days" instead of "14"). [What the check covers](docs/verification.md)
+- `AnswerVerifier` reports a currency that differs from the source, for example EUR 1,230 where the source says 1,230 USD. The source may name the currency next to the amount, in a column header, in a "Currency" column, in a JSON field or once for the whole document. The text of such a claim includes the currency.
+- `Claim.Calculation` shows how an unsupported number follows from numbers of the source, for example `9,400 + 1,250` for a total that the model added up. The claim stays unsupported, and `Describe()` prints the calculation after the number.
+- A date without a year in the source (`30.11`) supports the full date in the answer when the source mentions that year, and the other way round. Dimensions such as `4x40` match `4×40`.
+- Checking a long answer against a large table is about five times faster.
 - `AnswerCheck.NothingChecked` says that the answer had no number or quotation to check. `AllSupported` is `true` in that case too.
 - Fewer false alarms about a missing minus sign. They were found on real model answers: a loss given in words, a calculation shown next to the result, amounts in parentheses in financial statements, and a percentage given in the source as a fraction.
 - A new [sample](samples/AnswerCheck/README.md) checks five answers offline.
@@ -23,6 +27,7 @@ No signature was removed. Chat now behaves differently during provider outages, 
 - The startup log points out misspelled section and setting names, for example `Retries` or `Failover:BreakAfter`, and suggests the correct one.
 - A provider whose package is not installed is reported with the name of that package and the method to call.
 - The list of announced model shutdowns has 37 more entries, read on 2026-12-31 from OpenAI, Azure and Google.
+- The built-in price list includes `gemini-3.8-flash-tts`, with the price change of 2027-01-01.
 
 ## 0.3.0 (2026-12-30)
 

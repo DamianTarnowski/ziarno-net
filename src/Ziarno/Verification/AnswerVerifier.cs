@@ -38,6 +38,13 @@ public sealed record Claim(ClaimKind Kind, string Text, bool Supported, bool App
 
     /// <summary>Date of a date claim; null for an ordinary number or a date without a year (the day and month are in <see cref="Text"/>).</summary>
     public DateOnly? Date { get; init; }
+
+    /// <summary>
+    /// The calculation that gives an unsupported number ("9,400.00 + 1,250.00" for "10,650.00 in total"); null when none was found or the number
+    /// is in the source. The operands are in the source and in the answer, or in one row of the source. Such a number is still not
+    /// <see cref="Supported"/>: an application may show it as calculated, but the code does not know whether the model added the right items.
+    /// </summary>
+    public string? Calculation { get; init; }
 }
 
 /// <summary>Result of checking an answer.</summary>
@@ -67,7 +74,7 @@ public sealed record AnswerCheck(IReadOnlyList<Claim> Claims)
         : (ZiarnoTexts.Polish
             ? $"{Unsupported.Count()} z {Claims.Count} twierdzeń bez pokrycia w źródłach: "
             : $"{Unsupported.Count()} of {Claims.Count} claims are not supported by the sources: ")
-          + string.Join(", ", Unsupported.Select(c => c.Kind != ClaimKind.Quote ? c.Text : ZiarnoTexts.Polish ? $"„{c.Text}”" : $"\"{c.Text}\"")) + ".";
+          + string.Join(", ", Unsupported.Select(c => c.Kind != ClaimKind.Quote ? (c.Calculation is null ? c.Text : $"{c.Text} (= {c.Calculation})") : ZiarnoTexts.Polish ? $"„{c.Text}”" : $"\"{c.Text}\"")) + ".";
 }
 
 /// <summary>Settings of <see cref="AnswerVerifier"/>.</summary>
@@ -458,6 +465,8 @@ public static partial class AnswerVerifier
                 masked = new string(chars);
             }
 
+            masked = SeparateDimensions(masked);
+
             // Sentence with a quote (NumbersInQuotedFragment option): the number must stand in the matched source fragment.
             List<(int Source, Span Span)>? Fragments(int start, int end)
             {
@@ -483,10 +492,10 @@ public static partial class AnswerVerifier
                 Span? at = null;
                 foreach (var i in scope)
                 {
-                    if (sources[i].Dates.FirstOrDefault(d => d.Matches(date) && Allowed(i, d.Span, fragments)) is { Length: > 0 } hit)
+                    if (sources[i].DateLike(date, d => Allowed(i, d, fragments)) is { } hit)
                     {
                         found = i;
-                        at = hit.Span;
+                        at = hit;
                         break;
                     }
                 }
@@ -539,6 +548,7 @@ public static partial class AnswerVerifier
             List<Span>? negativeLines = null;
             HashSet<decimal>? differences = null;
             HashSet<int>? listNumbers = null;
+            var checkedNumbers = new List<CheckedNumber>();
             var numbers = Numbers(masked, dates: dates).ToList();
             var durations = DurationsIn(masked, numbers, source: false);
             var durationAt = new Dictionary<int, Duration>();
@@ -624,47 +634,83 @@ public static partial class AnswerVerifier
                 // Read only when the source has this number with a minus sign: whether the answer gives it as positive.
                 bool? positive = null;
                 bool Positive() => positive ??= !negative && !MayBeNegativeInAnswer(number);
-                int? exact = null;
-                Span? at = null;
-                foreach (var i in scope)
+                var (currency, withCurrency) = CurrencyOf(masked, number);
+                var found = FindNumber(another: false) ?? ShortDate();
+                var (start, text) = (number.Start, number.Text);
+                var otherCurrency = found is null && currency != Currencies.None && FindNumber(another: true) is not null;
+                if (otherCurrency)
                 {
-                    if (sources[i].Find(v => v == number.Value || (number.Alternative is { } alternative && v == alternative), year, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments), number.Percent) is { } hit)
-                    {
-                        exact = i;
-                        at = hit;
-                        break;
-                    }
+                    // The amount is in the source, but in another currency: the claim includes the currency, because the number alone does not show what is wrong.
+                    (start, text) = (withCurrency.Start, masked.Substring(withCurrency.Start, withCurrency.Length));
                 }
 
-                // Rounding only for approximate notation: a multiplier („1,2 mln”), a decimal part, or a word such as „ok.”, „około”, "about".
-                // A bare „1000 zł” is an exact amount, not an approximation of 1230.
-                int? rounded = null;
-                var approximately = exact is null && options.AllowRounding && ApproximationBefore(answer, number.Start);
-                if (approximately || (exact is null && options.AllowRounding && number.Approximate))
+                if (negative && found is null && minus < start)
                 {
+                    // The same with a minus sign: without it the number may be in the source.
+                    (start, text) = (minus, masked[minus..start] + text);
+                }
+
+                claims.Add(new Claim(ClaimKind.Number, text, found is not null, found is { Rounded: true }, found?.Source, start)
+                {
+                    Page = found is { At.Length: > 0 } hit ? sources[hit.Source].PageAt(hit.At.Start) : null,
+                });
+                checkedNumbers.Add(new(number, negative, currency, claims.Count - 1, found is { } place ? (place.Source, place.At.Start) : null, otherCurrency, scope));
+
+                (int Source, Span At, bool Rounded)? FindNumber(bool another)
+                {
+                    foreach (var i in scope)
+                    {
+                        if (sources[i].Find(v => v == number.Value || (number.Alternative is { } alternative && v == alternative),
+                            [(number.Value, number.Value), .. number.Alternative is { } second ? [(second, second)] : Array.Empty<(decimal, decimal)>()], year, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments), number.Percent, currency, another) is { } at)
+                        {
+                            return (i, at, false);
+                        }
+                    }
+
+                    // Rounding only for approximate notation: a multiplier („1,2 mln”), a decimal part, or a word such as „ok.”, „około”, "about".
+                    // A bare „1000 zł” is an exact amount, not an approximation of 1230.
+                    var approximately = options.AllowRounding && ApproximationBefore(answer, number.Start);
+                    if (!approximately && !(options.AllowRounding && number.Approximate))
+                    {
+                        return null;
+                    }
+
                     // "about 45,000": the thousands comma is only the second reading of this notation.
                     var thousands = approximately && number is { Multiplier: 1m, Alternative: >= 1000m } ? number.Alternative : null;
                     var digits = thousands is { } whole ? Significant(whole.ToString("0", CultureInfo.InvariantCulture)) : 0;
                     foreach (var i in scope)
                     {
-                        if (sources[i].Find(v => v != 0 && (Round(v, number.Significant) == number.Value || (thousands is not null && Round(v, digits) == thousands)), year: false, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments), number.Percent) is { } hit)
+                        if (sources[i].Find(v => v != 0 && (Round(v, number.Significant) == number.Value || (thousands is not null && Round(v, digits) == thousands)),
+                            [RoundedFrom(number.Value, number.Significant), .. thousands is { } large ? [RoundedFrom(large, digits)] : Array.Empty<(decimal, decimal)>()], year: false, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments), number.Percent, currency, another) is { } at)
                         {
-                            rounded = i;
-                            at = hit;
-                            break;
+                            return (i, at, true);
                         }
                     }
+
+                    return null;
                 }
 
-                var source = exact ?? rounded;
-                // Unsupported with a minus sign: the claim includes the sign, because the number alone may be in the source.
-                var start = negative && source is null ? minus : number.Start;
-                claims.Add(new Claim(ClaimKind.Number, masked[start..number.Start] + number.Text, source is not null,
-                    exact is null && rounded is not null, source, start)
+                // „Składki ZUS (30.11)” gives the date "2026-11-30" of the source.
+                (int Source, Span At, bool Rounded)? ShortDate()
                 {
-                    Page = source is { } s && at is { } a && a.Length > 0 ? sources[s].PageAt(a.Start) : null,
-                });
+                    if (negative || (currency != Currencies.None && withCurrency.Start == number.Start) || ShortDateOf(masked, number) is not { } date)
+                    {
+                        return null;
+                    }
+
+                    foreach (var i in scope)
+                    {
+                        if (sources[i].Dates.FirstOrDefault(d => d.Matches(date) && Allowed(i, d.Span, fragments)) is { Length: > 0 } hit)
+                        {
+                            return (i, hit.Span, false);
+                        }
+                    }
+
+                    return null;
+                }
             }
+
+            AddCalculations(answer, masked, claims, checkedNumbers, sources);
 
             // A minus sign in any notation at the number, or a word for it in the same sentence, in the table header or in the heading of the list.
             bool MayBeNegativeInAnswer(NumberToken number)
@@ -797,6 +843,13 @@ public static partial class AnswerVerifier
             return null;
         }
     }
+
+    /// <summary>"4x40" as "4×40", with the same positions: because of the letter between the digits neither side was read as a number. "0x1F" stays.</summary>
+    private static string SeparateDimensions(string text) => Dimension().Replace(text, "×");
+
+    // "24x7" is an expression, not a dimension.
+    [GeneratedRegex(@"(?<=\d)(?<!(?<!\d)0)[xX](?=\d)(?!(?<=(?<!\d)24[xX])7(?!\d))")]
+    private static partial Regex Dimension();
 
     /// <summary>
     /// The text for reading numbers, with the same positions: a comma that separates values of compact JSON or CSV is replaced, because
@@ -969,6 +1022,15 @@ public static partial class AnswerVerifier
             Valid && answer.Valid && Day == answer.Day && Month == answer.Month && (answer.Year is null || Year == answer.Year || (Year is null && answer.YearOfRange));
     }
 
+    /// <summary>„30.11” or „3.11” without a unit: the day and the month, if there is such a date.</summary>
+    private static DateToken? ShortDateOf(string text, NumberToken number) =>
+        !number.Percent && number.Multiplier == 1m && number.Text is [.., '.', >= '0' and <= '1', >= '0' and <= '9'] and { Length: 4 or 5 }
+            && int.Parse(number.Text.AsSpan(number.Text.Length - 2), CultureInfo.InvariantCulture) is >= 1 and <= 12 and var month
+            && int.Parse(number.Text.AsSpan(0, number.Text.Length - 3), CultureInfo.InvariantCulture) is >= 1 and var day && day <= DateTime.DaysInMonth(2024, month)
+            && !HasUnit(text, number) && !UnitAfter().IsMatch(text.AsSpan(number.Start + number.Text.Length))
+                ? new DateToken(day, month, null, number.Span)
+                : null;
+
     private readonly record struct TimeToken(int Minutes, int? Seconds, Span Span)
     {
         /// <summary>A time from the answer without seconds matches the whole minute; one with seconds needs the same seconds („10:30:00” is also „10:30”).</summary>
@@ -986,11 +1048,17 @@ public static partial class AnswerVerifier
     /// </summary>
     private sealed partial class SourceText
     {
+        private const int MostCachedTokens = 200_000;
+
         private readonly string _values = "";   // Text with the separators of compact JSON and CSV replaced; the same positions
         private readonly Dictionary<int, bool> _mayBeNegative = [];
         private HashSet<int>? _negatives;
         private List<Span>? _negativeTables;
         private List<(string Stem, Span Span)>? _stems;
+        private (decimal Value, int Token)[]? _tokensByValue;
+        private List<DateToken>? _shortDates;
+        private readonly Dictionary<((decimal, decimal), (decimal, decimal), Currencies, bool), NumberToken[]> _within = [];
+        private int _withinSize;
 
         private SourceText(string text, int[]? pageStarts, int[]? pageNumbers, bool parseValues = true, string? values = null)
         {
@@ -1008,7 +1076,7 @@ public static partial class AnswerVerifier
                 return;
             }
 
-            _values = values ?? SeparateValues(text);
+            _values = SeparateDimensions(values ?? SeparateValues(text));
             Dates = DatesIn(_values);
             Times = TimesIn(_values);
             Tokens = Numbers(_values, source: true);
@@ -1262,15 +1330,16 @@ public static partial class AnswerVerifier
 
         /// <summary>
         /// The first number of the source that satisfies the condition, with its position (a scaled table value and a year from a date have the
-        /// position of their notation). <paramref name="year"/>: the number from the answer looks like a year, so the year of a source date matches
+        /// position of their notation). <paramref name="ranges"/>: ranges that contain all matching values. <paramref name="year"/>: the number from the answer looks like a year, so the year of a source date matches
         /// too. <paramref name="negative"/>: the number from the answer has a minus sign, so only an occurrence that may be negative matches.
         /// <paramref name="positive"/>: whether the answer gives the number as positive, so that an occurrence with a minus sign does not match.
         /// <paramref name="percent"/>: the number from the answer is a percentage, so a fraction matches too ("18.4%" against
-        /// <c>"change": 0.184</c> from a tool).
+        /// <c>"change": 0.184</c> from a tool). <paramref name="currency"/>: the currency in the answer, so an amount that the source gives in another
+        /// one does not match. <paramref name="another"/>: the reverse, only amounts in another currency match.
         /// </summary>
-        public Span? Find(Func<decimal, bool> match, bool year, bool negative, Func<bool> positive, Func<Span, bool>? allowed, bool percent)
+        public Span? Find(Func<decimal, bool> match, (decimal Low, decimal High)[] ranges, bool year, bool negative, Func<bool> positive, Func<Span, bool>? allowed, bool percent, Currencies currency, bool another)
         {
-            foreach (var token in Tokens)
+            foreach (var token in TokensWithin(ranges, currency, another))
             {
                 var span = token.Span;
                 if (allowed is not null && !allowed(span))
@@ -1315,6 +1384,128 @@ public static partial class AnswerVerifier
             return null;
 
             bool SignMatches(Span span) => negative ? MayBeNegative(span) : !IsNegative(span) || !positive();
+        }
+
+        /// <summary>
+        /// Numbers of the source with any value (the second reading, a fraction as a percentage, a table scale) in one of the ranges, in the order of
+        /// the text and without amounts in another currency (<paramref name="another"/>: only those). Saves reading the whole source for every number
+        /// of the answer. Results are kept in case the answer repeats the same amount.
+        /// </summary>
+        private NumberToken[] TokensWithin((decimal Low, decimal High)[] ranges, Currencies currency, bool another)
+        {
+            var key = (ranges[0], ranges.Length > 1 ? ranges[1] : default, currency, another);
+            if (_within.TryGetValue(key, out var known))
+            {
+                return known;
+            }
+
+            var values = TokensByValue();
+            var found = new List<int>();
+            foreach (var (low, high) in ranges)
+            {
+                for (var i = FirstFrom(values, low); i < values.Length && values[i].Value <= high; i++)
+                {
+                    found.Add(values[i].Token);
+                }
+            }
+
+            found.Sort();
+            NumberToken[] tokens = [.. found.Distinct().Select(i => Tokens[i]).Where(t => CurrencyFits(t, currency) != another)];
+            if (_withinSize + tokens.Length > MostCachedTokens)
+            {
+                _within.Clear();
+                _withinSize = 0;
+            }
+
+            _within[key] = tokens;
+            _withinSize += tokens.Length + 1;
+            return tokens;
+        }
+
+        /// <summary>Indexes of the numbers of the source ordered by value, with the second reading, the table scale and a fraction as a percentage.</summary>
+        private (decimal Value, int Token)[] TokensByValue()
+        {
+            if (_tokensByValue is null)
+            {
+                var values = new List<(decimal Value, int Token)>();
+                for (var i = 0; i < Tokens.Count; i++)
+                {
+                    var token = Tokens[i];
+                    Add(token.Value, i);
+                    if (token.Alternative is { } alternative)
+                    {
+                        Add(alternative, i);
+                    }
+
+                    if (token is { Value: > 0 and < 1 })
+                    {
+                        values.Add((token.Value * 100, i));
+                    }
+
+                    void Add(decimal value, int index)
+                    {
+                        values.Add((value, index));
+                        foreach (var scale in ScalesOf(token))
+                        {
+                            if (Scaled(value, scale) is { } scaled)
+                            {
+                                values.Add((scaled, index));
+                            }
+                        }
+                    }
+                }
+
+                _tokensByValue = [.. values.OrderBy(v => v.Value)];
+            }
+
+            return _tokensByValue;
+        }
+
+        /// <summary>The first place with a value not smaller than this one.</summary>
+        private static int FirstFrom((decimal Value, int Token)[] values, decimal low)
+        {
+            var (from, to) = (0, values.Length);
+            while (from < to)
+            {
+                var middle = (from + to) / 2;
+                (from, to) = values[middle].Value < low ? (middle + 1, to) : (from, middle);
+            }
+
+            return from;
+        }
+
+        /// <summary>
+        /// The source date equal to the date from the answer, also written without a year („30.11” in a statement for November 2026) if the year from
+        /// the answer is somewhere in the source.
+        /// </summary>
+        public Span? DateLike(DateToken answer, Func<Span, bool> allowed)
+        {
+            foreach (var date in Dates)
+            {
+                if (date.Matches(answer) && allowed(date.Span))
+                {
+                    return date.Span;
+                }
+            }
+
+            if (!answer.Valid || (answer.Year is { } year && !Years.Contains(year) && !Mentions(year)))
+            {
+                return null;
+            }
+
+            foreach (var date in _shortDates ??= [.. Tokens.Where(MayBeDate).Select(t => ShortDateOf(_values, t)).OfType<DateToken>()])
+            {
+                if (date.Day == answer.Day && date.Month == answer.Month && allowed(date.Span))
+                {
+                    return date.Span;
+                }
+            }
+
+            return null;
+
+            // "price": 15.05, "-15.05" and "15.05 EUR" are not dates.
+            bool MayBeDate(NumberToken token) => ShortDateOf(_values, token) is not null && NearCurrencies(token) == Currencies.None && !IsNegative(token.Span)
+                && !JsonNumberBefore().IsMatch(Before(Text, token.Start));
         }
 
         /// <summary>Whether the source certainly gives the number at this place with a minus sign.</summary>
@@ -1770,6 +1961,13 @@ public static partial class AnswerVerifier
         var plain = digits.Replace(".", "", StringComparison.Ordinal).Replace(",", "", StringComparison.Ordinal);
         var trimmed = plain.TrimStart('0');
         return Math.Max(1, (digits.Contains('.') || digits.Contains(',') ? trimmed : trimmed.TrimEnd('0')).Length);
+    }
+
+    /// <summary>The range of values that may round to this one; slightly wider than necessary.</summary>
+    private static (decimal Low, decimal High) RoundedFrom(decimal value, int significant)
+    {
+        var margin = Math.Abs(value) / Math.Max(1, (decimal)Math.Pow(10, Math.Clamp(significant - 1, 0, 20)));
+        return (value - Math.Min(margin, decimal.MaxValue / 4), value > decimal.MaxValue / 4 ? decimal.MaxValue : value + margin);
     }
 
     /// <summary>Rounding to the given number of significant digits.</summary>
@@ -2755,6 +2953,9 @@ public static partial class AnswerVerifier
 
     [GeneratedRegex(@"[\p{L}\d]+")]
     private static partial Regex Words();
+
+    [GeneratedRegex(@"""[^""\n]{0,80}""\s*:\s*[-+]?\z")]
+    private static partial Regex JsonNumberBefore();
 
     [GeneratedRegex(@"(\p{Ll})-(\p{Ll})")]
     private static partial Regex IntraWordHyphen();
