@@ -96,10 +96,9 @@ internal static partial class ResponsesRequest
 
     /// <summary>
     /// Instructions as the first <c>developer</c> message in models that always bill the <c>instructions</c> field at the full rate
-    /// (<see cref="OpenAIModels.AppendsInstructions"/>). The cache breakpoint at their end is needed because on its own the API writes the cache
-    /// only after the last message, so a new conversation with the same instructions would miss it. The request does not change when it is
-    /// stored or belongs to a conversation kept by the provider (the message would stay there for good, while the field applies to one
-    /// request), nor on a pinned route whose content somebody approved.
+    /// (<see cref="OpenAIModels.AppendsInstructions"/>). The breakpoint at their end caches the instructions alone, whatever follows them in the
+    /// conversation. The request does not change when it is stored or belongs to a conversation kept by the provider (the message would stay
+    /// there for good, while the field applies to one request), nor on a pinned route whose content somebody approved.
     /// </summary>
     private static void MoveInstructions(JsonObject body, string model, OpenAISettings settings)
     {

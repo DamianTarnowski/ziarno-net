@@ -9,7 +9,7 @@ No signature was removed. Chat now behaves differently during provider outages, 
 ### Before upgrading
 
 - **Chat reaches the fallback model sooner.** While a healthy fallback is waiting, 429, 5xx and broken connections are retried once instead of three times, and a `Retry-After` above 5 seconds switches at once. The new settings are `Retry:RetriesWithFallback` and `Retry:MaxRetryAfterSecondsWithFallback`. A task with its own `MaxRetries` works as before, and so do speech, images and video. [How retries work](docs/configuration.md#retries)
-- **Instructions for GPT-6.2 and newer go first.** The API places the `instructions` field after the conversation, out of reach of the prompt cache, and always bills it at the full rate. Ziarno now sends them as the first `developer` message with a cache breakpoint. The first call can cost more because of the cache write. Stored conversations, `previous_response_id` and pinned routes are unchanged. Azure deployments are recognized by a name that starts with the model name, such as `gpt-6.2-sol-eu`.
+- **Instructions for GPT-6.2 and newer go first.** The API places the `instructions` field after the conversation, out of reach of the prompt cache, and always bills it at the full rate. Ziarno now sends them as the first `developer` message with a cache breakpoint. In a live test with 3,650 tokens of instructions the second conversation cost USD 0.0005, compared with 0.0074 for the field. The first call can cost more because of the cache write. Stored conversations, `previous_response_id` and pinned routes are unchanged. Azure deployments are recognized by a name that starts with the model name, such as `gpt-6.2-sol-eu`.
 
 ### Checking answers
 
