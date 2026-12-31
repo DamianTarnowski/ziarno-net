@@ -1,6 +1,6 @@
 # Upgrade to Ziarno 0.3.1
 
-[NuGet](https://www.nuget.org/packages/Ziarno/0.3.1) · [Source at v0.3.1](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.1) · [Full change list](../CHANGELOG.md)
+[NuGet](https://www.nuget.org/packages/Ziarno/0.3.1) · [Source at v0.3.1](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.1) · [Full change list](../CHANGELOG.md#031-2026-12-31)
 
 This guide covers the public packages for .NET 10 and .NET 11. Your project should build unchanged. Read the tables for the versions you skip, because some calls behave differently.
 

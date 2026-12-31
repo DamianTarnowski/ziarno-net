@@ -2,9 +2,11 @@
 
 Changes in behavior are listed even when no signature changed. Before 1.0 a minor version may contain breaking changes.
 
-## 0.3.1 (unreleased)
+## 0.3.1 (2026-12-31)
 
-No signature was removed. Chat now behaves differently during provider outages, GPT-6.2 requests have another shape, and answer checks find more errors.
+No signature was removed. Chat now behaves differently during provider outages, GPT-6.2 requests have another shape, and answer checks find more errors. When upgrading, move all installed packages to 0.3.1 together.
+
+[Upgrade guide](docs/upgrading.md#coming-from-030) · [Checking answers](docs/verification.md) · [NuGet](https://www.nuget.org/packages/Ziarno/0.3.1) · [Compare v0.3.0 and v0.3.1](https://github.com/DamianTarnowski/ziarno-net/compare/v0.3.0...v0.3.1)
 
 ### Before upgrading
 
