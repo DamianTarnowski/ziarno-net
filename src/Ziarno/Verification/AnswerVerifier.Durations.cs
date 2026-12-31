@@ -21,8 +21,8 @@ public static partial class AnswerVerifier
             Months == other.Months && (Amount == other.Amount || Alternative * Size == other.Amount || Amount == other.Alternative * other.Size);
 
         /// <summary>
-        /// Range of lengths in days that round to this period: "about 1500 hours" is 1450–1550 hours. Between days and months the tolerance
-        /// is 5%: "about a month" against "30 days".
+        /// Range of lengths in days that round to this period: "about 1500 hours" is 1450–1550 hours, at most 15% either way
+        /// ("about 1 year" is not 6 months). Between days and months the tolerance is 10%: "about a month" against "30 days".
         /// </summary>
         public (decimal From, decimal To) RoundedDays(bool months)
         {
@@ -30,7 +30,7 @@ public static partial class AnswerVerifier
             var days = value * DaysIn(Months, Size);
             if (months != Months || value == 0)
             {
-                return (days * 0.95m, days * 1.05m);
+                return (days * 0.9m, days * 1.1m);
             }
 
             var step = 1m;
@@ -44,7 +44,7 @@ public static partial class AnswerVerifier
                 step *= 10;
             }
 
-            var half = step / 2 * DaysIn(Months, Size);
+            var half = Math.Min(step / 2 * DaysIn(Months, Size), days * 0.15m);
             return (days - half, days + half);
         }
 
@@ -73,11 +73,6 @@ public static partial class AnswerVerifier
 
             var end = unit.Index + unit.Length;
             var spaced = unit.Index > 0 && char.IsWhiteSpace(text[unit.Index - 1]);
-            if (unit.Groups["adj"].Success && spaced && CountedAdjective().IsMatch(unit.Value))
-            {
-                continue;   // „3 miesięczne raty” are three instalments, not three months; „14 dniowy termin” is a period
-            }
-
             if (byEnd is null)
             {
                 byEnd = [];
@@ -98,9 +93,17 @@ public static partial class AnswerVerifier
                 continue;
             }
 
-            // „W 3 roku”, „do 5 dnia miesiąca”: an ordinal, not a length. „Art. 7 dni robocze…” is the number of a provision.
+            // „3 miesięczne raty” are three instalments, not three months; „14 dniowy termin” and „3 miesięczne wypowiedzenie” are periods.
+            if (unit.Groups["adj"].Success && spaced && CountedAdjective().IsMatch(unit.Value) && !SingularNoun().IsMatch(text.AsSpan(end)))
+            {
+                continue;
+            }
+
+            // „W 3 roku”, „do 5 dnia miesiąca”: an ordinal, not a length. „Art. 7 dni robocze…” and „art. 14b i 14h” are article numbers,
+            // and "15% year over year" is a change.
             if ((unit.Groups["one"].Success && number.Value >= 2 && decimal.Truncate(number.Value) == number.Value)
-                || number.Value > LongestDuration || DirectReference().IsMatch(Before(text, number.Start)))
+                || number.Percent || number.Value > LongestDuration || DirectReference().IsMatch(Before(text, number.Start))
+                || (unit.Index > 0 && char.IsDigit(text[unit.Index - 1]) && ReferenceBefore().IsMatch(Before(text, number.Start))))
             {
                 continue;
             }
@@ -111,7 +114,7 @@ public static partial class AnswerVerifier
             {
                 if (NumberBefore(text, link.Position, byEnd, words: false) is not { } first
                     || first.Value > LongestDuration || first.Percent
-                    || (link.Comma && i == 0)                                      // "in 2025, 14 days"; "7, 14 or 21 days" has "or" first
+                    || (link.Comma && i == 0 && (!source || first.Value >= number.Value))   // "amount 500, 14 days"; "7, 14 or 21 days" has "or" first
                     || (link.To && !english)                                       // in Polish „to” means "is": „wariant 2 to 14 dni”
                     || (link.Ascending && first.Value >= number.Value)
                     || (first.Number >= 0 && first.Value is >= 1900 and <= 2100)
@@ -182,10 +185,17 @@ public static partial class AnswerVerifier
         }
 
         // „W terminie do dnia wejścia w życie” gives a date, while „w terminie do miesiąca” gives a length.
-        return (unit.Groups["one"].Success || unit.Groups["any"].Success) && !DigitAfter().IsMatch(after)
-            && !(unit.Groups["day"].Success && before.TrimEnd().EndsWith(" do", StringComparison.OrdinalIgnoreCase))
-            && (SingleBefore().IsMatch(before)
-                || (!unit.Groups["day"].Success && (SingleLongerBefore().IsMatch(before) || SingleAfter().IsMatch(after))));
+        if ((!unit.Groups["one"].Success && !unit.Groups["any"].Success) || DigitAfter().IsMatch(after) || CalendarAfter().IsMatch(after)
+            || (unit.Groups["day"].Success && before.TrimEnd().EndsWith(" do", StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        // „Z upływem miesiąca” is its end, „z upływem miesiąca od doręczenia” a length. „W drugim roku od uruchomienia” is a place in time.
+        var counted = SingleAfter().IsMatch(after);
+        return SingleBefore().IsMatch(before) || (counted && WithPassingBefore().IsMatch(before))
+            || (!unit.Groups["day"].Success && (SingleLongerBefore().IsMatch(before)
+                || (counted && !CalendarPartBefore().IsMatch(before) && (unit.Groups["any"].Success ? ArticleBefore().IsMatch(before) : SingleObject().IsMatch(unit.Value)))));
     }
 
     private static ReadOnlySpan<char> Before(string text, int position) => text.AsSpan(Math.Max(0, position - 40), Math.Min(40, position));
@@ -200,32 +210,35 @@ public static partial class AnswerVerifier
     private static NumberInText? NumberBefore(string text, int position, Dictionary<int, NumberToken> byEnd, bool words)
     {
         position = SkipBack(text, position);
-        if (position > 0 && text[position - 1] == ')')
-        {
-            var open = text.LastIndexOf('(', position - 1, Math.Min(position, 80));
-            if (open < 0)
-            {
-                return null;
-            }
-
-            // "seven (7) days". „(ust. 2) dni robocze” and „(poz. 5) dni” do not give a length.
-            var outside = SkipBack(text, open);
-            if (byEnd.TryGetValue(SkipBack(text, position - 1), out var inside) && inside.Start > open
-                && text.AsSpan(open + 1, inside.Start - open - 1).IsWhiteSpace())
-            {
-                return FromToken(inside) with { Start = Read(outside)?.Start ?? inside.Start };
-            }
-
-            if (!SaidInWords(text[(open + 1)..(position - 1)]))
-            {
-                return null;
-            }
-
-            position = outside;
-        }
-
+        var bracket = false;
         for (var skipped = 0; ; skipped++)
         {
+            // Also after a qualifier: "30 (thirty) calendar days".
+            if (!bracket && position > 0 && text[position - 1] == ')')
+            {
+                bracket = true;
+                var open = text.LastIndexOf('(', position - 1, Math.Min(position, 80));
+                if (open < 0)
+                {
+                    return null;
+                }
+
+                // "seven (7) days". „(ust. 2) dni robocze” and „(poz. 5) dni” do not give a length.
+                var outside = SkipBack(text, open);
+                if (byEnd.TryGetValue(SkipBack(text, position - 1), out var inside) && inside.Start > open
+                    && text.AsSpan(open + 1, inside.Start - open - 1).IsWhiteSpace())
+                {
+                    return FromToken(inside) with { Start = Read(outside)?.Start ?? inside.Start };
+                }
+
+                if (!SaidInWords(text[(open + 1)..(position - 1)]))
+                {
+                    return null;
+                }
+
+                position = outside;
+            }
+
             if (Read(position) is { } number)
             {
                 return number;
@@ -382,6 +395,14 @@ public static partial class AnswerVerifier
         return position;
     }
 
+    /// <summary>The sign wanted in the source: no minus, a minus, or no minus but next to a word such as "reduced".</summary>
+    private enum DurationSign
+    {
+        Plain,
+        Minus,
+        Shorter,
+    }
+
     private sealed partial class SourceText
     {
         private List<Duration>? _durations;
@@ -390,42 +411,45 @@ public static partial class AnswerVerifier
         private (decimal Days, int Index)[]? _byLength;
         private ILookup<decimal, NumberToken>? _byValue;
         private NumberToken[]? _sorted;
-        private Dictionary<int, int>? _tableHeaders;
-        private readonly Dictionary<(Duration Duration, bool Rounded, bool Negative), Span?> _foundDurations = [];
+        private List<int>? _lines;
+        private readonly Dictionary<int, TableRow> _rows = [];
+        private readonly Dictionary<(Duration Duration, bool Rounded, DurationSign Sign), Span?> _foundDurations = [];
 
         /// <summary>
-        /// A matching period of the source or, when there is none, a number without a unit that may be one: a table cell, a JSON field,
-        /// "Term (days): 7". <paramref name="rounded"/> means that the answer gives the period approximately; <paramref name="positive"/> tells
-        /// whether it gives it as positive, so that "-14 days" of the source does not match.
+        /// The matching period of the source or, without one, a number without a unit that can be it: a table cell, a JSON field,
+        /// "Term (days): 7". <paramref name="rounded"/>: the answer gives the period approximately; <paramref name="negative"/>: with
+        /// a minus; <paramref name="positive"/>: whether it gives it as positive, so "-14 days" in the source does not match.
         /// </summary>
-        public Span? Find(Duration duration, bool rounded, Func<bool> positive, Func<Span, bool>? allowed)
+        public Span? Find(Duration duration, bool rounded, bool negative, Func<bool> positive, Func<Span, bool>? allowed)
         {
-            return Remembered(negative: false) ?? (Remembered(negative: true) is { } minus && !positive() ? minus : null);
+            return negative
+                ? Remembered(DurationSign.Minus) ?? Remembered(DurationSign.Shorter)
+                : Remembered(DurationSign.Plain) ?? (Remembered(DurationSign.Minus) is { } minus && !positive() ? minus : null);
 
             // The same period in thousands of answer lines is searched for once.
-            Span? Remembered(bool negative)
+            Span? Remembered(DurationSign sign)
             {
                 if (allowed is not null)
                 {
-                    return Search(duration, rounded, negative, allowed);
+                    return Search(duration, rounded, sign, allowed);
                 }
 
-                var key = (duration with { Span = default, Number = 0 }, rounded, negative);
+                var key = (duration with { Span = default, Number = 0 }, rounded, sign);
                 if (!_foundDurations.TryGetValue(key, out var found))
                 {
-                    _foundDurations[key] = found = Search(duration, rounded, negative, null);
+                    _foundDurations[key] = found = Search(duration, rounded, sign, null);
                 }
 
                 return found;
             }
         }
 
-        private Span? Search(Duration duration, bool rounded, bool negative, Func<Span, bool>? allowed)
+        private Span? Search(Duration duration, bool rounded, DurationSign sign, Func<Span, bool>? allowed)
         {
             _durations ??= DurationsIn(_values, Tokens, source: true);
-            foreach (var own in (rounded ? RoundedDurations() : SameDurations()).Order().Select(i => _durations[i]))
+            foreach (var own in (rounded ? RoundedDurations() : SameDurations()).Select(i => _durations[i]))
             {
-                if ((allowed is null || allowed(own.Span)) && (own.Number >= 0 && IsNegative(own.Span with { Start = own.Number })) == negative)
+                if ((allowed is null || allowed(own.Span)) && SignFits(own.Number >= 0 ? own.Span with { Start = own.Number } : own.Span))
                 {
                     return own.Span;
                 }
@@ -435,13 +459,24 @@ public static partial class AnswerVerifier
             foreach (var token in rounded ? RoundedNumbers() : SameNumbers())
             {
                 if (!_durationNumbers.Contains(token.Start) && (allowed is null || allowed(token.Span))
-                    && MayBeDuration(token) && LabelMatches(token) && IsNegative(token.Span) == negative)
+                    && (sign != DurationSign.Minus || IsNegative(token.Span))   // the cheapest condition first
+                    && MayBeDuration(token, out var needsUnit) && LabelMatches(token, needsUnit) && SignFits(token.Span))
                 {
                     return token.Span;
                 }
             }
 
             return null;
+
+            bool SignFits(Span span) => IsNegative(span)
+                ? sign == DurationSign.Minus
+                : sign == DurationSign.Plain || (sign == DurationSign.Shorter && (MayBeNegative(span) || ShorterWord().IsMatch(Around(span))));
+
+            ReadOnlySpan<char> Around(Span span)
+            {
+                var from = Math.Max(0, span.Start - 80);
+                return _values.AsSpan(from, Math.Min(_values.Length, span.Start + span.Length + 40) - from);
+            }
 
             bool Matches(Duration own) => duration.SameAs(own) || (rounded && duration.RoundedDays(own.Months) is var (from, to) && own.InDays >= from && own.InDays <= to);
 
@@ -471,13 +506,16 @@ public static partial class AnswerVerifier
                     }
                 }
 
-                return Amounts().SelectMany(a => _byAmount.GetValueOrDefault((duration.Months, a)) ?? []);
+                var amounts = Amounts();
+                return amounts.Length == 1
+                    ? _byAmount.GetValueOrDefault((duration.Months, amounts[0])) ?? []
+                    : amounts.SelectMany(a => _byAmount.GetValueOrDefault((duration.Months, a)) ?? []).Order();
             }
 
             IEnumerable<int> RoundedDurations()
             {
                 _byLength ??= [.. _durations!.Select((d, i) => (d.InDays, i)).Order()];
-                return Ranges().SelectMany(r => Between(_byLength, b => b.Days, r.From, r.To).Where(b => _durations![b.Index].Months == r.Months)).Select(b => b.Index);
+                return Ranges().SelectMany(r => Between(_byLength, b => b.Days, r.From, r.To).Where(b => _durations![b.Index].Months == r.Months)).Select(b => b.Index).Order();
             }
 
             (bool Months, decimal From, decimal To)[] Ranges()
@@ -504,15 +542,69 @@ public static partial class AnswerVerifier
 
             // The unit in the label decides: "termDays: 7" is not 7 months. Without one the same number is enough, but the label must speak of time
             // ("Notice period: 14"), because "Message 2" and "Row 2" are in most documents. The name of a JSON field may say nothing ("value").
-            bool LabelMatches(NumberToken token)
+            // An amount, a rate and a number are not a period: "Penalty per day: 100", "price_per_month".
+            bool LabelMatches(NumberToken token, bool needsUnit)
             {
-                var (name, field) = Label(token.Start);
-                var label = FieldWords(name).Replace('_', ' ').Replace('-', ' ');
-                var units = DurationUnit().Matches(label).Where(u => !NumberAtEnd().IsMatch(label.AsSpan(0, u.Index))).Select(UnitOf).OfType<(bool Months, decimal Size)>().ToList();
-                return units.Count > 0
-                    ? units.Exists(u => Matches(new(u.Months, u.Size, token.Value, token.Span)))
-                    : (field ? !OtherQuantity().IsMatch(label) : label.Length == 0 || TimeWord().IsMatch(label) || ForeignUnitAtStart().IsMatch(AfterNumber(token)))
-                        && Matches(new(duration.Months, duration.Size, token.Value, token.Span));
+                var same = Matches(new(duration.Months, duration.Size, token.Value, token.Span));
+                if (ForeignUnitAtStart().IsMatch(AfterNumber(token)))
+                {
+                    return same;
+                }
+
+                var (parts, field) = Label(token.Start);
+                var (time, counted, said) = (false, false, false);
+                foreach (var (text, isUnit) in parts)
+                {
+                    var label = FieldWords(text).Replace('_', ' ').Replace('-', ' ');
+                    if (string.IsNullOrWhiteSpace(label))
+                    {
+                        continue;
+                    }
+
+                    said = true;
+                    var (units, notUnit) = UnitsIn(label, isUnit, inBracket: time && !isUnit);
+                    if (units.Count == 0 && isUnit)
+                    {
+                        // "unit: pcs" rules a period out, unless the field name is about time and the unit belongs to another field.
+                        if (time || ForeignUnitAtStart().IsMatch(label))
+                        {
+                            continue;
+                        }
+
+                        return false;
+                    }
+
+                    if (!time)
+                    {
+                        var first = units.Count > 0 ? units[0].Index : TimeWord().Match(label) is { Success: true } word ? word.Index : int.MaxValue;
+                        foreach (Match other in OtherQuantity().Matches(label))
+                        {
+                            if (other.Groups["count"].Success)
+                            {
+                                counted = true;   // "Number of days: 14" is a period, "Number of employees: 14" is not
+                            }
+                            else if (other.Index < first)
+                            {
+                                return false;
+                            }
+                        }
+
+                        if (MetadataName().IsMatch(label) || (units.Count == 0 && notUnit < first)
+                            || OtherUnit().Matches(label).Any(m => !NumberAtEnd().IsMatch(label.AsSpan(0, m.Index))))
+                        {
+                            return false;
+                        }
+
+                        time = units.Count == 0 && first < int.MaxValue;
+                    }
+
+                    if (units.Count > 0)
+                    {
+                        return units.Exists(u => Matches(new(u.Months, u.Size, token.Value, token.Span)));
+                    }
+                }
+
+                return same && !needsUnit && (time || !said || (field && !counted));
             }
         }
 
@@ -533,13 +625,16 @@ public static partial class AnswerVerifier
         }
 
         /// <summary>
-        /// Whether the number may be a period although no unit stands next to it. The number of a provision, item or page, a case number ("14/26")
-        /// and a number with another unit or a noun ("14 pieces") are not.
+        /// Whether a number without a unit can be a period. A number of an article, point or page, a case number ("14/26") and a number
+        /// with another unit or a noun ("14 pieces") are not. <paramref name="needsUnit"/>: the number is followed by "business" or
+        /// "from delivery", so the label has to give the unit.
         /// </summary>
-        private bool MayBeDuration(NumberToken number)
+        private bool MayBeDuration(NumberToken number, out bool needsUnit)
         {
+            needsUnit = false;
             var after = _values.AsSpan(number.Start + number.Span.Length);
-            if (number.Percent || HasUnit(_values, number) || number.DecimalPlaces > 0 || ReferenceBefore().IsMatch(Before(_values, number.Start)))
+            var before = Before(_values, number.Start);
+            if (number.Percent || HasUnit(_values, number) || (before.TrimEnd() is not [.., '|' or ';' or ':'] && ReferenceBefore().IsMatch(before)))
             {
                 return false;
             }
@@ -550,83 +645,237 @@ public static partial class AnswerVerifier
                 return false;
             }
 
-            if (after is ['.' or ')', ..] && _values.AsSpan(0, number.Start).TrimEnd(" \t\u00A0>#*(") is [] or [.., '\n' or '\r' or '.' or ';'])
+            if (after is ['.' or ')', ..] && before.TrimEnd(" \t\u00A0>#*(") is [] or [.., '\n' or '\r' or '.' or ';'])
             {
                 return false;
             }
 
             var next = AfterNumber(number);
-            return next.IsEmpty || (char.IsLetter(next[0])
-                ? ForeignUnitAtStart().IsMatch(next)
-                : number.Value > 10 || next[0] != ')' || number.Start == 0 || _values[number.Start - 1] is not ('(' or ' '));
+            if (next.IsEmpty || !char.IsLetter(next[0]))
+            {
+                return next.IsEmpty || number.Value > 10 || next[0] != ')' || number.Start == 0 || _values[number.Start - 1] is not ('(' or ' ');
+            }
+
+            needsUnit = !ForeignUnitAtStart().IsMatch(next);
+            return !needsUnit || AfterPeriod().IsMatch(next);
         }
 
-        private ReadOnlySpan<char> AfterNumber(NumberToken number) => _values.AsSpan(number.Start + number.Span.Length).TrimStart(" \u00A0\u202F*_-");
+        private ReadOnlySpan<char> AfterNumber(NumberToken number)
+        {
+            var start = number.Start + number.Span.Length;
+            return _values.AsSpan(start, Math.Min(60, _values.Length - start)).TrimStart(" \u00A0\u202F*_-");
+        }
 
         /// <summary>
-        /// Label of the number: a JSON key (<c>Field</c>), the column header with the beginning of the table row, the beginning of the sentence
-        /// ("Payment term (days):") or, when the number stands alone in its line, the line above. Empty when nothing precedes the number.
+        /// What describes the number, the most important part first: a JSON key (<c>Field</c>) and the field with a unit next to it, the
+        /// column header, the "Unit" column and the row name of a table or CSV, the start of the sentence ("Payment term (days):") or, for
+        /// a number alone in its line, the line above.
         /// </summary>
-        private (string Name, bool Field) Label(int position)
+        private (List<(string Text, bool IsUnit)> Parts, bool Field) Label(int position)
         {
-            var from = Math.Max(0, position - 120);
+            var from = Math.Max(0, position - 200);
             if (JsonKey().Match(Text, from, position - from) is { Success: true } key)
             {
-                return (key.Groups["key"].Value, true);
+                // An array ("values: [7, 14]") has to name time; a single value only must not name something else.
+                return ([(key.Groups["key"].Value, false), (UnitField(position), true)], !key.Groups["list"].Success);
             }
 
-            var line = _values.LastIndexOf('\n', Math.Max(0, position - 1)) + 1;
-            var row = _values.AsSpan(line, position - line);
-            if (row.Contains('|') && row.TrimStart() is not ['{' or '[', ..])
+            var row = RowAt(position);
+            if (row.Separator != '\0')
             {
-                var column = row.Count('|');
-                return ($"{Cell(HeaderLine(line), column)} {(column > 0 ? Cell(line, 0) : "")} {(column > 1 ? Cell(line, 1) : "")}", false);
+                var column = ColumnOf(row, position);
+                var own = _values[row.Cells[column]..position].Trim(' ', '\t', '*', '_', '"');
+                var header = _rows[row.Header];
+                if (row.Separator == '|' || (own.Length == 0 && header.Start != row.Start))
+                {
+                    var unit = -1;
+                    if (header.Start != row.Start)
+                    {
+                        unit = Array.FindIndex(header.Cells, c => UnitHeader().IsMatch(CellFrom(header, c)));
+                    }
+
+                    var named = Enumerable.Range(0, column).Select(c => Cell(row, c)).Where(c => c.Any(char.IsLetter)).Take(2);
+                    return ([(own.Length == 0 ? "" : LastSentence(own), false), (header.Start == row.Start ? "" : Cell(header, column), false),
+                        (unit < 0 ? "" : Cell(row, unit), true), .. named.Select(n => (n, false))], false);
+                }
             }
 
-            var sentence = _values.AsSpan(Math.Max(line, from), position - Math.Max(line, from));
-            if (sentence.Trim(" \t*_").IsEmpty)
+            from = Math.Max(row.Start, position - 120);
+            if (_values.AsSpan(from, position - from).TrimEnd() is [.., '|' or ';' or '{' or '}'])
             {
-                var above = _values.AsSpan(from, line > from ? line - from : 0).TrimEnd();
-                return (above[(above.LastIndexOf('\n') + 1)..].ToString(), false);
+                return ([("?", false)], false);
             }
 
-            return (sentence[(sentence.LastIndexOfAny(".;,{}|") + 1)..].ToString() is { } own && !string.IsNullOrWhiteSpace(own) ? own : "?", false);
-
-            string Cell(int start, int column)
+            var before = _values[from..position];
+            before = ListBefore().Replace(before, "");   // „Terminy (dni): 7, 14, 30”
+            if (before.AsSpan().Trim(" \t*_").IsEmpty)
             {
-                var end = _values.IndexOf('\n', start);
-                var cells = _values.Substring(start, Math.Min((end < 0 ? _values.Length : end) - start, 4000)).Split('|');
-                return column < cells.Length ? cells[column] : "";
+                return ([(LineAbove(from), false)], false);
+            }
+
+            var sentence = LastSentence(before);
+            return ([(string.IsNullOrWhiteSpace(sentence) ? "?" : sentence, false)], false);
+        }
+
+        /// <summary>The line above a number that stands alone in its line; in a column of numbers, above the whole column.</summary>
+        private string LineAbove(int line)
+        {
+            var above = _values.AsSpan(Math.Max(0, line - 200), Math.Min(200, line)).TrimEnd();
+            while (true)
+            {
+                var start = above.LastIndexOf('\n') + 1;
+                var text = above[start..];
+                if (start == 0 || text.IsEmpty || text.ContainsAnyExcept("0123456789., \t\r"))
+                {
+                    return text.ToString();
+                }
+
+                above = above[..start].TrimEnd();
             }
         }
 
-        /// <summary>Start of the first line of the table that the line belongs to.</summary>
-        private int HeaderLine(int line)
+        /// <summary>The end of the text since the last start of a sentence or a comma. The full stop of an abbreviation („Okres (mies.)”) does not split.</summary>
+        private static string LastSentence(string text)
         {
-            _tableHeaders ??= [];
-            var visited = new List<int>();
-            var current = line;
-            while (!_tableHeaders.ContainsKey(current))
+            for (var i = text.Length - 1; i >= 0; i--)
             {
-                visited.Add(current);
-                var previous = current < 2 ? -1 : _values.LastIndexOf('\n', current - 2) + 1;
-                if (previous < 0 || !_values.AsSpan(previous, current - previous).Contains('|'))
+                var rest = text.AsSpan(i + 1);
+                if (text[i] is ';' or '{' or '}' or '|'
+                    || (text[i] == ',' && !(i > 0 && char.IsDigit(text[i - 1]) && rest is [>= '0' and <= '9', ..]))
+                    || (text[i] is '.' or '!' or '?' && (rest.IsWhiteSpace() || (char.IsWhiteSpace(rest[0]) && char.IsUpper(rest.TrimStart()[0])))))
                 {
-                    _tableHeaders[current] = current;
+                    return rest.ToString();
+                }
+            }
+
+            return text;
+        }
+
+        /// <summary>The unit from another field of the same object: <c>{"wartosc": 14, "jednostka": "dni"}</c>.</summary>
+        private string UnitField(int position)
+        {
+            var from = Math.Max(0, position - 300);
+            var start = Text.AsSpan(from, position - from).LastIndexOfAny('{', '}') + 1 + from;
+            var to = Math.Min(Text.Length, position + 300);
+            var end = Text.AsSpan(position, to - position).IndexOfAny('{', '}');
+            return SiblingUnit().Match(Text, start, (end < 0 ? to : position + end) - start) is { Success: true } unit ? unit.Groups["unit"].Value : "";
+        }
+
+        /// <summary>A line of text; in a Markdown table and CSV with the starts of the columns and the number of the header line.</summary>
+        /// <param name="Start">Start of the line.</param>
+        /// <param name="End">End of the line without the line break.</param>
+        /// <param name="Separator">The character between columns; <c>\0</c> when it is not a table.</param>
+        /// <param name="Cells">Starts of the columns.</param>
+        /// <param name="Header">Number of the first line of this table.</param>
+        private sealed record TableRow(int Start, int End, char Separator, int[] Cells, int Header);
+
+        private TableRow RowAt(int position)
+        {
+            _lines ??= [0, .. LineEnds().Matches(_values).Select(m => m.Index + 1)];
+            var index = _lines.BinarySearch(position);
+            index = index < 0 ? ~index - 1 : index;
+            if (_rows.TryGetValue(index, out var known))
+            {
+                return known;
+            }
+
+            // Up the table to its header or to a line that already knows it.
+            var rows = new List<TableRow>();
+            var header = index;
+            for (var i = index; i >= 0; i--)
+            {
+                var above = _rows.GetValueOrDefault(i) ?? ReadRow(i);
+                if (rows.Count > 0 && (above.Separator != rows[0].Separator || (above.Separator != '|' && above.Cells.Length != rows[0].Cells.Length)))
+                {
                     break;
                 }
 
-                current = previous;
+                if (above.Header >= 0)
+                {
+                    header = above.Header;
+                    break;
+                }
+
+                rows.Add(above);
+                header = i;
+                if (above.Separator == '\0')
+                {
+                    break;
+                }
             }
 
-            var header = _tableHeaders[current];
-            foreach (var row in visited)
+            for (var i = 0; i < rows.Count; i++)
             {
-                _tableHeaders[row] = header;
+                _rows[index - i] = rows[i] with { Header = header };
             }
 
-            return header;
+            return _rows[index];
         }
+
+        private TableRow ReadRow(int index)
+        {
+            var start = _lines![index];
+            var end = index + 1 < _lines.Count ? _lines[index + 1] - 1 : _values.Length;
+            var text = _values.AsSpan(start, end - start);
+            var separator = text.TrimStart() is ['{' or '[', ..] ? '\0' : text.Contains('|') ? '|' : text.Contains('\t') ? '\t' : text.Contains(';') ? ';' : '\0';
+            var cells = new List<int> { start };
+            if (separator != '\0')
+            {
+                var fields = separator == '|' ? text : HideQuotedFields(text);
+                for (var i = 0; i < fields.Length; i++)
+                {
+                    if (fields[i] == separator)
+                    {
+                        cells.Add(start + i + 1);
+                    }
+                }
+            }
+
+            return new(start, end, separator, [.. cells], -1);
+        }
+
+        private static int ColumnOf(TableRow row, int position)
+        {
+            var index = Array.BinarySearch(row.Cells, position);
+            return index < 0 ? ~index - 1 : index;
+        }
+
+        private string Cell(TableRow row, int column) => column < row.Cells.Length ? CellFrom(row, row.Cells[column]) : "";
+
+        private string CellFrom(TableRow row, int start)
+        {
+            var end = _values.AsSpan(start, row.End - start).IndexOf(row.Separator);
+            return _values.Substring(start, Math.Min(end < 0 ? row.End - start : end, 200)).Trim(' ', '\t', '"', '\r');
+        }
+    }
+
+    /// <summary>
+    /// Units of time in which the label gives the number: "Term (days)", „okres_mies”, "duration_months". <c>NotUnit</c>: the place of the
+    /// first name of time that is not such a unit: "per month", "year", "Delivery day".
+    /// </summary>
+    private static (List<(int Index, bool Months, decimal Size)> Units, int NotUnit) UnitsIn(string label, bool unitOnly, bool inBracket)
+    {
+        var (units, notUnit) = (new List<(int, bool, decimal)>(), int.MaxValue);
+        foreach (Match unit in LabelUnit().Matches(label))
+        {
+            var before = label.AsSpan(0, unit.Index);
+            if (NumberAtEnd().IsMatch(before) || UnitOf(unit) is not { } scale)
+            {
+                continue;   // "within 14 days: 5"
+            }
+
+            var bracket = before.TrimEnd() is [.., '(' or '['];
+            if (!unitOnly && !bracket && (unit.Groups["one"].Success || PerUnitBefore().IsMatch(before)))
+            {
+                notUnit = Math.Min(notUnit, unit.Index);
+            }
+            else if (!inBracket || bracket || InUnitsBefore().IsMatch(before))
+            {
+                units.Add((unit.Index, scale.Months, scale.Size));
+            }
+        }
+
+        return (units, notUnit);
     }
 
     private static readonly (bool Months, decimal Size)[] UnitSizes =
@@ -660,14 +909,53 @@ public static partial class AnswerVerifier
     // "one": a singular form that means an ordinal after a number of 2 or more („w 3 roku”); "any": a form that means a length after every
     // number („2 doby”, "7-day"); "adj": an adjective („7-dniowy”). "1H 2025" is a half-year, so only a lowercase "h" counts.
     [GeneratedRegex(@"(?<!\p{L})(?:(?<day>dni(?:ach|ami|om)?|(?<one>dzień|dnia|dniu|dniem|dob(?:a|ę|ą|ie))|(?<any>doby)|dób|(?<adj>(?:dniow|dobow)\p{Ll}+)|(?<any>day)|days)"
-        + @"|(?<week>tygodni(?:e|ach|ami|om)?|(?<one>tydzień|tygodni(?:a|u|em))|(?<=\d[ \u00A0\u202F]?)tyg|(?<adj>tygodniow\p{Ll}+)|(?<any>week)|weeks)"
-        + @"|(?<month>miesi(?:ące|ęcy|ącach|ącami|ącom)|(?<one>miesiąc(?:a|u|em)?)|(?<=\d[ \u00A0\u202F]?)(?:mies|m-c[eya]?)|(?<adj>miesięczn\p{Ll}+)|(?<any>month)|months)"
+        + @"|(?<week>tygodni(?:e|ach|ami|om)?|(?<one>tydzień|tygodni(?:a|u|em))|(?<=[\d*_)][ \u00A0\u202F]?)tyg|(?<adj>tygodniow\p{Ll}+)|(?<any>week)|weeks)"
+        + @"|(?<month>miesi(?:ące|ęcy|ącach|ącami|ącom)|(?<one>miesiąc(?:a|u|em)?)|(?<=[\d*_)][ \u00A0\u202F]?)(?:mies|m-c[eya]?)|(?<adj>miesięczn\p{Ll}+)|(?<any>month)|months)"
         + @"|(?<quarter>kwartał(?:y|ów|ach|ami|om)|(?<one>kwartał(?:u|em)?|kwartale)|(?<adj>kwartaln\p{Ll}+)|(?<any>quarter)|quarters)"
-        + @"|(?<year>lat(?:a|ach|ami|om)?|(?<one>rok(?:u|iem)?)|(?<adj>letni\p{Ll}*|roczn\p{Ll}+)|(?<any>year)|years|(?<=\d[ \u00A0\u202F]?)yrs?)"
-        + @"|(?<hour>godzin(?:y|ach|ami|om)?|(?<one>godzin(?:a|ę|ie|ą))|godz(?=\.)|(?<adj>godzinn\p{Ll}+)|(?<any>hour)|hours|(?<=\d[ \u00A0\u202F]?)(?:(?-i:h)|hrs?))"
-        + @"|(?<minute>minut(?:y|ach|ami|om)?|(?<one>minut(?:a|ę|cie|ą))|(?<adj>minutow\p{Ll}+)|(?<any>minute)|minutes|(?<=\d[ \u00A0\u202F]?)min))(?!\p{L})",
+        + @"|(?<year>lat(?:a|ach|ami|om)?|(?<one>rok(?:u|iem)?)|(?<adj>letni\p{Ll}*|roczn\p{Ll}+)|(?<any>year)|years|(?<=[\d*_)][ \u00A0\u202F]?)yrs?)"
+        + @"|(?<hour>godzin(?:ach|ami|om)?|(?<any>godziny)|(?<one>godzin(?:a|ę|ie|ą))|godz|(?<adj>godzinn\p{Ll}+)|(?<any>hour)|hours|(?<=[\d*_)][ \u00A0\u202F]?)(?:(?-i:h)|hrs?))"
+        + @"|(?<minute>minut(?:ach|ami|om)?|(?<any>minuty)|(?<one>minut(?:a|ę|ą)|minucie)|(?<adj>minutow\p{Ll}+)|(?<any>minute)|minutes|(?<=[\d*_)][ \u00A0\u202F]?)min))(?!\p{L})",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DurationUnit();
+
+    // A unit in the name of a field or column, also without Polish diacritics. "one": a singular name, which outside brackets means a number
+    // ("year: 2") or a rate. "min" is minutes only in brackets and after a word about time, because it usually means "minimum".
+    [GeneratedRegex(@"(?<!\p{L})(?:(?<day>dni(?:ach|ami|om)?|dób|dob|days|(?<=[(\[]\s?)d(?=\s?[)\]])|(?<one>dzień|dzien|dnia|dniu|dob(?:a|ę|ą|ie|y)|day))"
+        + @"|(?<week>tygodni(?:e|ach|ami|om)?|tyg|weeks|(?<one>tydzień|tydzien|tygodni(?:a|u|em)|week))"
+        + @"|(?<month>miesi(?:ące|ęcy|ącach|ącami|ącom|ace|ecy|acach)|mies|m\sc[eya]?|mc|months|(?<one>miesi[ąa]c(?:a|u|em)?|month))"
+        + @"|(?<quarter>kwarta[łl](?:y|ów|ow|ach)|quarters|(?<one>kwarta[łl](?:u|em)?|kwartale|quarter))"
+        + @"|(?<year>lat(?:a(?!\s*(?:19|20)\d\d)|ach|ami|om)?|years|yrs?|(?<one>rok(?:u|iem)?|year))"
+        + @"|(?<hour>godzin(?:y|ach|ami|om)?|godz|(?-i:h)|hours|hrs?|(?<one>godzin(?:a|ę|e|ie|ą)|hour))"
+        + @"|(?<minute>minut(?:y|ach|ami|om)?|minutes|(?<=(?:[(\[]|(?:czas\p{Ll}*|time|duration)\s)\s?)min|(?<one>minut(?:a|ę|e|ą)|minute)))(?!\p{L})",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LabelUnit();
+
+    [GeneratedRegex(@"(?:/|(?<!\p{L})(?:za|na|per|co|each|every|każd\p{Ll}+))\s*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PerUnitBefore();
+
+    [GeneratedRegex(@"(?<!\p{L})(?:w|in)\s+(?:pełnych\s+)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex InUnitsBefore();
+
+    // After the number in a "Term (days)" cell: "14 business", "14 from delivery", "7 or 14".
+    [GeneratedRegex(@"\A(?:(?:robocz|kalendarzow|kolejn|pełn|licz)\p{Ll}*|od|przed|po|lub|albo|i|oraz|do|or|and|to|from|before|after|business|working|calendar)(?!\p{L})",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AfterPeriod();
+
+    [GeneratedRegex(@"\A\s+\p{L}+(?:enie|anie)(?!\p{L})", RegexOptions.CultureInvariant)]
+    private static partial Regex SingularNoun();
+
+    // "7, 14 and " before the last number of a list.
+    [GeneratedRegex(@"(?:(?<![\p{L}\d.,])\d{1,7}(?:[.,]\d+)?[\s*_]*(?:[,;/\u2013-]|(?:i|oraz|lub|albo|do|and|or|to)(?!\p{L}))[\s*_]*)+\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ListBefore();
+
+    [GeneratedRegex("\n")]
+    private static partial Regex LineEnds();
+
+    [GeneratedRegex(@"""[^""\n]{0,30}(?<!\p{L}\p{L}m)(?:units?|jednostk\p{L}{1,2}|uom)""\s*:\s*""(?<unit>[^""\n]{1,30})""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SiblingUnit();
+
+    [GeneratedRegex(@"\A\W*(?:jedn\p{L}*|j\.?\s?m|units?|uom)\W*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex UnitHeader();
 
     // Units in other languages: no conversion, the same number is enough.
     [GeneratedRegex(@"\A(?:Tage?n?|Wochen?|Monate?n?|Jahre?n?|Stunden?|Minuten|jours?|semaines?|mois|ans?|années?|heures?|días?|semanas?|mes(?:es)?|años?|horas?|giorn[io]|settiman[ae]|mes[ei]|ann[io]"
@@ -687,11 +975,15 @@ public static partial class AnswerVerifier
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex JoinedDuration();
 
-    [GeneratedRegex(@"(?:(?<!\p{L})[IVX]{1,4}|\d\.?|(?i:pierwsz|drugi|ostatni|ubiegł|zeszł|bieżąc|first|second)\p{Ll}*)\s+\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:(?<!\p{L})[IVX]{1,4}|\d\.?|(?i:pierwsz|drugi|trzeci|czwart|kolejn|każd|dan|ostatni|ubiegł|zeszł|bieżąc|first|second)\p{Ll}*)\s+\z", RegexOptions.CultureInvariant)]
     private static partial Regex CalendarPartBefore();
 
     [GeneratedRegex(@"\A\s+(?:19|20)\d\d(?!\d)")]
     private static partial Regex YearAfter();
+
+    // „W ciągu roku kalendarzowego”, „z upływem miesiąca kalendarzowego”: a calendar period.
+    [GeneratedRegex(@"\A\s+(?:kalendarzow|obrotow|szkoln|podatkow|akademick|bieżąc|poprzedn|następn|end(?!\p{L}))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CalendarAfter();
 
     [GeneratedRegex(@"\A\s*\d")]
     private static partial Regex DigitAfter();
@@ -699,17 +991,28 @@ public static partial class AnswerVerifier
     [GeneratedRegex(@"\d[\s*_]*\z")]
     private static partial Regex NumberAtEnd();
 
-    [GeneratedRegex(@"(?<!\p{L})(?:w\s+(?:ciągu|terminie|okresie|czasie)|przez|upływ\p{Ll}*|trwa\p{Ll}*|wynosi|within|for|after|period\s+of|lasts)\s+(?:(?:najpóźniej|do|jedn\p{Ll}+|pełn\p{Ll}+|cał\p{Ll}+|a|an|full)\s+){0,2}\z",
+    [GeneratedRegex(@"(?<!\p{L})(?:w\s+(?:ciągu|terminie|okresie|czasie)|przez|upływ(?:ie|u)|trwa\p{Ll}*|wynosi|within|for|after|period\s+of|lasts)\s+(?:(?:najpóźniej|do|jedn\p{Ll}+|pełn\p{Ll}+|cał\p{Ll}+|a|an|full)\s+){0,2}\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SingleBefore();
 
-    [GeneratedRegex(@"(?<!\p{L})na\s+(?:(?:pełn|cał)\p{Ll}+\s+)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<!\p{L})upływem\s+(?:(?:jedn|pełn|cał)\p{Ll}+\s+)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex WithPassingBefore();
+
+    [GeneratedRegex(@"(?<!\p{L})(?:an?|one)\s+\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ArticleBefore();
+
+    // „Miesiąc przed terminem”, „rok od podpisania”; not „w roku od…”.
+    [GeneratedRegex(@"\A(?:rok|miesiąc|tydzień|kwartał|godzinę|minutę)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SingleObject();
+
+    // „Umowa na rok”; not „raz na tydzień” or „40 godzin na tydzień”.
+    [GeneratedRegex(@"(?<!(?:raz|razy|godzin\p{L}*|dni|minut\p{L}*|zł|%|spotka\p{L}*|częś\p{L}+)\s+)(?<!\p{L})na\s+(?:(?:pełn|cał)\p{Ll}+\s+)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SingleLongerBefore();
 
     [GeneratedRegex(@"\A\s+(?:od|przed|from|before|after)(?!\p{L})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SingleAfter();
 
-    [GeneratedRegex(@"\A\s+(?:\p{L}+\s+)?(?:okres|termin|wypowiedz|wyprzedz|gwarancj|rękojmi|czas|umow|przerw|opóźni|notice|period|term)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A\s+(?:(?!(?:w|we|z|ze|za|do|na|od|po|przed|o|i|lub|oraz|in|of|for|within|and|or)\s)\p{L}+\s+)?(?:okres|termin|wypowiedz|wyprzedz|gwarancj|rękojmi|czas|umow|przerw|opóźni|notice|period|term)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LastingThing();
 
     [GeneratedRegex(@"\A(?:robocz|kalendarzow|kolejn|pełn|ostatni|pierwsz|najbliższ|następ|dalsz|dodatkow|ustawow|po\z|sobie\z|working|business|calendar|full|consecutive|additional|further|more|next|last|following)\p{Ll}*\z",
@@ -741,13 +1044,22 @@ public static partial class AnswerVerifier
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ReferenceBefore();
 
-    [GeneratedRegex(@"""(?<key>[^""\n]{1,80})""\s*:\s*""?\z")]
+    [GeneratedRegex(@"""(?<key>[^""\n]{1,80})""\s*:\s*(?<list>\[[^\[\]{}:]{0,160})?""?\z")]
     private static partial Regex JsonKey();
 
-    // A name that says the number is not a period.
-    [GeneratedRegex(@"(?<!\p{L})(?:liczb|ilość|ilosc|szt|egzemplarz|osób|osob|kwot|cen[aęy]|koszt|opłat|kar[aęy](?!\p{L})|netto|brutto|vat|stawk|rabat|numer|wersj|price|amount|cost|fee|total|sum(?!\p{L})|count|qty|quantit|rate|id(?!\p{L})|version)",
+    // A name that says the number is not a period. "count" counts things, and with a unit of time a period ("Number of days").
+    [GeneratedRegex(@"(?<!\p{L})(?:(?<count>liczb|ilość|ilosc|total|count|qty|quantit)|egzemplarz|osób|osob|kwot|cen[aęy]|koszt|opłat|oplat|kar[aęy](?!\p{L})|netto|brutto|vat|stawk|rabat"
+        + @"|numer|wersj|price|amount|cost|fee|sum(?!\p{L})|rate|id(?!\p{L})|version)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OtherQuantity();
+
+    // Housekeeping fields, only as the whole name: "limit" yes, "time limit" no.
+    [GeneratedRegex(@"\A\W*(?:page|strona|limit|offset|lp|nr|no|index|indeks|idx|poz|pozycja|status|code|kod|level|poziom|priority|priorytet|score|step|krok|size|rozmiar|port|order|kolejność|kolejnosc|top|skip|take)"
+        + @"(?:\W+(?:nr|no|size|number|index|id|code))?\W*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex MetadataName();
+
+    [GeneratedRegex(@"(?<!\p{L})(?:zł|pln|eur|usd|gbp|chf|gr|szt|egz|kg|km)(?!\p{L})|[€$£%²³]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OtherUnit();
 
     [GeneratedRegex(@"(?<!\p{L})(?:termin|okres|czas|gwarancj|rękojmi|wypowiedze|wyprzedze|trwa|ważnoś|opóźni|zwłok|karencj|przerw|urlop|staż|wiek|umowa\s+na|duration|period|terms?(?!\p{L})|time|warrant|guarantee|notice|deadline"
         + @"|delay|validity|retention|expir|age(?!\p{L})|Frist|Dauer|délai|durée|plazo|termine|строк|срок)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

@@ -6,7 +6,7 @@
 dotnet test tests/Ziarno.Tests
 ```
 
-The [0.3.0 source](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.0) passed 7,059 offline tests on .NET 10 and 7,100 on .NET 11. Counts vary by revision. Once packages are restored, the tests need no network or keys. With the .NET 11 SDK and both runtimes, the command above runs both targets.
+The [0.3.1 source](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.1) passed 7,434 offline tests on .NET 10 and 7,475 on .NET 11. Counts vary by revision. Once packages are restored, the tests need no network or keys. With the .NET 11 SDK and both runtimes, the command above runs both targets.
 
 To exercise just the changes to contact fields and balances, run `dotnet test tests/Ziarno.Tests --filter "FullyQualifiedName~PhoneMaskingTests|FullyQualifiedName~BudgetTests"`. To try the installed package in a clean console project, run the [two masking examples](data-masking.md).
 
@@ -34,7 +34,7 @@ The [CI workflow](../.github/workflows/ci.yml) runs on pushes and pull requests 
 
 The core, the four providers and the two database packages have separate `.snupkg` symbol packages on NuGet. Each has a Portable PDB for .NET 10 and .NET 11. The source generator is an analyzer and has no separate symbol package.
 
-Enable the [NuGet symbol server](https://learn.microsoft.com/dotnet/standard/library-guidance/nuget#symbol-packages) and Source Link in your debugger. When you step into Ziarno, Source Link resolves the file at the commit that built the package. For 0.3.0 that is the commit of the tag [v0.3.0](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.0). Subsequent documentation changes on `main` do not move the release tag.
+Enable the [NuGet symbol server](https://learn.microsoft.com/dotnet/standard/library-guidance/nuget#symbol-packages) and Source Link in your debugger. When you step into Ziarno, Source Link resolves the file at the commit that built the package. For 0.3.1 that is the commit of the tag [v0.3.1](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.1). Subsequent documentation changes on `main` do not move the release tag.
 
 ## Live tests
 

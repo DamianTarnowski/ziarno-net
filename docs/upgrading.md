@@ -1,25 +1,36 @@
-# Upgrade to Ziarno 0.3.0
+# Upgrade to Ziarno 0.3.1
 
-[NuGet](https://www.nuget.org/packages/Ziarno/0.3.0) · [Source at v0.3.0](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.0) · [Full change list](../CHANGELOG.md#030-2026-12-30)
+[NuGet](https://www.nuget.org/packages/Ziarno/0.3.1) · [Source at v0.3.1](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.1) · [Full change list](../CHANGELOG.md)
 
-This guide covers the public packages for .NET 10 and .NET 11. The changes from 0.2.1 affect tools, costs and voice even if your project builds unchanged. There is no 0.2.2 on NuGet: its changes are part of 0.3.0.
+This guide covers the public packages for .NET 10 and .NET 11. Your project should build unchanged. Read the tables for the versions you skip, because some calls behave differently.
 
 ## Keep the packages together
 
-1. Set each Ziarno package your application already uses to `0.3.0`. If you use central package management, edit the existing entries in `Directory.Packages.props`.
+1. Set each Ziarno package your application already uses to `0.3.1`. If you use central package management, edit the existing entries in `Directory.Packages.props`.
 2. Include `Ziarno.Generators` if you use generated tools. Each provider declares an exact dependency on the core. Resolve any `NU1608` warning before running the application.
 3. Restore and rebuild. Run your own checks on each target framework you ship.
 
 For a project with the core and OpenAI provider, run these commands in the application directory. Adjust the package list for [your providers](providers.md).
 
 ```sh
-dotnet add package Ziarno --version 0.3.0 --no-restore
-dotnet add package Ziarno.OpenAI --version 0.3.0 --no-restore
+dotnet add package Ziarno --version 0.3.1 --no-restore
+dotnet add package Ziarno.OpenAI --version 0.3.1 --no-restore
 dotnet restore
 dotnet build --no-restore
 ```
 
-## What to check in your application
+## Coming from 0.3.0
+
+| If you use | Check after upgrading |
+|---|---|
+| [A fallback model](configuration.md#retries) | Expect the switch after one retry instead of three. To wait longer for the main model, set `Retry:RetriesWithFallback` to `3`. A task with its own `MaxRetries` is unchanged. |
+| GPT-6.2 with instructions | Compare the cost of the first and later calls. The first call writes the instructions to the prompt cache, the next ones read them at the lower rate. |
+| [Answer checks](verification.md) | Run your own examples. An answer with a wrong number of days, months or hours is now unsupported. Update tests that compare the text of such a claim: it includes the unit. Check `NothingChecked` before you show "verified". |
+| Log alerts | The startup log can contain new warnings about misspelled settings and announced model shutdowns. |
+
+## Coming from 0.2.1
+
+Check these as well. They changed in 0.3.0. There is no 0.2.2 on NuGet: its changes are part of 0.3.0.
 
 | If you use | Check after upgrading |
 |---|---|

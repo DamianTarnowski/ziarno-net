@@ -19,10 +19,10 @@ The [AnswerCheck sample](../samples/AnswerCheck/README.md) runs five answers off
 | In the answer | Accepted in the source |
 |---|---|
 | Amount or other number: `1,230` | The same value in another notation: `1230.00`, `1 230,00`. A lost or added minus sign is reported unless a word such as "loss" or "owe" explains it |
-| Rounded number: `about 1.2 million` | A number that rounds to it: `1,234,567`. Without "about" or "million" the number must match exactly |
+| Rounded number: `about 1.2 million` | A number that rounds to it: `1,234,567`. Without "about" or "million" the number must match exactly. "About" next to a period allows a difference of up to 15% |
 | Percentage: `18.4%` | Also a fraction from a JSON field: `0.184` |
 | Date or time: `4 December 2026`, `9:30` | The same date or time in another notation: `2026-12-04`, `9:30 AM` |
-| Period: `14 days`, `fourteen days` | The same length: `two weeks`, `14-day`, a table column called `Term (days)`. Days are not converted to months |
+| Period: `14 days`, `fourteen days` | The same length: `two weeks`, `14-day`. A number in a table, CSV or JSON counts when its header or field name gives the unit: `Term (days)`, `duration_months`. Days are not converted to months |
 | Quotation in quotation marks | The same words in the same order. Letter case, line breaks and Markdown marks do not matter |
 
 Whole numbers up to 10 are skipped unless they are a period, because list numbers and phrases such as "2 options" would cause many false alarms. Set `IgnoreSmallIntegers` to `false` to check them too. Number and period words are recognized in English and Polish.

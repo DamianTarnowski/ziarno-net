@@ -554,7 +554,7 @@ public static partial class AnswerVerifier
                 }
             }
 
-            void AddDuration(Duration duration)
+            void AddDuration(Duration duration, int minus = -1)
             {
                 var (from, length) = (duration.Span.Start, duration.Span.Length);
                 var text = masked.Substring(from, length);
@@ -564,7 +564,9 @@ public static partial class AnswerVerifier
                 var fragments = Fragments(from, from + length);
                 var exact = FindIn(rounded: false);
                 var found = exact ?? (options.AllowRounding && ApproximationBefore(answer, from) ? FindIn(rounded: true) : null);
-                claims.Add(new Claim(ClaimKind.Number, text, found is not null, exact is null && found is not null, found?.Source, from)
+                // A negative one without support: the claim includes the sign, as with any other number.
+                var start = minus >= 0 && found is null ? minus : from;
+                claims.Add(new Claim(ClaimKind.Number, masked[start..from] + text, found is not null, exact is null && found is not null, found?.Source, start)
                 {
                     Page = found is { } hit ? sources[hit.Source].PageAt(hit.At.Start) : null,
                 });
@@ -573,7 +575,7 @@ public static partial class AnswerVerifier
                 {
                     foreach (var i in scope)
                     {
-                        if (sources[i].Find(duration, rounded, Positive, fragments is null ? null : s => Allowed(i, s, fragments)) is { } at)
+                        if (sources[i].Find(duration, rounded, minus >= 0, Positive, fragments is null ? null : s => Allowed(i, s, fragments)) is { } at)
                         {
                             return (i, at);
                         }
@@ -596,9 +598,9 @@ public static partial class AnswerVerifier
                 var year = IsYearLike(masked, number);
                 var minus = number.Value == 0 ? -1 : MinusBefore(masked, number, year, listDashes);
                 var negative = minus >= 0;
-                if (!negative && number.Value > 0 && durationAt.TryGetValue(number.Start, out var period))
+                if (number.Value > 0 && durationAt.TryGetValue(number.Start, out var period))
                 {
-                    AddDuration(period);
+                    AddDuration(period, minus);
                     continue;
                 }
 

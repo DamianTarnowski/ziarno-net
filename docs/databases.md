@@ -3,7 +3,7 @@
 `InMemoryLlmBudget` forgets everything at a restart and counts inside one process. Two packages keep the same numbers in a database, with a record of every model call next to them. Install the one you need next to the core, in the same version:
 
 ```sh
-dotnet add package Ziarno.Usage.PostgreSql --version 0.3.0
+dotnet add package Ziarno.Usage.PostgreSql --version 0.3.1
 ```
 
 | | `Ziarno.Usage.Sqlite` | `Ziarno.Usage.PostgreSql` |
