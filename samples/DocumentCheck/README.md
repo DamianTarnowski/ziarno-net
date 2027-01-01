@@ -46,7 +46,7 @@ ZiarnoTargetFrameworks=net10.0 sh samples/DocumentCheck/run.sh
 
 The program returns zero when all checks pass. An unexpected result or a failure to create the requested file produces a nonzero exit code.
 
-[Program.cs](Program.cs) starts with a small RGB drawing. [Kadr 1.0.0](https://www.nuget.org/packages/Kadr/1.0.0) resizes it and encodes a PNG. [Druk](https://www.nuget.org/packages/Druk/0.2.0-preview.4) embeds it alongside the order text using [Liberation Sans](https://www.nuget.org/packages/Druk.Fonts.Liberation/0.2.0-preview.4). Skan reads the PDF bytes, locates the payment term and extracts the image. Kadr inspects the recovered image header.
+[Program.cs](Program.cs) starts with a small RGB drawing. [Kadr 1.0.0](https://www.nuget.org/packages/Kadr/1.0.0) resizes it and encodes a PNG. [Druk](https://www.nuget.org/packages/Druk/1.0.0) embeds it alongside the order text using [Liberation Sans](https://www.nuget.org/packages/Druk.Fonts.Liberation/1.0.0). Skan reads the PDF bytes, locates the payment term and extracts the image. Kadr inspects the recovered image header.
 
 Only the text recovered by Skan goes into `AnswerVerifier.VerifyPages` as evidence. The checks require two recognized claims because `AllSupported` is also true when nothing was checked. Matching both values cannot prove the whole statement is correct. For example, two amounts could trade places. See [what the verifier checks](../../docs/verification.md).
 

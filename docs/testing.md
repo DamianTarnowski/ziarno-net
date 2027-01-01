@@ -36,7 +36,7 @@ dotnet run --project samples/AnswerCheck -c Release --no-build -- --measure
 dotnet pack Ziarno.slnx -c Release --no-build -o ../packages
 ```
 
-[DocumentCheck](../samples/DocumentCheck/README.md) is separate from the solution. Its scripts use Kadr 1.0.0, Druk and its Liberation fonts at 0.2.0-preview.4, and the Skan 1.0.0 release archive. They run the single-page order and the two-column example without an API key.
+[DocumentCheck](../samples/DocumentCheck/README.md) is separate from the solution. Its scripts use Kadr 1.0.0, Druk and its Liberation fonts at 1.0.0, and the Skan 1.0.0 release archive. They run the single-page order and the two-column example without an API key.
 
 ## Continuous integration
 

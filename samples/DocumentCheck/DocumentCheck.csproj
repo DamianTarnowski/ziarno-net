@@ -8,8 +8,8 @@
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Druk" Version="[0.2.0-preview.4]" />
-    <PackageReference Include="Druk.Fonts.Liberation" Version="[0.2.0-preview.4]" />
+    <PackageReference Include="Druk" Version="[1.0.0]" />
+    <PackageReference Include="Druk.Fonts.Liberation" Version="[1.0.0]" />
     <PackageReference Include="Kadr" Version="[1.0.0]" />
     <PackageReference Include="Skan" Version="[1.0.0]" />
     <ProjectReference Include="../../src/Ziarno/Ziarno.csproj" Condition="'$(ZiarnoPackageVersion)' == ''" />
