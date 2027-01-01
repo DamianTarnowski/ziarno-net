@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the pinned Skan release into a temporary local feed. No user settings change.
+# Only the verified Skan archive goes into the temporary feed.
 set -eu
 export LC_ALL=C
 umask 077
@@ -26,6 +26,7 @@ if [ -n "$package" ]; then
 fi
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -z "$package" ] && [ ! -f "$here/../../src/Ziarno/Ziarno.csproj" ]; then package=1.0.0; fi
 work=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && mktemp -d "$PWD/document-check.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -38,16 +39,18 @@ export DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true MSBUILDDISABLENODEREUSE=1 
 export NUGET_PACKAGES="$work/packages" NUGET_HTTP_CACHE_PATH="$work/http"
 export NUGET_SCRATCH="$work/scratch" NUGET_PLUGINS_CACHE_PATH="$work/plugins"
 
-version=0.1.0-preview.2
-commit=6ec6cd41ee05675de5b42842002256ea17acc0be
-git clone --quiet --no-checkout --depth 1 --branch "v$version" https://github.com/DamianTarnowski/skan.git "$work/skan"
-if [ "$(git -C "$work/skan" rev-parse HEAD)" != "$commit" ]; then
-    echo "The Skan tag differs from the expected commit." >&2
-    exit 1
+expected=dd3d38e40dc1c6d134e0e645bb220dad7e5530007840dd97c634f42070c16d3d
+curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --max-time 90 --output "$work/Skan.nupkg" \
+    https://github.com/DamianTarnowski/skan/releases/download/v1.0.0/Skan.1.0.0.nupkg
+if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum < "$work/Skan.nupkg")
+else
+    actual=$(shasum -a 256 < "$work/Skan.nupkg")
 fi
-git -C "$work/skan" checkout --quiet --detach "$commit"
-
+[ "${actual%% *}" = "$expected" ] || fail "Skan 1.0.0 failed SHA-256 verification."
 mkdir "$work/feed"
+mv "$work/Skan.nupkg" "$work/feed/Skan.1.0.0.nupkg"
 cat > "$work/NuGet.Config" <<'XML'
 <configuration>
   <packageSources>
@@ -64,12 +67,6 @@ cat > "$work/NuGet.Config" <<'XML'
   <fallbackPackageFolders><clear /></fallbackPackageFolders>
 </configuration>
 XML
-(
-    cd "$work/skan"
-    dotnet pack src/Skan/Skan.csproj -c Release -o "$work/feed" --nologo \
-        --property:RestoreConfigFile="$work/NuGet.Config"
-)
-test -s "$work/feed/Skan.$version.nupkg" || fail "No Skan package was produced."
 if [ "$#" -gt 0 ]; then set -- -- "$@"; fi
 if [ -n "$package" ]; then set -- "--property:ZiarnoPackageVersion=$package" "$@"; fi
 cd "$here"

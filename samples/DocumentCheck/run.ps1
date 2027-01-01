@@ -20,16 +20,16 @@ $target = $env:ZiarnoTargetFrameworks
 if (!$target) { $target = 'net11.0' }
 if ($target -cnotin @('net10.0', 'net11.0')) { throw 'Choose net10.0 or net11.0.' }
 $package = $env:ZiarnoPackageVersion
+if (!$package -and !(Test-Path -LiteralPath "$PSScriptRoot/../../src/Ziarno/Ziarno.csproj")) { $package = '1.0.0' }
 if ($package -and $package -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?\z') {
     throw 'Use an exact Ziarno package version.'
 }
 
-# Give each child its own environment so the calling shell keeps its original settings.
-function Invoke-DocumentCheckCommand([string] $Tool, [string[]] $Arguments, [string] $Directory = $PSScriptRoot, [switch] $ReadOutput) {
-    $start = [Diagnostics.ProcessStartInfo]::new($Tool)
-    $start.WorkingDirectory = $Directory
+# Keep the calling shell's SDK and NuGet settings intact.
+function Invoke-DocumentCheck([string[]] $Arguments) {
+    $start = [Diagnostics.ProcessStartInfo]::new('dotnet')
+    $start.WorkingDirectory = $PSScriptRoot
     $start.UseShellExecute = $false
-    $start.RedirectStandardOutput = $ReadOutput.IsPresent
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
     foreach ($name in 'NUGET_FALLBACK_PACKAGES','RestoreSources','RestoreAdditionalProjectSources',
             'RestoreFallbackFolders','RestorePackagesPath','DOTNET_CLI_USE_MSBUILD_SERVER') {
@@ -38,10 +38,8 @@ function Invoke-DocumentCheckCommand([string] $Tool, [string[]] $Arguments, [str
     foreach ($setting in $settings.GetEnumerator()) { $start.Environment[$setting.Key] = $setting.Value }
     $process = [Diagnostics.Process]::Start($start)
     try {
-        if ($ReadOutput) { $text = $process.StandardOutput.ReadToEnd() }
         $process.WaitForExit()
-        if ($process.ExitCode -ne 0) { throw "$Tool exited with code $($process.ExitCode)." }
-        if ($ReadOutput) { $text.Trim() }
+        if ($process.ExitCode -ne 0) { throw "dotnet exited with code $($process.ExitCode)." }
     }
     finally {
         if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
@@ -71,16 +69,15 @@ try {
         NUGET_PLUGINS_CACHE_PATH = "$work/plugins"
     }
 
-    $version = '0.1.0-preview.2'
-    $commit = '6ec6cd41ee05675de5b42842002256ea17acc0be'
-    $checkout = Join-Path $work 'skan'
-    Invoke-DocumentCheckCommand git @('clone', '--quiet', '--no-checkout', '--depth', '1',
-        '--branch', "v$version", 'https://github.com/DamianTarnowski/skan.git', $checkout)
-    $actual = Invoke-DocumentCheckCommand git @('rev-parse', '--verify', 'HEAD') $checkout -ReadOutput
-    if ($actual -cne $commit) { throw 'The Skan tag differs from the expected commit.' }
-    Invoke-DocumentCheckCommand git @('checkout', '--quiet', '--detach', $commit) $checkout
-
+    $expected = 'dd3d38e40dc1c6d134e0e645bb220dad7e5530007840dd97c634f42070c16d3d'
+    $archive = Join-Path $work 'Skan.nupkg'
+    $uri = 'https://github.com/DamianTarnowski/skan/releases/download/v1.0.0/Skan.1.0.0.nupkg'
+    Invoke-WebRequest -Uri $uri -OutFile $archive -TimeoutSec 90
+    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $expected) {
+        throw 'Skan 1.0.0 failed SHA-256 verification.'
+    }
     $feed = [IO.Directory]::CreateDirectory("$work/feed").FullName
+    Move-Item -LiteralPath $archive -Destination (Join-Path $feed 'Skan.1.0.0.nupkg')
     $config = Join-Path $work 'NuGet.Config'
     [IO.File]::WriteAllText($config, @'
 <configuration>
@@ -98,16 +95,12 @@ try {
   <fallbackPackageFolders><clear /></fallbackPackageFolders>
 </configuration>
 '@)
-    Invoke-DocumentCheckCommand dotnet @('pack', 'src/Skan/Skan.csproj', '-c', 'Release',
-        '-o', $feed, '--nologo', "--property:RestoreConfigFile=$config") $checkout
-    if ((Get-Item -LiteralPath "$feed/Skan.$version.nupkg").Length -eq 0) { throw 'Empty Skan package.' }
-
     $run = @('run', '--project', "$PSScriptRoot/DocumentCheck.csproj", '-c', 'Release',
         '--no-launch-profile', '--artifacts-path', "$work/build", "--property:RestoreConfigFile=$config",
         "--property:ZiarnoTargetFrameworks=$target")
     if ($package) { $run += "--property:ZiarnoPackageVersion=$package" }
     if ($PdfPath) { $run += @('--', $PdfPath) }
-    Invoke-DocumentCheckCommand dotnet $run
+    Invoke-DocumentCheck $run
 }
 finally {
     $resolved = Get-Item -LiteralPath $work -Force

@@ -46,7 +46,7 @@ The amount matches despite the different notation. The verifier flags the deadli
 | Read it back | [Skan](https://github.com/DamianTarnowski/skan) | Page text, location of the deadline and the embedded image |
 | Verify the answer | [Ziarno](docs/verification.md) | Two claims with page references, then separate warnings for an altered deadline and currency |
 
-The three preview libraries are dependencies of this example only. You can use any document reader that returns text.
+The [two-column example](samples/DocumentCheck/README.md#when-the-right-amount-belongs-to-the-wrong-service) shows how to catch swapped amounts by checking the service named in the question. Kadr, Druk and Skan are dependencies of this example only. You can use any document reader that returns text.
 
 ## Try a budget without a key
 

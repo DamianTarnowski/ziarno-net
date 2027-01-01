@@ -4,7 +4,7 @@ A print order gives the customer 14 days to pay EUR 1,230. The sample writes the
 
 ## Run from the repository root
 
-Use the .NET 11 SDK and Git. Setup needs access to GitHub and NuGet. The program itself runs offline. On Linux or macOS, use a POSIX shell.
+Use the .NET 11 SDK. Setup needs access to GitHub Releases and NuGet. The program itself runs offline. On Linux or macOS, use a POSIX shell with `curl` and either `sha256sum` or `shasum`.
 
 ```sh
 sh samples/DocumentCheck/run.sh
@@ -26,9 +26,9 @@ sh samples/DocumentCheck/run.sh "$PWD/order.pdf"
 pwsh -NoProfile -File samples/DocumentCheck/run.ps1 .\order.pdf
 ```
 
-Both scripts verify the [Skan tag](https://github.com/DamianTarnowski/skan/tree/v0.1.0-preview.2) against commit `6ec6cd41ee05675de5b42842002256ea17acc0be` before checkout. They run `dotnet pack src/Skan/Skan.csproj -c Release` there and restore `Skan` from the resulting package. A temporary NuGet configuration maps that ID to the local feed. The scripts remove the checkout, feed, package cache and build outputs on exit. They leave your NuGet settings and any existing PDF untouched.
+Both scripts download `Skan.1.0.0.nupkg` from the [Skan 1.0.0 release](https://github.com/DamianTarnowski/skan/releases/tag/v1.0.0). Before restore they compare its SHA-256 with `dd3d38e40dc1c6d134e0e645bb220dad7e5530007840dd97c634f42070c16d3d`. A mismatch stops the run. Only Skan comes from this temporary feed. The scripts remove the feed, package cache and build outputs on exit and leave your NuGet settings unchanged.
 
-The default target is .NET 11. To use the .NET 10 runtime, keep the .NET 11 SDK for packing Skan and set `ZiarnoTargetFrameworks=net10.0` in the script's environment. You can also set `ZiarnoPackageVersion` to an exact version available on NuGet (1.0.0 or later) to replace the project reference with a package.
+The default target is .NET 11. To use the .NET 10 runtime, set `ZiarnoTargetFrameworks=net10.0` in the script's environment. The scripts use the Ziarno project when run in this repository. For a standalone copy they request Ziarno 1.0.0 from NuGet. Set `ZiarnoPackageVersion` to request an exact package version explicitly.
 
 ```sh
 ZiarnoTargetFrameworks=net10.0 sh samples/DocumentCheck/run.sh
@@ -42,19 +42,28 @@ ZiarnoTargetFrameworks=net10.0 sh samples/DocumentCheck/run.sh
 | Original order | Two claims supported on page 1 |
 | Replace 14 days with 7 days | Only the deadline is flagged |
 | Replace EUR with USD | Only the amount with the wrong currency is flagged |
+| Two columns | The whole page accepts the swapped amounts. Each service column flags its own incorrect amount. |
 
 The program returns zero when all checks pass. An unexpected result or a failure to create the requested file produces a nonzero exit code.
 
-[Program.cs](Program.cs) starts with a small RGB drawing. [Kadr](https://www.nuget.org/packages/Kadr/0.1.0-preview.6) resizes it and encodes a PNG. [Druk](https://www.nuget.org/packages/Druk/0.2.0-preview.4) embeds it alongside the order text using [Liberation Sans](https://www.nuget.org/packages/Druk.Fonts.Liberation/0.2.0-preview.4). Skan reads the PDF bytes, locates the payment term and extracts the image. Kadr inspects the recovered image header.
+[Program.cs](Program.cs) starts with a small RGB drawing. [Kadr 1.0.0](https://www.nuget.org/packages/Kadr/1.0.0) resizes it and encodes a PNG. [Druk](https://www.nuget.org/packages/Druk/0.2.0-preview.4) embeds it alongside the order text using [Liberation Sans](https://www.nuget.org/packages/Druk.Fonts.Liberation/0.2.0-preview.4). Skan reads the PDF bytes, locates the payment term and extracts the image. Kadr inspects the recovered image header.
 
 Only the text recovered by Skan goes into `AnswerVerifier.VerifyPages` as evidence. The checks require two recognized claims because `AllSupported` is also true when nothing was checked. Matching both values cannot prove the whole statement is correct. For example, two amounts could trade places. See [what the verifier checks](../../docs/verification.md).
 
-## Use an existing package feed
+## Run using only NuGet.org
 
-If your feeds already supply the pinned packages, you can skip the script.
+Once NuGet.org offers both Skan 1.0.0 and Ziarno 1.0.0, you can skip the scripts. This command restores all five packages from NuGet.org.
 
 ```sh
-dotnet run --project samples/DocumentCheck -c Release
+dotnet run --project samples/DocumentCheck -c Release --property:ZiarnoPackageVersion=1.0.0 --property:RestoreSources=https://api.nuget.org/v3/index.json
 ```
 
-Add `--property:ZiarnoTargetFrameworks=net10.0` to select .NET 10. To test a Ziarno package from your own feed, pass `--property:ZiarnoPackageVersion=1.0.0` with the version you have. The sample stays outside the main solution so its document and image dependencies are optional.
+Add `--property:ZiarnoTargetFrameworks=net10.0` to select .NET 10. For a standalone copy, run the command from its folder with `--project DocumentCheck.csproj`. The sample stays outside the main solution so its document and image dependencies are optional.
+
+## When the right amount belongs to the wrong service
+
+A second PDF breaks down the same order. Printing costs EUR 680 and delivery costs EUR 550. Both numbers appear on the page, so checking the whole page accepts an answer that swaps them.
+
+[TwoColumns.cs](TwoColumns.cs) uses the service named in the question to select the evidence **before** checking the answer. Skan locates the heading and returns word positions. Using only the delivery column, Ziarno flags EUR 680 and accepts EUR 550. Both checks use the same sequence of words from Skan. Only the scope changes.
+
+This example assumes a known one-page layout with equal columns. It declines to choose a column if the label is missing or repeated, the search is incomplete or a word crosses the middle. An arbitrary PDF needs its own layout rules. The example runs this second check in memory. The optional file path saves the original order confirmation.

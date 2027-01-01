@@ -79,6 +79,11 @@ if (!DetectChange("Changed deadline", "14 days", "7 days") || !DetectChange("Cha
     return Fail("Expected only the changed value to be flagged.");
 }
 
+if (!TwoColumns.Check())
+{
+    return Fail("Expected delivery and printing to have separate supporting amounts.");
+}
+
 if (args.Length == 1)
 {
     try

@@ -25,7 +25,7 @@ This table highlights common workflows. The same policy covers other public memb
 
 ## Scope of the document example
 
-The optional [document example](../samples/DocumentCheck/README.md) has its own pinned preview dependencies. Installing Ziarno adds none of these libraries to an application.
+The optional [document example](../samples/DocumentCheck/README.md) pins its own dependencies, including a preview of Druk. Installing Ziarno adds none of these libraries to an application.
 
 ## Going from 0.3.0 to 1.0.0
 
