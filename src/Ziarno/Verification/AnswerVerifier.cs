@@ -635,6 +635,10 @@ public static partial class AnswerVerifier
                 bool? positive = null;
                 bool Positive() => positive ??= !negative && !MayBeNegativeInAnswer(number);
                 var (currency, withCurrency) = CurrencyOf(masked, number);
+                // A currency following the value rules out matching just the year of a source date.
+                var money = currency != Currencies.None;
+                var priceLabel = money && PriceLabel().IsMatch(Before(masked, withCurrency.Start));
+                var matchYear = year && (!money || (withCurrency.Start < number.Start && !priceLabel));
                 var found = FindNumber(another: false) ?? ShortDate();
                 var (start, text) = (number.Start, number.Text);
                 var otherCurrency = found is null && currency != Currencies.None && FindNumber(another: true) is not null;
@@ -661,7 +665,7 @@ public static partial class AnswerVerifier
                     foreach (var i in scope)
                     {
                         if (sources[i].Find(v => v == number.Value || (number.Alternative is { } alternative && v == alternative),
-                            [(number.Value, number.Value), .. number.Alternative is { } second ? [(second, second)] : Array.Empty<(decimal, decimal)>()], year, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments), number.Percent, currency, another) is { } at)
+                            [(number.Value, number.Value), .. number.Alternative is { } second ? [(second, second)] : Array.Empty<(decimal, decimal)>()], matchYear, negative, Positive, fragments is null ? null : s => Allowed(i, s, fragments), number.Percent, currency, another) is { } at)
                         {
                             return (i, at, false);
                         }
@@ -693,7 +697,9 @@ public static partial class AnswerVerifier
                 // „Składki ZUS (30.11)” gives the date "2026-11-30" of the source.
                 (int Source, Span At, bool Rounded)? ShortDate()
                 {
-                    if (negative || (currency != Currencies.None && withCurrency.Start == number.Start) || ShortDateOf(masked, number) is not { } date)
+                    // A heading such as 'EUR: 30.11' can introduce a date. An amount like '€30.11' cannot.
+                    if (negative || priceLabel || (money && !masked.AsSpan(withCurrency.Start,
+                            number.Start - withCurrency.Start).Contains(':')) || ShortDateOf(masked, number) is not { } date)
                     {
                         return null;
                     }
@@ -1669,7 +1675,10 @@ public static partial class AnswerVerifier
     /// </summary>
     private static bool IsYearLike(string text, NumberToken number) =>
         number.Value is >= 1900 and <= 2100 && !number.Percent && number.Text.Length == 4 && number.Text.All(char.IsDigit)
-        && !UnitAfter().IsMatch(text.AsSpan(number.Start + number.Text.Length))
+        // In 'in 2026 USD rose', USD is the subject of the sentence. See CurrencyOf.
+        && (!UnitAfter().IsMatch(text.AsSpan(number.Start + number.Text.Length))
+            || (YearWordBefore().IsMatch(Before(text, number.Start))
+                && CurrencyNameAfter().IsMatch(text.AsSpan(number.Start + number.Text.Length))))
         && (YearWordAfter().IsMatch(text.AsSpan(number.Start + number.Text.Length))
             || !CurrencyBefore().IsMatch(text.AsSpan(Math.Max(0, number.Start - 40), Math.Min(40, number.Start))));
 

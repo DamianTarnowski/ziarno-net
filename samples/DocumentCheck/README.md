@@ -64,6 +64,6 @@ Add `--property:ZiarnoTargetFrameworks=net10.0` to select .NET 10. For a standal
 
 A second PDF breaks down the same order. Printing costs EUR 680 and delivery costs EUR 550. Both numbers appear on the page, so checking the whole page accepts an answer that swaps them.
 
-[TwoColumns.cs](TwoColumns.cs) uses the service named in the question to select the evidence **before** checking the answer. Skan locates the heading and returns word positions. Using only the delivery column, Ziarno flags EUR 680 and accepts EUR 550. Both checks use the same sequence of words from Skan. Only the scope changes.
+[TwoColumns.cs](TwoColumns.cs) uses the service named in the question to select the evidence **before** checking the answer. Skan locates the heading and returns word positions. The delivery column supports EUR 550 and flags EUR 680. The printing column supports EUR 680 and flags EUR 550. The console shows the delivery result. Both checks use words from the same PDF.
 
 This example assumes a known one-page layout with equal columns. It declines to choose a column if the label is missing or repeated, the search is incomplete or a word crosses the middle. An arbitrary PDF needs its own layout rules. The example runs this second check in memory. The optional file path saves the original order confirmation.

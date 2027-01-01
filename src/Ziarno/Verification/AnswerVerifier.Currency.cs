@@ -71,8 +71,41 @@ public static partial class AnswerVerifier
             return false;
         }
 
-        var line = LineBefore(text, number.Start);
-        return ExchangeRate().IsMatch(line[Math.Max(0, line.Length - 80)..]);
+        var context = LineBefore(text, number.Start);
+        var after = -1;
+        foreach (var label in ExchangeRate().EnumerateMatches(context))
+        {
+            after = label.Index + label.Length;
+        }
+
+        if (after < 0)
+        {
+            return false;
+        }
+
+        // The first decimal is the rate. Only a clear continuation of a quote list
+        // such as 'EUR 4.25, USD 3.98' can keep that role. The quote date does not count.
+        var tail = context[after..];
+        var previous = -1;
+        foreach (var earlier in EarlierRate().EnumerateMatches(tail))
+        {
+            var end = earlier.Index + earlier.Length;
+            if (QuoteDate().IsMatch(tail[..end])) continue;
+
+            if (previous < 0)
+            {
+                var prefix = tail[..earlier.Index];
+                if (!CurrencyWord().IsMatch(prefix) && !QuoteSide().IsMatch(prefix)) return false;
+            }
+            else if (!NextRate().IsMatch(tail[previous..earlier.Index]))
+            {
+                return false;
+            }
+
+            previous = end;
+        }
+
+        return previous < 0 || NextRate().IsMatch(tail[previous..]);
     }
 
     private static ReadOnlySpan<char> LineBefore(string text, int position)
@@ -404,6 +437,23 @@ public static partial class AnswerVerifier
 
     [GeneratedRegex(@"(?<!\p{L})(?:kurs(?:y|u|em|ie|ów)?|(?:exchange|fx|conversion)\s*rates?|nbp)(?!\p{L})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ExchangeRate();
+
+    [GeneratedRegex(@"(?<![\d.,])\d{1,3}[.,]\d+(?!\d|[.,]\d)")]
+    private static partial Regex EarlierRate();
+
+    private const string RateSide = @"(?i:kupno|sprzedaż|bid|ask)";
+
+    [GeneratedRegex(@"(?<!\p{L})" + RateSide + @"\s*:?\s*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex QuoteSide();
+
+    [GeneratedRegex(@"\A\s*(?:" + CurrencyNames + @")?\s*[,;/]\s*(?:" + CurrencyNames + "|" + RateSide + @")\s*:?\s*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex NextRate();
+
+    [GeneratedRegex(@"(?<!\p{L})(?:z|za|dnia|dn\.|na|on|as\s+of|for)\s+(?:\d{1,2}\.\d{2}|\d{1,2}\.(?:19|20)\d{2})\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex QuoteDate();
+
+    [GeneratedRegex(@"(?<!\p{L})(?:koszt|cena|kwota|suma|rata|wadium|opłata|saldo|wartość|razem|do\s+zapłaty|cost|price|amount|total|fee|deposit|balance|charge)[\s*_:=(]*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PriceLabel();
 
     [GeneratedRegex(@"\A\W*(?:rates?|mid|bid|ask)\W*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RateField();

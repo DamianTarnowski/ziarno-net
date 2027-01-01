@@ -31,10 +31,12 @@ For an offline comparison with deliberate changes in English and Polish, [run th
 | Rounded number: `about 1.2 million` | A number that rounds to it: `1,234,567`. A multiplier, a decimal part or an approximation word can allow rounding. Set `AllowRounding` to `false` to disable it. "About" next to a period allows a difference of up to 15% |
 | Percentage: `18.4%` | Also a fraction from a JSON field: `0.184` |
 | Date or time: `4 December 2026`, `9:30` | The same date or time in another notation: `2026-12-04`, `9:30 AM` |
-| Period: `14 days`, `fourteen days` | The same length: `two weeks`, `14-day`. A number in a table, CSV or JSON counts when its header or field name gives the unit: `Term (days)`, `duration_months`. Days are not converted to months |
+| Period: `14 days`, `fourteen days` | The same length: `two weeks`, `14-day`. A number in a table, CSV or JSON counts when its header or field name gives the unit: `Term (days)`, `duration_months`. Exact matches keep calendar months separate from days |
 | Quotation in quotation marks | Words in order in one source. Matching ignores case, line breaks and Markdown formatting. An ellipsis can skip intervening text. |
 
 The default skips most plain integers from 0 to 10 to avoid flagging list numbers. Set `IgnoreSmallIntegers` to `false` to include them. The verifier recognizes many periods written in English or Polish, including short ones such as `7 days`.
+
+For example, `1 month` does not match `30 days`. With rounding enabled, `about 1 month` matches 28 to 33 whole days and sets `Claim.Approximate`. When comparing calendar months with days, the verifier uses an average month of 365.25 / 12 days and a 10% tolerance. Set `AllowRounding` to `false` for exact periods.
 
 ## Quotations and nearby numbers
 
@@ -45,6 +47,10 @@ By default, a number in a sentence with a quotation can match elsewhere in the s
 ## Numbered sources
 
 With the default `RespectCitations` setting, `[1]` refers to the first source, `[2]` to the second, and so on. The verifier uses the valid source numbers in each sentence. Set `RequireValidCitedSource` to `true` to flag claims when the sentence cites sources and **none** of those numbers exist.
+
+`Verify` numbers the entries in `sources`. **`VerifyPages` treats all pages as one source.** A citation such as `[2]` refers to a second source, even when the document has two pages. With `RequireValidCitedSource` enabled, citing only `[2]` will flag the claim in this single document.
+
+Suppose page 1 lists EUR 550 for delivery and page 2 lists EUR 680 for printing. Checking `Delivery costs EUR 680 [1]` against the whole document can match EUR 680 on page 2. `Claim.Page` tells you where the verifier found the value. To check a specific service, first select its page or column from the question. The [two-column example](../samples/DocumentCheck/TwoColumns.cs) demonstrates this for a fixed layout.
 
 Suppose source 1 says `Total 42` and source 2 says `Total 88`. The table shows how each citation affects the claim `Total 42`.
 

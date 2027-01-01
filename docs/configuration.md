@@ -90,7 +90,9 @@ After three failures in a row (`Failover:BreakAfterFailures`) a model moves to t
 
 ## Console programs
 
-The host of a web application reads `appsettings.json` from the project folder. A console program started from another folder does not find it there. Copy the file to the output and set the content root:
+In a new console project, add the `Microsoft.Extensions.Hosting` package and import `Microsoft.Extensions.Hosting` for `Host` and `HostApplicationBuilderSettings`. Import `Microsoft.Extensions.DependencyInjection` for the registration methods. Calling `AddOpenAI` also requires the `Ziarno.OpenAI` package.
+
+The working directory can differ from the project folder. To find `appsettings.json` when you start the process elsewhere, copy it to the output directory and set the content root as shown below.
 
 ```csharp
 var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args, ContentRootPath = AppContext.BaseDirectory });
@@ -102,7 +104,9 @@ var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings {
 </ItemGroup>
 ```
 
-User secrets are read only when the environment is `Development`, so set `DOTNET_ENVIRONMENT`. When Ziarno finds no providers, models or tasks at all, it logs a warning at startup.
+By default, the host loads user secrets in the `Development` environment when the project has a user secrets ID. The [Quickstart](../samples/Quickstart/Program.cs) calls `AddUserSecrets` explicitly and can load them in other environments too.
+
+To check startup without a key, set `Ziarno:FailOnMissingCredentials` to `false` and inspect `ai.ModelStatuses()`. A model missing its provider key reports `NotConfigured`. Checking the status makes no model request. When Ziarno finds no providers, models or tasks at all, it logs a warning at startup.
 
 ## Model changes
 
