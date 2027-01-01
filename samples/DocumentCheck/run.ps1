@@ -69,15 +69,15 @@ try {
         NUGET_PLUGINS_CACHE_PATH = "$work/plugins"
     }
 
-    $expected = 'dd3d38e40dc1c6d134e0e645bb220dad7e5530007840dd97c634f42070c16d3d'
+    $expected = '8e4bfd8595dc36cb6c6ae7ebed0906b2ff319f26bebc942c0f845f3209d3fd07'
     $archive = Join-Path $work 'Skan.nupkg'
-    $uri = 'https://github.com/DamianTarnowski/skan/releases/download/v1.0.0/Skan.1.0.0.nupkg'
+    $uri = 'https://github.com/DamianTarnowski/skan/releases/download/v1.1.0/Skan.1.1.0.nupkg'
     Invoke-WebRequest -Uri $uri -OutFile $archive -TimeoutSec 90
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $expected) {
-        throw 'Skan 1.0.0 failed SHA-256 verification.'
+        throw 'Skan 1.1.0 failed SHA-256 verification.'
     }
     $feed = [IO.Directory]::CreateDirectory("$work/feed").FullName
-    Move-Item -LiteralPath $archive -Destination (Join-Path $feed 'Skan.1.0.0.nupkg')
+    Move-Item -LiteralPath $archive -Destination (Join-Path $feed 'Skan.1.1.0.nupkg')
     $config = Join-Path $work 'NuGet.Config'
     [IO.File]::WriteAllText($config, @'
 <configuration>

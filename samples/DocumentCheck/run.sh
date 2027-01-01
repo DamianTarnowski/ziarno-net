@@ -39,18 +39,18 @@ export DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true MSBUILDDISABLENODEREUSE=1 
 export NUGET_PACKAGES="$work/packages" NUGET_HTTP_CACHE_PATH="$work/http"
 export NUGET_SCRATCH="$work/scratch" NUGET_PLUGINS_CACHE_PATH="$work/plugins"
 
-expected=dd3d38e40dc1c6d134e0e645bb220dad7e5530007840dd97c634f42070c16d3d
+expected=8e4bfd8595dc36cb6c6ae7ebed0906b2ff319f26bebc942c0f845f3209d3fd07
 curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
     --max-time 90 --output "$work/Skan.nupkg" \
-    https://github.com/DamianTarnowski/skan/releases/download/v1.0.0/Skan.1.0.0.nupkg
+    https://github.com/DamianTarnowski/skan/releases/download/v1.1.0/Skan.1.1.0.nupkg
 if command -v sha256sum >/dev/null 2>&1; then
     actual=$(sha256sum < "$work/Skan.nupkg")
 else
     actual=$(shasum -a 256 < "$work/Skan.nupkg")
 fi
-[ "${actual%% *}" = "$expected" ] || fail "Skan 1.0.0 failed SHA-256 verification."
+[ "${actual%% *}" = "$expected" ] || fail "Skan 1.1.0 failed SHA-256 verification."
 mkdir "$work/feed"
-mv "$work/Skan.nupkg" "$work/feed/Skan.1.0.0.nupkg"
+mv "$work/Skan.nupkg" "$work/feed/Skan.1.1.0.nupkg"
 cat > "$work/NuGet.Config" <<'XML'
 <configuration>
   <packageSources>

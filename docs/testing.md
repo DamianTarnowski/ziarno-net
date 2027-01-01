@@ -36,7 +36,16 @@ dotnet run --project samples/AnswerCheck -c Release --no-build -- --measure
 dotnet pack Ziarno.slnx -c Release --no-build -o ../packages
 ```
 
-[DocumentCheck](../samples/DocumentCheck/README.md) is separate from the solution. Its scripts use Kadr 1.0.0, Druk and its Liberation fonts at 1.0.0, and the Skan 1.0.0 release archive. They run the single-page order and the two-column example without an API key.
+[DocumentCheck](../samples/DocumentCheck/README.md) is separate from the solution. Its scripts use Kadr 1.0.1, Druk and its Liberation fonts at 1.1.0, and the Skan 1.1.0 release archive. They run the single-page order and the two-column example without an API key.
+
+[InvoiceCheck](../samples/InvoiceCheck/README.md) and [EvidenceCoverage](../samples/EvidenceCoverage/README.md) use the core library alone. Each prints a table and exits with a nonzero code if any result differs from the expected one. Run them separately from the solution.
+
+```sh
+dotnet run --project samples/InvoiceCheck -c Release
+dotnet run --project samples/EvidenceCoverage -c Release
+```
+
+Add `--property:ZiarnoTargetFrameworks=net10.0` to select .NET 10. To test an installed package in place of the project reference, add `--property:ZiarnoPackageVersion=1.0.0` and use a NuGet source containing that exact version. The source and package runs should print the same table.
 
 ## Continuous integration
 

@@ -73,6 +73,12 @@ For an answer built from tool results, pass `AnswerVerifier.ToolResults(messages
 - **Skipped expressions.** The Polish phrase `jeden rok kalendarzowy` (“one calendar year”) can produce no claim at all.
 - **Meaning.** A changed name, an omitted negation or a wrong unit such as kilograms instead of metres can leave the checked numbers intact.
 
+### Two checks to run separately
+
+A correct number can still be the wrong total. [InvoiceCheck](../samples/InvoiceCheck/README.md) checks whether all inputs are present, adds net and tax, then looks for the total on the amount-due line. An estimate elsewhere on the page passes two of those checks.
+
+A supported sentence can also leave out half the answer. [EvidenceCoverage](../samples/EvidenceCoverage/README.md) starts with two passages selected in advance and reports the first search result that contains each passage. The price can have support even when the reader never saw the payment terms.
+
 ## When a claim is not supported
 
 Use `Claim.Start` to highlight a claim in the answer. A calculated total can be absent from the source even when its components are present. The example below uses the same `using Ziarno.Verification;` directive as the first example.

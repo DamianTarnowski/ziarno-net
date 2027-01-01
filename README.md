@@ -169,7 +169,10 @@ For the two-provider example above, run these commands inside your application p
 
 ## Try it
 
-The budget example works without a provider. The two samples below require the .NET 11 SDK, the .NET 10 runtime and a configured provider. Live model calls can incur charges.
+The budget, document, invoice and evidence examples run without a provider. Use the .NET 11 SDK and install the .NET 10 runtime to try both targets. Quickstart and SafeTools need a configured provider. Live model calls can incur charges.
+
+- **[InvoiceCheck](samples/InvoiceCheck/README.md)** shows how a missing tax amount differs from zero and why an estimate can pass an arithmetic check.
+- **[EvidenceCoverage](samples/EvidenceCoverage/README.md)** checks whether a fixed set of search results includes both the price and the payment terms.
 
 - **[DocumentCheck](samples/DocumentCheck/README.md)** tests a complete order confirmation with Druk, Skan and Kadr.
 - **[CustomProvider](docs/writing-a-provider.md)** registers a gateway and checks its configuration without a network request.

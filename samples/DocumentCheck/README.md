@@ -26,7 +26,7 @@ sh samples/DocumentCheck/run.sh "$PWD/order.pdf"
 pwsh -NoProfile -File samples/DocumentCheck/run.ps1 .\order.pdf
 ```
 
-Both scripts download `Skan.1.0.0.nupkg` from the [Skan 1.0.0 release](https://github.com/DamianTarnowski/skan/releases/tag/v1.0.0). Before restore they compare its SHA-256 with `dd3d38e40dc1c6d134e0e645bb220dad7e5530007840dd97c634f42070c16d3d`. A mismatch stops the run. Only Skan comes from this temporary feed. The scripts remove the feed, package cache and build outputs on exit and leave your NuGet settings unchanged.
+Both scripts download `Skan.1.1.0.nupkg` from the [Skan 1.1.0 release](https://github.com/DamianTarnowski/skan/releases/tag/v1.1.0). Before restore they compare its SHA-256 with `8e4bfd8595dc36cb6c6ae7ebed0906b2ff319f26bebc942c0f845f3209d3fd07`. A mismatch stops the run. Only Skan comes from this temporary feed. The scripts remove the feed, package cache and build outputs on exit and leave your NuGet settings unchanged.
 
 The default target is .NET 11. To use the .NET 10 runtime, set `ZiarnoTargetFrameworks=net10.0` in the script's environment. The scripts use the Ziarno project when run in this repository. For a standalone copy they request Ziarno 1.0.0 from NuGet. Set `ZiarnoPackageVersion` to request an exact package version explicitly.
 
@@ -46,13 +46,13 @@ ZiarnoTargetFrameworks=net10.0 sh samples/DocumentCheck/run.sh
 
 The program returns zero when all checks pass. An unexpected result or a failure to create the requested file produces a nonzero exit code.
 
-[Program.cs](Program.cs) starts with a small RGB drawing. [Kadr 1.0.0](https://www.nuget.org/packages/Kadr/1.0.0) resizes it and encodes a PNG. [Druk](https://www.nuget.org/packages/Druk/1.0.0) embeds it alongside the order text using [Liberation Sans](https://www.nuget.org/packages/Druk.Fonts.Liberation/1.0.0). Skan reads the PDF bytes, locates the payment term and extracts the image. Kadr inspects the recovered image header.
+[Program.cs](Program.cs) starts with a small RGB drawing. [Kadr 1.0.1](https://www.nuget.org/packages/Kadr/1.0.1) resizes it and encodes a PNG. [Druk](https://www.nuget.org/packages/Druk/1.1.0) embeds it alongside the order text using [Liberation Sans](https://www.nuget.org/packages/Druk.Fonts.Liberation/1.1.0). Skan reads the PDF bytes, locates the payment term and extracts the image. Kadr inspects the recovered image header.
 
 Only the text recovered by Skan goes into `AnswerVerifier.VerifyPages` as evidence. The checks require two recognized claims because `AllSupported` is also true when nothing was checked. Matching both values cannot prove the whole statement is correct. For example, two amounts could trade places. See [what the verifier checks](../../docs/verification.md).
 
 ## Run using only NuGet.org
 
-Once NuGet.org offers both Skan 1.0.0 and Ziarno 1.0.0, you can skip the scripts. This command restores all five packages from NuGet.org.
+Once NuGet.org offers both Skan 1.1.0 and Ziarno 1.0.0, you can skip the scripts. This command restores all five packages from NuGet.org.
 
 ```sh
 dotnet run --project samples/DocumentCheck -c Release --property:ZiarnoPackageVersion=1.0.0 --property:RestoreSources=https://api.nuget.org/v3/index.json

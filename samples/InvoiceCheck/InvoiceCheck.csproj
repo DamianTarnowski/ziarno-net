@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework Condition="'$(ZiarnoTargetFrameworks)' == 'net10.0'">net10.0</TargetFramework>
+    <TargetFramework Condition="'$(ZiarnoTargetFrameworks)' != 'net10.0'">net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Ziarno/Ziarno.csproj" Condition="'$(ZiarnoPackageVersion)' == ''" />
+    <PackageReference Include="Ziarno" Version="[$(ZiarnoPackageVersion)]" Condition="'$(ZiarnoPackageVersion)' != ''" />
+  </ItemGroup>
+</Project>
