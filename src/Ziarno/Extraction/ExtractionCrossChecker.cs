@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Numerics;
 using Ziarno.Polish;
+using static Ziarno.Extraction.ExactAmounts;
 
 namespace Ziarno.Extraction;
 
@@ -224,24 +226,21 @@ public sealed class ExtractionCrossChecker<T> where T : class
                     : "The net, VAT or gross amount needed for the arithmetic check is missing."), CrossCheckSeverity.Error, MissingData: true)];
             }
 
-            decimal diff;
-            try
-            {
-                diff = Math.Abs((net.Value + vat.Value) - gross.Value);
-            }
-            catch (OverflowException)
+            var sum = Units(net.Value) + Units(vat.Value);
+            var diff = BigInteger.Abs(sum - Units(gross.Value));
+            if (OutOfRange(sum) || OutOfRange(diff))
             {
                 return [new CrossCheckIssue(name, field, (ZiarnoTexts.Polish
                     ? "Przepełnienie arytmetyczne przy sumowaniu netto i VAT."
                     : "Arithmetic overflow while adding net and VAT."), CrossCheckSeverity.Error)];
             }
 
-            return diff <= tolerance
+            return diff <= Units(tolerance)
                 ? []
                 : [new CrossCheckIssue(name, field,
                     (ZiarnoTexts.Polish
-                            ? string.Create(CultureInfo.InvariantCulture, $"Niezgodność rachunkowa: netto ({net.Value:0.00}) + VAT ({vat.Value:0.00}) = {net.Value + vat.Value:0.00} ≠ brutto ({gross.Value:0.00}), różnica {diff:0.00} > tolerancja {tolerance:0.00}.")
-                            : string.Create(CultureInfo.InvariantCulture, $"Arithmetic mismatch: net ({net.Value:0.00}) + VAT ({vat.Value:0.00}) = {net.Value + vat.Value:0.00} ≠ gross ({gross.Value:0.00}), difference {diff:0.00} > tolerance {tolerance:0.00}.")),
+                            ? $"Niezgodność rachunkowa: netto ({AmountText(net.Value)}) + VAT ({AmountText(vat.Value)}) = {AmountText(sum)} ≠ brutto ({AmountText(gross.Value)}), różnica {AmountText(diff)} > tolerancja {AmountText(tolerance)}."
+                            : $"Arithmetic mismatch: net ({AmountText(net.Value)}) + VAT ({AmountText(vat.Value)}) = {AmountText(sum)} ≠ gross ({AmountText(gross.Value)}), difference {AmountText(diff)} > tolerance {AmountText(tolerance)}."),
                     CrossCheckSeverity.Error)];
         }));
     }
@@ -277,7 +276,7 @@ public sealed class ExtractionCrossChecker<T> where T : class
                     : "The line items or the total amount needed to check the sum are missing."), CrossCheckSeverity.Error, MissingData: true)];
             }
 
-            decimal sum = 0m;
+            var sum = BigInteger.Zero;
             for (var i = 0; i < items.Count; i++)
             {
                 var item = items[i];
@@ -296,11 +295,8 @@ public sealed class ExtractionCrossChecker<T> where T : class
                         : $"The amount of line item {i + 1} is missing."), CrossCheckSeverity.Error, MissingData: true)];
                 }
 
-                try
-                {
-                    sum += amount.Value;
-                }
-                catch (OverflowException)
+                sum += Units(amount.Value);
+                if (OutOfRange(sum))
                 {
                     return [new CrossCheckIssue(name, field, (ZiarnoTexts.Polish
                         ? "Przepełnienie arytmetyczne przy sumowaniu pozycji."
@@ -308,24 +304,20 @@ public sealed class ExtractionCrossChecker<T> where T : class
                 }
             }
 
-            decimal diff;
-            try
-            {
-                diff = Math.Abs(sum - expected.Value);
-            }
-            catch (OverflowException)
+            var diff = BigInteger.Abs(sum - Units(expected.Value));
+            if (OutOfRange(diff))
             {
                 return [new CrossCheckIssue(name, field, (ZiarnoTexts.Polish
                     ? "Przepełnienie arytmetyczne przy porównaniu sumy pozycji z kwotą łączną."
                     : "Arithmetic overflow while comparing the sum of line items with the total amount."), CrossCheckSeverity.Error)];
             }
 
-            return diff <= tolerance
+            return diff <= Units(tolerance)
                 ? []
                 : [new CrossCheckIssue(name, field,
                     (ZiarnoTexts.Polish
-                            ? string.Create(CultureInfo.InvariantCulture, $"Suma {items.Count} pozycji ({sum:0.00}) nie zgadza się z sumą dokumentu ({expected.Value:0.00}), różnica {diff:0.00} > tolerancja {tolerance:0.00}.")
-                            : string.Create(CultureInfo.InvariantCulture, $"The sum of {items.Count} line items ({sum:0.00}) does not match the document total ({expected.Value:0.00}), difference {diff:0.00} > tolerance {tolerance:0.00}.")),
+                            ? string.Create(CultureInfo.InvariantCulture, $"Suma {items.Count} pozycji ({AmountText(sum)}) nie zgadza się z sumą dokumentu ({AmountText(expected.Value)}), różnica {AmountText(diff)} > tolerancja {AmountText(tolerance)}.")
+                            : string.Create(CultureInfo.InvariantCulture, $"The sum of {items.Count} line items ({AmountText(sum)}) does not match the document total ({AmountText(expected.Value)}), difference {AmountText(diff)} > tolerance {AmountText(tolerance)}.")),
                     CrossCheckSeverity.Error)];
         }));
     }

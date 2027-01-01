@@ -2,7 +2,7 @@
 
 Changes in behavior are listed even when no signature changed. See the [1.x compatibility policy](docs/compatibility.md).
 
-## 1.0.0 (2027-01-01)
+## 1.0.0
 
 Upgrade all installed Ziarno packages together. These notes cover the changes since 0.3.0.
 
@@ -13,10 +13,12 @@ Upgrade all installed Ziarno packages together. These notes cover the changes si
 - SQLite usage records and budgets no longer require `ZIARNO031`. Existing files use the same schema.
 - The basic chat and embedding provider contract no longer requires `ZIARNO006`. Optional hooks retain their diagnostics. [Write a provider](docs/writing-a-provider.md).
 - [DocumentCheck](samples/DocumentCheck/README.md) shows how to verify the text of a PDF created with Druk, read with Skan and illustrated with Kadr. These packages are only used by the sample.
-
+- [InvoiceCheck](samples/InvoiceCheck/README.md) shows why missing tax and zero tax need different checks. [EvidenceCoverage](samples/EvidenceCoverage/README.md) measures whether a search returned all required passages.
 - The source generator now [tracks all 16 diagnostic IDs](src/Ziarno.Generators/AnalyzerReleases.Shipped.md), using the existing 0.3.0 diagnostics as the baseline.
 
 ### Changes in behavior
+
+- Net plus VAT and line-item checks now compare exact decimal amounts to the tolerance, even when adding them would round away a discrepancy. Error messages preserve significant fractional digits. Cross-checks report overflow as soon as an exact running total or the final difference exceeds the decimal range.
 
 - **Checking prices near dates and exchange rates.** A date such as `2026-11-30` no longer confirms `2026 dollars` or `€30.11`. After a quoted decimal exchange rate, the verifier checks the currency of the next price, including amounts below 1,000.
 - **Chat reaches the fallback model sooner.** While a healthy fallback is waiting, 429, 5xx and broken connections are retried once instead of three times, and a `Retry-After` above 5 seconds switches at once. The new settings are `Retry:RetriesWithFallback` and `Retry:MaxRetryAfterSecondsWithFallback`. A task with its own `MaxRetries` works as before, and so do speech, images and video. [How retries work](docs/configuration.md#retries)

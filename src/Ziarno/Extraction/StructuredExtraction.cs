@@ -1,5 +1,7 @@
+using System.Numerics;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using static Ziarno.Extraction.ExactAmounts;
 
 namespace Ziarno.Extraction;
 
@@ -300,10 +302,10 @@ public static class ExtractionChecks
                 : "The amount is outside a reasonable range; this is a reading error."))];
         }
 
-        return Math.Abs(n + (vat ?? 0) - g) > tolerance
+        return BigInteger.Abs(Units(n) + Units(vat ?? 0) - Units(g)) > Units(tolerance)
             ? [new ExtractionIssue(field, (ZiarnoTexts.Polish
-                ? FormattableString.Invariant($"Netto {n:0.00} + VAT {vat ?? 0:0.00} ≠ brutto {g:0.00}.")
-                : FormattableString.Invariant($"Net {n:0.00} + VAT {vat ?? 0:0.00} ≠ gross {g:0.00}.")))]
+                ? $"Netto {AmountText(n)} + VAT {AmountText(vat ?? 0)} ≠ brutto {AmountText(g)}."
+                : $"Net {AmountText(n)} + VAT {AmountText(vat ?? 0)} ≠ gross {AmountText(g)}."))]
             : [];
     }
 
