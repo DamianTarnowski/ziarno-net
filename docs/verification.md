@@ -8,49 +8,68 @@ using Ziarno.Verification;
 string[] sources = ["Payment is due within 14 days of delivery. Total: EUR 1,230.00."];
 var check = AnswerVerifier.Verify("You have 7 days to pay EUR 1,230.", sources);
 
-Console.WriteLine(check.AllSupported);   // False
+Console.WriteLine(!check.NothingChecked && check.AllSupported);   // False
 Console.WriteLine(check.Describe());     // 1 of 2 claims are not supported by the sources: 7 days.
 ```
 
-The [AnswerCheck sample](../samples/AnswerCheck/README.md) runs five answers offline.
+The amount matches. The deadline is the only unsupported claim. The [AnswerCheck sample](../samples/AnswerCheck/README.md) runs five answers offline.
+
+For an offline comparison with deliberate changes in English and Polish, [run the 24-pair check](../samples/AnswerCheck/README.md#measure-missed-edits).
+
+## Read the result
+
+1. Check `NothingChecked` first. If true, the verifier found no claims to check. `AllSupported` is also true in this case.
+2. If `Unsupported` contains claims, compare each flagged value or quotation with the source.
+3. If at least one claim was checked and `AllSupported` is true, each checked claim matched a source. Inspect `Claim.Approximate` to identify approximate matches. A match alone cannot establish that the answer used a value correctly.
 
 ## What is compared
 
 | In the answer | Accepted in the source |
 |---|---|
 | Amount or other number: `1,230` | The same value in another notation: `1230.00`, `1 230,00`. A lost or added minus sign is reported unless a word such as "loss" or "owe" explains it |
-| Currency of an amount: `EUR 1,230` | The same currency: `1,230.00 €`, or a column, field or heading that names it. If the source does not show the currency of that amount, any currency it mentions is accepted. If it mentions none, the number alone is enough |
-| Rounded number: `about 1.2 million` | A number that rounds to it: `1,234,567`. Without "about" or "million" the number must match exactly. "About" next to a period allows a difference of up to 15% |
+| Currency of an amount: `EUR 1,230` | The same currency: `1,230.00 €`, or a column, field or heading that names it. If the source does not show the currency of that amount, any currency mentioned in the source is accepted. If the source mentions none, the number alone is enough |
+| Rounded number: `about 1.2 million` | A number that rounds to it: `1,234,567`. A multiplier, a decimal part or an approximation word can allow rounding. Set `AllowRounding` to `false` to disable it. "About" next to a period allows a difference of up to 15% |
 | Percentage: `18.4%` | Also a fraction from a JSON field: `0.184` |
 | Date or time: `4 December 2026`, `9:30` | The same date or time in another notation: `2026-12-04`, `9:30 AM` |
 | Period: `14 days`, `fourteen days` | The same length: `two weeks`, `14-day`. A number in a table, CSV or JSON counts when its header or field name gives the unit: `Term (days)`, `duration_months`. Days are not converted to months |
-| Quotation in quotation marks | The same words in the same order. Letter case, line breaks and Markdown marks do not matter |
+| Quotation in quotation marks | Words in order in one source. Matching ignores case, line breaks and Markdown formatting. An ellipsis can skip intervening text. |
 
-Whole numbers up to 10 are skipped unless they are a period, because list numbers and phrases such as "2 options" would cause many false alarms. Set `IgnoreSmallIntegers` to `false` to check them too. Number and period words are recognized in English and Polish.
+The default skips most plain integers from 0 to 10 to avoid flagging list numbers. Set `IgnoreSmallIntegers` to `false` to include them. The verifier recognizes many periods written in English or Polish, including short ones such as `7 days`.
+
+## Quotations and nearby numbers
+
+Quoted text needs at least three letters to count as a quotation. A quotation of up to four words can match an inflected form. For example, Polish `informację handlową` can match `informacja handlowa`. Such a match sets `Claim.Approximate` to `true`.
+
+By default, a number in a sentence with a quotation can match elsewhere in the sources considered for that sentence. Set `NumbersInQuotedFragment` to `true` to require a match inside a source passage located for a quotation in that sentence. An inflected match alone provides no such passage.
 
 ## Numbered sources
 
-If the answer refers to its sources as `[1]` and `[2]`, a sentence is checked only against the sources it cites. The numbers follow the order of the list. `RequireValidCitedSource` also reports a claim whose citation points to a source that does not exist.
+With the default `RespectCitations` setting, `[1]` refers to the first source, `[2]` to the second, and so on. The verifier uses the valid source numbers in each sentence. Set `RequireValidCitedSource` to `true` to flag claims when the sentence cites sources and **none** of those numbers exist.
+
+Suppose source 1 says `Total 42` and source 2 says `Total 88`. The table shows how each citation affects the claim `Total 42`.
+
+| Citation | Default | `RequireValidCitedSource = true` |
+|---|---|---|
+| None | Supported | Supported |
+| `[1]` | Supported | Supported |
+| `[2]` | Unsupported | Unsupported |
+| `[9]` | Supported, checks all sources | Unsupported |
+| `[1] [9]` | Supported | Supported |
+
+Both settings allow uncited sentences. A valid citation can coexist with an invalid one.
 
 For an answer built from tool results, pass `AnswerVerifier.ToolResults(messages)` as the sources. For a document with pages, `VerifyPages` also says on which page each claim was found.
 
 ## What it does not catch
 
-The check answers one question: does this value or quotation occur in the source? It does not read the sentence. These errors pass:
-
-- The right number in the wrong role, for example rent and deposit exchanged, when both amounts are in the source.
-- A wrong unit next to a correct number, except for units of time and currencies.
-- A wrong currency when the source does not say what its amounts are in.
-- A wrong name, or a missing "not".
-- An answer without numbers and quotations. `AllSupported` is then `true`, and `NothingChecked` tells you that nothing was confirmed.
-
-Use it to stop answers with invented values, not as proof that an answer is correct.
+- **Swapped roles.** If the source lists EUR 950 in rent and EUR 650 as a deposit, the same amounts in reverse roles can pass.
+- **Missing context.** The source `7` alone can support `Termin to 7 dni` (“The deadline is 7 days”). A bare amount can also match a currency the source never specifies.
+- **Skipped expressions.** The Polish phrase `jeden rok kalendarzowy` (“one calendar year”) can produce no claim at all.
+- **Meaning.** A changed name, an omitted negation or a wrong unit such as kilograms instead of metres can leave the checked numbers intact.
 
 ## When a claim is not supported
 
-`check.Unsupported` lists the claims with their position in the answer, so that you can highlight them. The application decides what happens next: show the answer with a warning, ask the model again with the list of unsupported claims, or send it to a person.
-
-A model often adds or subtracts numbers from the source. Its result is not in the source, so it is reported, but the claim then has a `Calculation`:
+Use `Claim.Start` to highlight a claim in the answer. A calculated total can be absent from the source even when its components are present. The example below uses the same `using Ziarno.Verification;` directive as the first example.
 
 ```csharp
 var sum = AnswerVerifier.Verify(
@@ -59,6 +78,8 @@ var sum = AnswerVerifier.Verify(
 Console.WriteLine(sum.Unsupported.Single().Calculation);   // 9,400 + 1,250
 ```
 
-Sums, differences, shares and percentage changes are recognized, and their sign and currency have to match. The numbers used must be in the source, and either in the answer too or together in one row of the source. The code does not know whether the model used the right ones, so show the calculation to the reader instead of treating the number as confirmed. We tried this on 336 answers of three models to questions about 20 invented documents. 77 of the 98 reported numbers got a calculation, and so did 32 of 4,072 numbers that we had changed on purpose.
+The total remains unsupported. `Calculation` suggests how the model could have obtained it. The verifier checks signs and currencies when looking for sums, differences, shares and percentage changes. The operands must appear in the source and either appear in the answer too or share a source row.
+
+Show the calculation for review. In a study of 336 answers from three models about 20 invented documents, the verifier found a calculation for 77 of 98 flagged numbers. It also found one for 32 of 4,072 deliberately altered numbers.
 
 If the check is wrong in your documents, please [report it](https://github.com/DamianTarnowski/ziarno-net/issues) with the sentence and the fragment of the source, with names and amounts changed.

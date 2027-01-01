@@ -1,26 +1,21 @@
 # Roadmap
 
-This is the current intention, not a promise. The order may change with what users report.
+The [eight packages](README.md#packages) share one version. The [compatibility policy](docs/compatibility.md) describes the 1.x boundary and the [upgrade guide](docs/upgrading.md) covers the transition from 0.3.0.
 
-## Available now
+## What to try in 1.0
 
-The [eight public packages](README.md#packages) support .NET 10 and .NET 11. Two of them keep [usage records and budgets in PostgreSQL or SQLite](docs/databases.md). The [upgrade guide](docs/upgrading.md) covers changes to budgets, tools, drafts and voice in 0.3.0. The [budget sample](samples/Budget/README.md) runs offline.
+- [Check an answer](docs/verification.md) against documents or tool results. The [24 text pairs](samples/AnswerCheck/README.md#measure-missed-edits) expose both detections and misses.
+- [Create and read an order confirmation](samples/DocumentCheck/README.md) using Druk, Kadr and Skan. The libraries belong to the example and can be replaced independently.
+- [Write a provider](docs/writing-a-provider.md) with the stable chat and embedding interfaces. Additional provider hooks are [opt-in](docs/experimental-apis.md).
+- [Record usage and apply spending limits](docs/databases.md) in a SQLite file or PostgreSQL.
 
-## Next
+## What would change the next release
 
-- Checking answers in code: whether the numbers, dates, periods and quotations in an answer are in the documents it was based on. The first part is `AnswerVerifier`. What comes next depends on reports of [wrong alarms and missed errors](https://github.com/DamianTarnowski/ziarno-net/issues).
-- A public set of answers with known errors, so that anyone can measure how often the check is wrong
+1. **Evidence for the right claim.** Finding an amount in the wrong paragraph can let a mistake through. A useful [issue](https://github.com/DamianTarnowski/ziarno-net/issues) includes a short source, an answer, the result and the expected result. Replace private values first. Tests should include correct claims that must still pass.
+2. **Document workflows.** Check whether page and quotation positions survive extraction in tables, forms and multi-column text. Keep document parsing out of the core package.
+3. **Provider authentication.** Vertex supports credential files and an application-owned token source. For Cloud Run, GKE and workload identity federation, use [the application source](docs/providers.md#google) today. Native handling of additional credential types needs separate tests in the relevant environments.
+4. **Experimental features.** Review each [opt-in area](docs/experimental-apis.md) against applications that use it. Changing a diagnostic or promoting a contract requires an upgrade note and a compatibility check.
 
-Document retrieval and small decision models are not planned for this repository at the moment. Good libraries for both already exist.
+## Outside the current scope
 
-## Before 1.0
-
-- Review of the public API with feedback from people who did not write it
-- A decision for each [experimental area](docs/experimental-apis.md): stabilize it, move it to its own package or remove it
-- A guide for writing a provider
-- Google credentials from the metadata server and workload identity federation
-
-## Not planned
-
-- An agent framework with roles, graphs and planning. Ziarno can keep one [run with tools](docs/experimental-apis.md) alive across a restart. Larger workflows belong to your application or to a framework built for them.
-- Wrappers around vendor SDKs.
+Applications choose how to retrieve documents, orchestrate agents and approve writes. Provider packages speak HTTP directly. The document sample does not make retrieval, a document store or a provider SDK a prerequisite for using Ziarno.

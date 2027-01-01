@@ -3,7 +3,7 @@
 `InMemoryLlmBudget` forgets everything at a restart and counts inside one process. Two packages keep the same numbers in a database, with a record of every model call next to them. Install the one you need next to the core, in the same version:
 
 ```sh
-dotnet add package Ziarno.Usage.PostgreSql --version 0.3.1
+dotnet add package Ziarno.Usage.PostgreSql --version 1.0.0
 ```
 
 | | `Ziarno.Usage.Sqlite` | `Ziarno.Usage.PostgreSql` |
@@ -12,7 +12,7 @@ dotnet add package Ziarno.Usage.PostgreSql --version 0.3.1
 | Records | Written during the call, into a file | Written in the background, in batches |
 | When the database is away | The call to the budget fails | Settlements and records wait in memory and are written when it returns |
 | Reports | By tenant, model and day | The same, and by user, role, team, function and data class |
-| Status | [Experimental](experimental-apis.md), `ZIARNO031` | The reports by user, role, team, function and data class are experimental, `ZIARNO006` |
+| Status | Stable since 1.0 | The reports by user, role, team, function and data class are experimental, `ZIARNO006` |
 
 A record has the tenant, user, task, model, numbers of tokens, cost, duration and result of a call. It has no prompt and no answer.
 
@@ -87,7 +87,7 @@ await app.Services.GetRequiredService<SqliteUsageSink>().EnsureCreatedAsync();
 await app.Services.GetRequiredService<SqliteLlmBudget>().EnsureCreatedAsync();
 ```
 
-Add `ZIARNO031` to `NoWarn`. Both can share one file, and several processes on one machine can use it. Keep the file on a local disk: SQLite locks do not work reliably on network shares. Read the costs with `GetTotalsAsync`, `ByTenantAsync`, `ByModelAsync`, `ByDayAsync` and `SpentAsync`.
+Both can share one file, and several processes on one machine can use it. Keep the file on a local disk: SQLite locks do not work reliably on network shares. Read the costs with `GetTotalsAsync`, `ByTenantAsync`, `ByModelAsync`, `ByDayAsync` and `SpentAsync`.
 
 ## Delete a user
 

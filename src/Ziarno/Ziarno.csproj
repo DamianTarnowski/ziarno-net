@@ -1,12 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Core of Ziarno, an LLM layer on Microsoft.Extensions.AI: tasks routed to models from configuration (validated at startup), cost and usage records, retries, failover between providers, budgets, tools with write modes, structured extraction, conversation compaction, token counting, batches, and routing for voice, speech and images.</Description>
-    <PackageTags>$(PackageTags);failover;routing;cost-tracking;budgets;openai;azure-openai;gemini;anthropic;ollama</PackageTags>
+    <Description>Check numbers, deadlines, currencies and quotations against source text in .NET without calling a model. Route chat and embedding tasks through Microsoft.Extensions.AI with fallback providers, cost tracking, budgets, tools and structured extraction.</Description>
+    <PackageTags>$(PackageTags);answer-verification;citations;failover;routing;cost-tracking;budgets;openai;azure-openai;gemini;anthropic;ollama</PackageTags>
     <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
     <!-- Live voice builds on the realtime abstractions of Microsoft.Extensions.AI, which are marked as experimental. -->
     <NoWarn>$(NoWarn);MEAI001</NoWarn>
-    <!-- Young areas and the provider contract are marked [Experimental] (see ZiarnoDiagnostics). The compiler reports them inside
+    <!-- Optional provider extensions and other opt-in areas are marked [Experimental] (see ZiarnoDiagnostics). The compiler reports them inside
          the declaring assembly too, so only the identifiers used here are listed. -->
     <NoWarn>$(NoWarn);ZIARNO006;ZIARNO008;ZIARNO009;ZIARNO010;ZIARNO012;ZIARNO013;ZIARNO017;ZIARNO018;ZIARNO019;ZIARNO026;ZIARNO033</NoWarn>
   </PropertyGroup>

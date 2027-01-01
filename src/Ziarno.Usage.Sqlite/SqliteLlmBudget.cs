@@ -9,7 +9,6 @@ using Ziarno.Budgets;
 namespace Ziarno.Usage.Sqlite;
 
 /// <summary>Settings of a budget kept in a SQLite file. Everything that uses the file must have the same currency and time zone.</summary>
-[Experimental(ZiarnoDiagnostics.UsageSqlite)]
 public sealed class SqliteBudgetOptions
 {
     public required string FilePath { get; init; }
@@ -42,7 +41,6 @@ public sealed class SqliteBudgetOptions
 /// stores the reservation. Amounts are stored as decimal text and summed in decimal. A reservation is settled once, also after it has expired.
 /// Call <see cref="EnsureCreatedAsync"/> when the application starts.
 /// </summary>
-[Experimental(ZiarnoDiagnostics.UsageSqlite)]
 public sealed class SqliteLlmBudget : ILlmBudget
 {
     private const string HandlePrefix = "sq1:";

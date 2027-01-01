@@ -1,5 +1,4 @@
 using System.Collections.Frozen;
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -8,7 +7,6 @@ using Microsoft.Data.Sqlite;
 namespace Ziarno.Usage.Sqlite;
 
 /// <summary>Settings of the usage records kept in a SQLite file.</summary>
-[Experimental(ZiarnoDiagnostics.UsageSqlite)]
 public sealed class SqliteUsageOptions
 {
     public required string FilePath { get; init; }
@@ -18,7 +16,6 @@ public sealed class SqliteUsageOptions
 }
 
 /// <summary>Usage of one tenant in a period.</summary>
-[Experimental(ZiarnoDiagnostics.UsageSqlite)]
 public sealed record SqliteUsageTotals
 {
     public required long Records { get; init; }
@@ -33,7 +30,6 @@ public sealed record SqliteUsageTotals
 /// One group of usage records (the key is a tenant, "model / task" or a UTC day): calls, failures, interrupted calls (<c>abandoned</c>),
 /// tokens with cache, reasoning and audio, and exact <see cref="decimal"/> costs, separately for each currency.
 /// </summary>
-[Experimental(ZiarnoDiagnostics.UsageSqlite)]
 public sealed record SqliteUsageBreakdown
 {
     public required string Key { get; init; }
@@ -70,7 +66,6 @@ public sealed record SqliteUsageBreakdown
 /// Writes usage records to a local SQLite file. Costs are summed in decimal, separately for each currency. The methods do their file work on
 /// the calling thread. Call <see cref="EnsureCreatedAsync"/> when the application starts.
 /// </summary>
-[Experimental(ZiarnoDiagnostics.UsageSqlite)]
 public sealed class SqliteUsageSink : ILlmUsageSink
 {
     /// <summary>

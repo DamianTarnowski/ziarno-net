@@ -20,8 +20,8 @@
     <IncludeSymbols>false</IncludeSymbols>
     <DevelopmentDependency>true</DevelopmentDependency>
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
-    <!-- RS2008: analyzer release tracking is not used while the generator is experimental. NU5128: the package has no lib/ folder. -->
-    <NoWarn>$(NoWarn);RS2008;NU5128</NoWarn>
+    <!-- NU5128: the package contains an analyzer and has no lib/ folder. -->
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -34,6 +34,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
+    <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
     <InternalsVisibleTo Include="Ziarno.Tests" />
   </ItemGroup>
 

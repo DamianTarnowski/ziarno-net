@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Ziarno;
 using Ziarno.Budgets;
@@ -7,7 +6,6 @@ using Ziarno.Usage.Sqlite;
 namespace Microsoft.Extensions.DependencyInjection;
 
 /// <summary>Registers usage records and budgets kept in a SQLite file.</summary>
-[Experimental(ZiarnoDiagnostics.UsageSqlite)]
 public static class ZiarnoUsageSqliteServiceCollectionExtensions
 {
     /// <summary>Writes every model call to a SQLite file. Create the tables at startup with <see cref="SqliteUsageSink.EnsureCreatedAsync"/>.</summary>

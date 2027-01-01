@@ -1120,7 +1120,7 @@ public sealed class RetryOptions
     /// How many times chat retries 429, 5xx or a broken connection on the same model while a healthy fallback model is waiting.
     /// 1 by default: a short disturbance passes at the first retry, and a longer outage does not hold the user for 1 + 2 + 4 s.
     /// A fallback that is itself skipped after errors does not count. <see cref="TaskOptions.MaxRetries"/> of the task takes precedence.
-    /// For the behavior before 0.3.1 set it equal to <see cref="MaxRetries"/> and raise <see cref="MaxRetryAfterSecondsWithFallback"/>.
+    /// For the behavior before 1.0.0 set it equal to <see cref="MaxRetries"/> and raise <see cref="MaxRetryAfterSecondsWithFallback"/>.
     /// </summary>
     public int RetriesWithFallback { get; set; } = 1;
 

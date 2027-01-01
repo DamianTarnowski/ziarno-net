@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Ziarno.Audit;
@@ -1781,6 +1782,50 @@ public sealed class MaskingBoundariesTests
 [Collection(nameof(TimingSensitiveCollection))]
 public sealed class MaskingTimeTests
 {
+    [Theory]
+    [InlineData(24_000)] // 304 KiB
+    [InlineData(48_000)] // 609 KiB
+    [InlineData(161_320)] // 2 MiB
+    public void Phone_numbers_at_the_end_of_a_large_JSON_array_are_masked(int count)
+    {
+        var amounts = string.Concat(Enumerable.Repeat("123456789.03,", count));
+        var input = "[" + amounts + "\"tel. 601234567, 601 234 567, (22) 123-45-67\"]";
+        var start = Stopwatch.GetTimestamp();
+        var result = PiiMasker.Mask(input, PiiMaskOptions.PersonalData);
+        TestContext.Current.TestOutputHelper?.WriteLine($"{input.Length} characters in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1} ms");
+
+        Assert.Equal(3, result.TotalMatches);
+        Assert.Equal(3, result.CountOf(PiiKind.Phone));
+        var phone = PiiMasker.PhonePlaceholder;
+        Assert.Equal($"[{amounts}\"tel. {phone}, {phone}, {phone}\"]", result.RedactedText);
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("123 456 789,03; ")]
+    public void A_phone_and_an_email_address_after_a_long_run_of_digits_are_masked(string row)
+    {
+        var numbers = row.Length == 1 ? new string(row[0], 2_097_152) : string.Concat(Enumerable.Repeat(row, 2_097_152 / row.Length));
+        var result = PiiMasker.Mask(numbers + " tel. 601234567 12,50 biuro@example.org", PiiMaskOptions.PersonalData);
+
+        Assert.Equal(2, result.TotalMatches);
+        Assert.Equal($"{numbers} tel. {PiiMasker.PhonePlaceholder} 12,50 [email]", result.RedactedText);
+    }
+
+    [Fact]
+    public void Rejecting_a_series_does_not_rescan_every_suffix()
+    {
+        const string number = "601-234-567 ";
+        LinearTime.Check("numbers before a currency", 1600,
+            n => string.Concat(Enumerable.Repeat(number, n)) + "PLN",
+            text =>
+            {
+                var result = PiiMasker.Mask(text, PiiMaskOptions.PersonalData);
+                Assert.Equal(text.Length / number.Length - 1, result.CountOf(PiiKind.Phone));
+                Assert.EndsWith($"{PiiMasker.PhonePlaceholder} 601-234-567 PLN", result.RedactedText, StringComparison.Ordinal);
+            });
+    }
+
     /// <summary>A name that is not a key ("x-passwd=") must not cost a search through the thousands of characters after it.</summary>
     [Theory]
     [InlineData("x-passwd=\\\"")]

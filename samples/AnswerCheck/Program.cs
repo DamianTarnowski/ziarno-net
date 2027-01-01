@@ -1,5 +1,11 @@
 using Ziarno.Verification;
 
+if (args is ["--measure"])
+{
+    CheckSet.Run();
+    return;
+}
+
 // What the application gave the model: two documents and the result of a tool.
 string[] sources =
 [

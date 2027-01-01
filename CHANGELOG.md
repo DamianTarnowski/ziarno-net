@@ -1,19 +1,31 @@
 # Changelog
 
-Changes in behavior are listed even when no signature changed. Before 1.0 a minor version may contain breaking changes.
+Changes in behavior are listed even when no signature changed. See the [1.x compatibility policy](docs/compatibility.md).
 
-## 0.3.1 (2026-12-31)
+## 1.0.0 (2027-01-01)
 
-No signature was removed. Chat now behaves differently during provider outages, GPT-6.2 requests have another shape, and answer checks find more errors. When upgrading, move all installed packages to 0.3.1 together.
+Upgrade all installed Ziarno packages together. These notes cover the changes since 0.3.0.
 
-[Upgrade guide](docs/upgrading.md#coming-from-030) · [Checking answers](docs/verification.md) · [NuGet](https://www.nuget.org/packages/Ziarno/0.3.1) · [Compare v0.3.0 and v0.3.1](https://github.com/DamianTarnowski/ziarno-net/compare/v0.3.0...v0.3.1)
+[Upgrade guide](docs/upgrading.md#coming-from-030) · [Checking answers](docs/verification.md) · [NuGet](https://www.nuget.org/packages/Ziarno/1.0.0) · [Compare v0.3.0 and v1.0.0](https://github.com/DamianTarnowski/ziarno-net/compare/v0.3.0...v1.0.0)
 
-### Before upgrading
+### Public API
+
+- SQLite usage records and budgets no longer require `ZIARNO031`. Existing files use the same schema.
+- The basic chat and embedding provider contract no longer requires `ZIARNO006`. Optional hooks retain their diagnostics. [Write a provider](docs/writing-a-provider.md).
+- [DocumentCheck](samples/DocumentCheck/README.md) shows how to verify the text of a PDF created with Druk, read with Skan and illustrated with Kadr. These packages are only used by the sample.
+
+- The source generator now [tracks all 16 diagnostic IDs](src/Ziarno.Generators/AnalyzerReleases.Shipped.md), using the existing 0.3.0 diagnostics as the baseline.
+
+### Changes in behavior
 
 - **Chat reaches the fallback model sooner.** While a healthy fallback is waiting, 429, 5xx and broken connections are retried once instead of three times, and a `Retry-After` above 5 seconds switches at once. The new settings are `Retry:RetriesWithFallback` and `Retry:MaxRetryAfterSecondsWithFallback`. A task with its own `MaxRetries` works as before, and so do speech, images and video. [How retries work](docs/configuration.md#retries)
 - **Instructions for GPT-6.2 and newer go first.** The API places the `instructions` field after the conversation, out of reach of the prompt cache, and always bills it at the full rate. Ziarno now sends them as the first `developer` message with a cache breakpoint. In a live test with 3,650 tokens of instructions the second conversation cost USD 0.0005, compared with 0.0074 for the field. The first call can cost more because of the cache write. Stored conversations, `previous_response_id` and pinned routes are unchanged. Azure deployments are recognized by a name that starts with the model name, such as `gpt-6.2-sol-eu`.
+- **Masking large numeric inputs.** Phone detection skips positions where a number cannot begin. A list of amounts can be processed without spending the matching timeout on the entire list. Failed masking still stops the operation.
+- **OpenAI startup warnings.** Applications using `gpt-4o-audio`, `gpt-4o-mini-audio`, `gpt-4o-realtime` or `gpt-4o-mini-realtime` receive a warning about the January 20, 2027 [retirement](https://developers.openai.com/api/docs/deprecations). Configuration stays unchanged.
 
 ### Checking answers
+
+- [24 pairs of source and edited text](samples/AnswerCheck/README.md#measure-missed-edits) let you measure new warnings, missed edits, skipped checks and false alarms offline.
 
 - `AnswerVerifier` checks periods together with their unit. An answer that says 14 months where the source says 14 days, or 7 days where the source says 14, is reported as unsupported. Small numbers next to a unit of time are no longer skipped. The text of such a claim includes the unit ("14 days" instead of "14"). [What the check covers](docs/verification.md)
 - `AnswerVerifier` reports a currency that differs from the source, for example EUR 1,230 where the source says 1,230 USD. The source may name the currency next to the amount, in a column header, in a "Currency" column, in a JSON field or once for the whole document. The text of such a claim includes the currency.

@@ -1,23 +1,27 @@
-# Upgrade to Ziarno 0.3.1
+# Upgrade to Ziarno 1.0.0
 
-[NuGet](https://www.nuget.org/packages/Ziarno/0.3.1) · [Source at v0.3.1](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.1) · [Full change list](../CHANGELOG.md#031-2026-12-31)
+[NuGet](https://www.nuget.org/packages/Ziarno/1.0.0) · [Source at v1.0.0](https://github.com/DamianTarnowski/ziarno-net/tree/v1.0.0) · [Full change list](../CHANGELOG.md#100-2027-01-01)
 
 This guide covers the public packages for .NET 10 and .NET 11. Your project should build unchanged. Read the tables for the versions you skip, because some calls behave differently.
 
 ## Keep the packages together
 
-1. Set each Ziarno package your application already uses to `0.3.1`. If you use central package management, edit the existing entries in `Directory.Packages.props`.
+1. Set each Ziarno package your application already uses to `1.0.0`. If you use central package management, edit the existing entries in `Directory.Packages.props`.
 2. Include `Ziarno.Generators` if you use generated tools. Each provider declares an exact dependency on the core. Resolve any `NU1608` warning before running the application.
 3. Restore and rebuild. Run your own checks on each target framework you ship.
 
 For a project with the core and OpenAI provider, run these commands in the application directory. Adjust the package list for [your providers](providers.md).
 
 ```sh
-dotnet add package Ziarno --version 0.3.1 --no-restore
-dotnet add package Ziarno.OpenAI --version 0.3.1 --no-restore
+dotnet add package Ziarno --version 1.0.0 --no-restore
+dotnet add package Ziarno.OpenAI --version 1.0.0 --no-restore
 dotnet restore
 dotnet build --no-restore
 ```
+
+## Stability in 1.x
+
+Read the [compatibility policy](compatibility.md). Remove `ZIARNO031` if you use SQLite and remove `ZIARNO006` if the only reason you suppressed it was to write a basic chat provider. Keep narrowly scoped suppressions for the [remaining opt-in APIs](experimental-apis.md). The SQLite database layout is unchanged from 0.3.0.
 
 ## Coming from 0.3.0
 

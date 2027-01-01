@@ -1,14 +1,14 @@
 # Getting started
 
-This guide builds a small web service with Ziarno 0.3.1 and the .NET 10 or .NET 11 SDK. Use an OpenAI API key for the live request. You can also [check startup without a key](#check-startup-without-a-key) or [run a budget offline](../samples/Budget/README.md). Already on 0.2.x? [Upgrade all installed packages together](upgrading.md).
+This guide builds a small web service with Ziarno 1.0.0 and the .NET 10 or .NET 11 SDK. Use an OpenAI API key for the live request. You can also [check startup without a key](#check-startup-without-a-key) or [run a budget offline](../samples/Budget/README.md). Already on 0.2.x? [Upgrade all installed packages together](upgrading.md).
 
 ## Create the project
 
 ```sh
 dotnet new web -o AskService
 cd AskService
-dotnet add package Ziarno --version 0.3.1
-dotnet add package Ziarno.OpenAI --version 0.3.1
+dotnet add package Ziarno --version 1.0.0
+dotnet add package Ziarno.OpenAI --version 1.0.0
 ```
 
 For the live request, store the key in development user secrets. Skip these two commands for the startup check.

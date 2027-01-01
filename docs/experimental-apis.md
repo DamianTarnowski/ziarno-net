@@ -8,11 +8,13 @@ Some areas are marked with `[Experimental]`. The compiler reports an error with 
 </PropertyGroup>
 ```
 
-Experimental does not mean untested. It means that names and signatures may change in any version, also in a patch.
+The [1.x compatibility policy](compatibility.md) covers the stable API. The following areas remain opt-in for 1.0. A minor release may change their signatures. Check the changelog for the identifier you use. Keep the suppression as close as possible to that code.
+
+The [chat provider contract](writing-a-provider.md) and [SQLite usage records and budgets](databases.md#sqlite) are stable in 1.0. Remove `ZIARNO031` from your suppressions. The core provider methods no longer need `ZIARNO006`. Optional provider hooks still carry their own diagnostics.
 
 | Identifier | Area |
 |---|---|
-| `ZIARNO006` | Writing your own provider: everything in `Ziarno.Providers`, `IZiarnoProvider` included. Also building blocks for a store, the integration with a LiteLLM gateway, and a few smaller types such as `CompositeLlmBudget` [reversible pseudonymization](data-masking.md#restore-a-value-for-the-same-user) and usage reports by user, role, team, function or data class in PostgreSQL |
+| `ZIARNO006` | Optional provider hooks for batch, speech, moderation, images, token counting and realtime. Also transport helpers, custom store primitives, LiteLLM integration, `CompositeLlmBudget`, [reversible pseudonymization](data-masking.md#restore-a-value-for-the-same-user) and PostgreSQL reports by user, role, team, function or data class |
 | `ZIARNO008` | Evidence of AI operations: `Ziarno.Audit`, `Ziarno.Evidence` |
 | `ZIARNO009` | Durable journal of tool executions |
 | `ZIARNO010` | Drafts of writes that wait for approval outside the conversation |
@@ -28,7 +30,6 @@ Experimental does not mean untested. It means that names and signatures may chan
 | `ZIARNO027` | Recognition of Polish names of people and organizations in text |
 | `ZIARNO028` | Checking the results of a batch against the list of its questions before you store them |
 | `ZIARNO030` | Managed identity of Azure App Service instead of an API key for Azure OpenAI |
-| `ZIARNO031` | [Usage records and budgets in a SQLite file](databases.md#sqlite) |
 | `ZIARNO033` | Agent runs that survive a restart |
 
 Numbers missing from the table are reserved.

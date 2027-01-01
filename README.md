@@ -2,20 +2,22 @@
 
 [![CI](https://github.com/DamianTarnowski/ziarno-net/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DamianTarnowski/ziarno-net/actions/workflows/ci.yml)
 
-[Run without a key](#check-an-answer-without-a-key) · [Connect a model](#connect-a-model) · [Packages](#packages) · [Tools](docs/tools.md) · [Documentation](#documentation)
+[Run without a key](#check-an-answer-without-a-key) · [Try a PDF](#check-a-pdf-from-start-to-finish) · [Connect a model](#connect-a-model) · [Packages](#packages) · [Tools](docs/tools.md) · [Documentation](#documentation)
 
-**One named task can use several model providers.** Your .NET application asks for `assistant` or `read-invoice`. Configuration picks the model, fallback order and data residency. Your application sets spending limits. The client in your application is still `IChatClient` from Microsoft.Extensions.AI.
+**Check an AI answer against its sources.** A contract says 14 days. The answer says 7 days. `AnswerVerifier` flags the discrepancy locally in .NET without calling a second model. You can keep your existing chat client.
 
-**Release [0.3.1](https://www.nuget.org/packages/Ziarno/0.3.1)** for .NET 10 and .NET 11 checks the periods in an answer against its sources, reaches the fallback model sooner and keeps instructions for GPT-6.2 in the prompt cache. [Upgrade](docs/upgrading.md) · [Changes](CHANGELOG.md) · [Source at v0.3.1](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.1)
+For applications using Microsoft.Extensions.AI, Ziarno also routes named tasks to providers, handles fallback and tracks spending.
+
+**[Ziarno 1.0.0](https://www.nuget.org/packages/Ziarno/1.0.0)** for .NET 10 and .NET 11 · [Compatibility](docs/compatibility.md) · [Upgrade from 0.3.0](docs/upgrading.md) · [Changelog](CHANGELOG.md)
 
 [Follow a request](docs/architecture.md) · [Task configuration](docs/configuration.md) · [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai)
 
 ## Check an answer without a key
 
-A model reads your contract and answers with confidence. Did it copy the deadline correctly? Save this as `check.cs` in an empty folder. With the .NET 10 SDK or newer, run `dotnet run check.cs`. There is nothing to clone.
+Save this as `check.cs` in an empty folder. With the .NET 10 SDK or newer, run `dotnet run check.cs`. The example uses only the `Ziarno` package.
 
 ```csharp
-#:package Ziarno@0.3.1
+#:package Ziarno@1.0.0
 using Ziarno.Verification;
 
 string[] sources = ["Payment is due within 14 days of delivery. Total: EUR 1,230.00."];
@@ -27,9 +29,24 @@ Console.WriteLine(check.Describe());
 1 of 2 claims are not supported by the sources: 7 days.
 ```
 
-The amount is accepted in another notation. The period is not. The check compares numbers, dates, periods and quotations with the source texts, without calling a model.
+The amount matches despite the different notation. The verifier flags the deadline. Check `NothingChecked` before relying on `AllSupported`. Both are true when the verifier finds no claims to check.
 
 [What it covers and what it misses](docs/verification.md) · [Five answers to run](samples/AnswerCheck/README.md)
+
+[Measure missed edits](samples/AnswerCheck/README.md#measure-missed-edits) with 24 English and Polish text pairs. The report separates false alarms, missed changes and cases where nothing was checked.
+
+## Check a PDF from start to finish
+
+[DocumentCheck](samples/DocumentCheck/README.md) creates an order confirmation and verifies the deadline and currency against the text of the saved page. It also checks that changing either value produces a warning.
+
+| Step | Library | Result |
+|---|---|---|
+| Prepare the logo | [Kadr](https://github.com/DamianTarnowski/kadr) | A resized PNG |
+| Print the order | [Druk](https://github.com/DamianTarnowski/druk) | A single-page PDF with selectable text |
+| Read it back | [Skan](https://github.com/DamianTarnowski/skan) | Page text, location of the deadline and the embedded image |
+| Verify the answer | [Ziarno](docs/verification.md) | Two claims with page references, then separate warnings for an altered deadline and currency |
+
+The three preview libraries are dependencies of this example only. You can use any document reader that returns text.
 
 ## Try a budget without a key
 
@@ -131,14 +148,14 @@ The cost can be unknown. Check for `null` before displaying a total. This exampl
 
 The libraries target .NET 10 and .NET 11. Install the core and the providers you use. Keep the same version across packages. NuGet can report incompatible versions as warning `NU1608`.
 
-- **[Ziarno](https://www.nuget.org/packages/Ziarno/0.3.1)** handles tasks, routing, retries, costs, budgets, tools and structured extraction.
-- **[Ziarno.OpenAI](https://www.nuget.org/packages/Ziarno.OpenAI/0.3.1)** supports OpenAI, Azure OpenAI, compatible chat endpoints and Azure Speech.
-- **[Ziarno.Anthropic](https://www.nuget.org/packages/Ziarno.Anthropic/0.3.1)** supports Anthropic Messages.
-- **[Ziarno.Google](https://www.nuget.org/packages/Ziarno.Google/0.3.1)** supports Gemini on Vertex AI and through the Gemini API.
-- **[Ziarno.Ollama](https://www.nuget.org/packages/Ziarno.Ollama/0.3.1)** supports local Ollama models, whisper.cpp and Piper.
-- **[Ziarno.Generators](https://www.nuget.org/packages/Ziarno.Generators/0.3.1)** generates tools from `[ZiarnoTool]` methods.
-- **[Ziarno.Usage.PostgreSql](https://www.nuget.org/packages/Ziarno.Usage.PostgreSql/0.3.1)** keeps usage records and [budgets shared by several instances](docs/databases.md#postgresql).
-- **[Ziarno.Usage.Sqlite](https://www.nuget.org/packages/Ziarno.Usage.Sqlite/0.3.1)** keeps both [in a file on one machine](docs/databases.md#sqlite). It is experimental.
+- **[Ziarno](https://www.nuget.org/packages/Ziarno/1.0.0)** handles tasks, routing, retries, costs, budgets, tools and structured extraction.
+- **[Ziarno.OpenAI](https://www.nuget.org/packages/Ziarno.OpenAI/1.0.0)** supports OpenAI, Azure OpenAI, compatible chat endpoints and Azure Speech.
+- **[Ziarno.Anthropic](https://www.nuget.org/packages/Ziarno.Anthropic/1.0.0)** supports Anthropic Messages.
+- **[Ziarno.Google](https://www.nuget.org/packages/Ziarno.Google/1.0.0)** supports Gemini on Vertex AI and through the Gemini API.
+- **[Ziarno.Ollama](https://www.nuget.org/packages/Ziarno.Ollama/1.0.0)** supports local Ollama models, whisper.cpp and Piper.
+- **[Ziarno.Generators](https://www.nuget.org/packages/Ziarno.Generators/1.0.0)** generates tools from `[ZiarnoTool]` methods.
+- **[Ziarno.Usage.PostgreSql](https://www.nuget.org/packages/Ziarno.Usage.PostgreSql/1.0.0)** keeps usage records and [budgets shared by several instances](docs/databases.md#postgresql).
+- **[Ziarno.Usage.Sqlite](https://www.nuget.org/packages/Ziarno.Usage.Sqlite/1.0.0)** keeps both [in a file on one machine](docs/databases.md#sqlite).
 
 The seven runtime packages include [debugging support through NuGet symbols and Source Link](docs/testing.md#debug-a-released-package). The generator runs at compile time.
 
@@ -146,14 +163,16 @@ The seven runtime packages include [debugging support through NuGet symbols and 
 
 For the two-provider example above, run these commands inside your application project.
 
-1. `dotnet add package Ziarno --version 0.3.1`
-2. `dotnet add package Ziarno.OpenAI --version 0.3.1`
-3. `dotnet add package Ziarno.Anthropic --version 0.3.1`
+1. `dotnet add package Ziarno --version 1.0.0`
+2. `dotnet add package Ziarno.OpenAI --version 1.0.0`
+3. `dotnet add package Ziarno.Anthropic --version 1.0.0`
 
 ## Try it
 
 The budget example works without a provider. The two samples below require the .NET 11 SDK, the .NET 10 runtime and a configured provider. Live model calls can incur charges.
 
+- **[DocumentCheck](samples/DocumentCheck/README.md)** tests a complete order confirmation with Druk, Skan and Kadr.
+- **[CustomProvider](docs/writing-a-provider.md)** registers a gateway and checks its configuration without a network request.
 - **Quickstart** shows a plain answer, streaming, a typed result and a local-only task. From the repository root, run `cd samples/Quickstart`. Set the key using `dotnet user-secrets set "Ziarno:Providers:openai:ApiKey" "<key>"`, then use `dotnet run`.
 - **SafeTools** demonstrates how a support desk handles tool calls after reading an email. It also builds as a native executable. The tool guide covers write modes and the source generator.
 
@@ -167,7 +186,7 @@ The budget example works without a provider. The two samples below require the .
 
 ## Do you need it?
 
-If your application talks to one model from one place, use the provider's own client or Microsoft.Extensions.AI directly. Ziarno starts to pay off when you have several AI features, more than one provider, users whose spending has to be limited, or tools that change data.
+For a single model, you can use the provider's client or Microsoft.Extensions.AI directly and add `AnswerVerifier` when you need to check answers. Consider routing through Ziarno when you need fallback providers, spending limits or tools that change data.
 
 ## Status
 

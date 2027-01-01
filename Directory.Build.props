@@ -11,11 +11,11 @@
     <Deterministic>true</Deterministic>
     <IsPackable>false</IsPackable>
 
-    <Version>0.3.1</Version>
+    <Version>1.0.0</Version>
     <Authors>Damian Tarnowski</Authors>
     <Company>Damian Tarnowski</Company>
     <Product>Ziarno</Product>
-    <Copyright>Copyright 2026 Damian Tarnowski</Copyright>
+    <Copyright>Copyright 2026–2027 Damian Tarnowski</Copyright>
     <ZiarnoRepositoryUrl>https://github.com/DamianTarnowski/ziarno-net</ZiarnoRepositoryUrl>
     <RepositoryUrl>$(ZiarnoRepositoryUrl)</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
@@ -49,7 +49,7 @@
     <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release' And Exists('$(MSBuildThisFileDirectory).git')">true</ContinuousIntegrationBuild>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>$(ZiarnoRepositoryUrl)/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>$(ZiarnoRepositoryUrl)/blob/v$(Version)/CHANGELOG.md</PackageReleaseNotes>
   </PropertyGroup>
   <ItemGroup Condition="$(_ZiarnoProjectArea.StartsWith('src/'))">
     <None Include="$(MSBuildThisFileDirectory)src/README.md" Pack="true" PackagePath="\" Visible="false" />
@@ -59,6 +59,6 @@
 
   <!-- Young API areas carry [Experimental("ZIARNO0xx")] (docs/experimental-apis.md). Tests exercise them on purpose. -->
   <PropertyGroup Condition="$(_ZiarnoProjectArea.StartsWith('tests/'))">
-    <NoWarn>$(NoWarn);MEAI001;ZIARNO006;ZIARNO008;ZIARNO009;ZIARNO010;ZIARNO012;ZIARNO013;ZIARNO014;ZIARNO015;ZIARNO017;ZIARNO018;ZIARNO019;ZIARNO026;ZIARNO027;ZIARNO031;ZIARNO033</NoWarn>
+    <NoWarn>$(NoWarn);MEAI001;ZIARNO006;ZIARNO008;ZIARNO009;ZIARNO010;ZIARNO012;ZIARNO013;ZIARNO014;ZIARNO015;ZIARNO017;ZIARNO018;ZIARNO019;ZIARNO026;ZIARNO027;ZIARNO033</NoWarn>
   </PropertyGroup>
 </Project>

@@ -70,7 +70,7 @@ In a streamed answer, retries and failover work until the first part of the answ
 
 A timeout is not retried when the task has a fallback, because a silent provider would otherwise cost several timeouts in a row. Change this with `Retry:TimeoutRetriesWithFallback`.
 
-To get the behavior from before 0.3.1, set `Retry:RetriesWithFallback` to 3 and `Retry:MaxRetryAfterSecondsWithFallback` to 60.
+To get the behavior from before 1.0.0, set `Retry:RetriesWithFallback` to 3 and `Retry:MaxRetryAfterSecondsWithFallback` to 60.
 
 ## Failover
 

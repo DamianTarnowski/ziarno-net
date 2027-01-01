@@ -7,7 +7,6 @@ namespace Ziarno.Providers;
 /// its own provider the same way. A provider returns a plain <see cref="IChatClient"/> — Ziarno selects the model through
 /// <see cref="ChatOptions.ModelId"/>, and the core adds retries, cost tracking and failover.
 /// </summary>
-[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public interface IZiarnoProvider
 {
     /// <summary>Supported values of <see cref="ProviderOptions.Type"/> (for example <c>AzureOpenAI</c>, <c>OpenAI</c>).</summary>
@@ -57,9 +56,11 @@ public interface IZiarnoProvider
     /// (<see cref="CreateBatchProvider"/>). Checked when the batch client is created (<c>ai.Batch(task)</c>), so that missing support is
     /// a clear <see cref="NotSupportedException"/> with a reason rather than an HTTP error on submission.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     string? BatchUnsupportedReason(ProviderOptions options) => $"a provider of type '{options.Type}' has no Batch API in Ziarno";
 
     /// <summary>The provider's Batch API — called only when <see cref="BatchUnsupportedReason"/> returns null.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     IBatchProvider CreateBatchProvider(ProviderContext context) =>
         throw new NotSupportedException($"A provider of type '{context.Options.Type}' does not support the Batch API.");
 
@@ -67,6 +68,7 @@ public interface IZiarnoProvider
     /// Speech synthesis: what the provider can do (formats, native dialog, SSML, request limits); null — no synthesis. Checked at
     /// startup for the models of <c>Speech:TextToSpeech</c> tasks.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     SpeechCapabilities? TextToSpeechCapabilities(ProviderOptions options) => null;
 
     /// <summary>
@@ -80,6 +82,7 @@ public interface IZiarnoProvider
         throw new NotSupportedException($"A provider of type '{context.Options.Type}' does not support speech synthesis.");
 
     /// <summary>Whether a provider of this type transcribes speech (<see cref="CreateSpeechToTextClient"/>) — checked at startup.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     bool SupportsSpeechToText(ProviderOptions options) => false;
 
     /// <summary>
@@ -95,9 +98,11 @@ public interface IZiarnoProvider
     /// Whether a provider of this type has a moderation classifier (<see cref="CreateModerationProvider"/>) — OpenAI
     /// <c>/v1/moderations</c>; checked when the client is created (<c>ai.ModerationModel(alias)</c>).
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     bool SupportsModeration(ProviderOptions options) => false;
 
     /// <summary>The provider's moderation classifier — called only when <see cref="SupportsModeration"/> returns true.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     IModerationProvider CreateModerationProvider(ProviderContext context) =>
         throw new NotSupportedException($"A provider of type '{context.Options.Type}' has no moderation classifier.");
 
@@ -105,6 +110,7 @@ public interface IZiarnoProvider
     /// Images: what the provider can do (formats, editing, mask, number of images per request); null — no images. Checked at
     /// startup for the models of <c>Images:Tasks</c> tasks.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     ImageCapabilities? ImageCapabilities(ProviderOptions options) => null;
 
     /// <summary>
@@ -142,9 +148,11 @@ public interface IZiarnoProvider
     /// Whether a provider of this type counts input tokens through its own endpoint (<see cref="CreateTokenCountProvider"/>). Without it
     /// the token counter (<c>ai.Tokens(task).CountAsync</c>) returns an estimate with <c>Exact = false</c>.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     bool SupportsTokenCounting(ProviderOptions options) => false;
 
     /// <summary>Exact input token counting — called only when <see cref="SupportsTokenCounting"/> returns true.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     ITokenCountProvider CreateTokenCountProvider(ProviderContext context) =>
         throw new NotSupportedException($"A provider of type '{context.Options.Type}' does not count tokens.");
 
@@ -152,18 +160,21 @@ public interface IZiarnoProvider
     /// Whether a provider of this type supports realtime voice (<see cref="CreateRealtimeClient"/>) — checked at startup, so that a
     /// voice task on a provider without realtime stops startup instead of failing on the first conversation.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     bool SupportsRealtime(ProviderOptions options) => false;
 
     /// <summary>
     /// Provider configuration errors that concern realtime voice only (for example Vertex: Live does not work in the <c>global</c>
     /// location) — checked at startup for providers used in voice tasks; they always stop startup.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     IEnumerable<string> ValidateRealtime(string name, ProviderOptions options) => [];
 
     /// <summary>
     /// Whether the session model transcribes the user's speech itself (Gemini Live: transcription is included in the model's token price) —
     /// a voice task then needs no separate transcription model for this provider (<c>Transcription:Model</c>/<c>Fallback</c>).
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     bool HasBuiltInRealtimeTranscription(ProviderOptions options) => false;
 
     /// <summary>
@@ -180,6 +191,7 @@ public interface IZiarnoProvider
     /// Whether the provider issues credentials for a browser that connects to it directly (ephemeral tokens, SDP exchange).
     /// Vertex does not issue ephemeral tokens, so its models are skipped here.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
     bool SupportsRealtimeBrowser(ProviderOptions options) => false;
 
     /// <summary>Ephemeral tokens, SDP exchange and hang-up for a browser that connects directly.</summary>
@@ -233,7 +245,6 @@ public sealed record RealtimeBrowserRequest(
 }
 
 /// <summary>Everything a provider needs to build a client.</summary>
-[System.Diagnostics.CodeAnalysis.Experimental(ZiarnoDiagnostics.ProviderKit)]
 public sealed record ProviderContext(string Name, ProviderOptions Options, IServiceProvider Services)
 {
     /// <summary>Text setting from <see cref="ProviderOptions.Settings"/>.</summary>

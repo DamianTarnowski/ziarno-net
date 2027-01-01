@@ -6,7 +6,7 @@
 dotnet test tests/Ziarno.Tests
 ```
 
-The [0.3.1 source](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.1) passed 7,582 offline tests on .NET 10 and 7,623 on .NET 11. Counts vary by revision. Once packages are restored, the tests need no network or keys. With the .NET 11 SDK and both runtimes, the command above runs both targets.
+Counts vary by revision. Once packages are restored, the tests need no network or keys. With the .NET 11 SDK and both runtimes, the command above runs both targets.
 
 To exercise just the changes to contact fields and balances, run `dotnet test tests/Ziarno.Tests --filter "FullyQualifiedName~PhoneMaskingTests|FullyQualifiedName~BudgetTests"`. To try the installed package in a clean console project, run the [two masking examples](data-masking.md).
 
@@ -24,6 +24,20 @@ Without this variable the tests are skipped. Each test creates its own schema `z
 
 The SQLite package needs no server. Its tests are among the offline ones.
 
+## Check a release locally
+
+Use the .NET 11 SDK with the .NET 10 and 11 runtimes. From a clean checkout run the solution build and offline tests, then pack the solution into a new directory outside the repository. Record the commit and the hashes of all eight packages and seven symbol archives. For an update, compare the assemblies for each target with the previous stable release before publishing. The generator is an analyzer and needs a consumer build as well.
+
+```sh
+dotnet build Ziarno.slnx -c Release
+dotnet test tests/Ziarno.Tests -c Release --no-build
+dotnet run --project samples/CustomProvider -c Release --no-build
+dotnet run --project samples/AnswerCheck -c Release --no-build -- --measure
+dotnet pack Ziarno.slnx -c Release --no-build -o ../packages
+```
+
+[DocumentCheck](../samples/DocumentCheck/README.md) is separate from the solution so that normal builds do not need preview document libraries.
+
 ## Continuous integration
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pushes and pull requests to `main`. It restores and builds the solution in Release on Ubuntu, then runs `Ziarno.Tests` separately on .NET 10 and .NET 11. `Ziarno.DatabaseTests` follows on both, against a temporary PostgreSQL server that the job starts from the binaries on the runner. The live test project is only compiled. CI calls no model and needs no provider keys.
@@ -34,7 +48,7 @@ The [CI workflow](../.github/workflows/ci.yml) runs on pushes and pull requests 
 
 The core, the four providers and the two database packages have separate `.snupkg` symbol packages on NuGet. Each has a Portable PDB for .NET 10 and .NET 11. The source generator is an analyzer and has no separate symbol package.
 
-Enable the [NuGet symbol server](https://learn.microsoft.com/dotnet/standard/library-guidance/nuget#symbol-packages) and Source Link in your debugger. When you step into Ziarno, Source Link resolves the file at the commit that built the package. For 0.3.1 that is the commit of the tag [v0.3.1](https://github.com/DamianTarnowski/ziarno-net/tree/v0.3.1). Subsequent documentation changes on `main` do not move the release tag.
+Enable the [NuGet symbol server](https://learn.microsoft.com/dotnet/standard/library-guidance/nuget#symbol-packages) and Source Link in your debugger. When you step into Ziarno, Source Link resolves the file at the commit that built the package. For 1.0.0 that is the commit of the tag [v1.0.0](https://github.com/DamianTarnowski/ziarno-net/tree/v1.0.0). Subsequent documentation changes on `main` do not move the release tag.
 
 ## Live tests
 

@@ -287,9 +287,9 @@ public static partial class PiiMasker
         }
 
         // 1. Email (does not cut off a sentence-ending period; full support for Polish letters and punycode).
-        if (options.Email)
+        if (options.Email && result.Contains('@'))
         {
-            if (options.Pesel && result.Contains('@'))
+            if (options.Pesel)
                 result = PeselBeforeEmailPattern().ReplaceWithRetry(result, MaskPesel);
 
             result = EmailPattern().ReplaceWithRetry(result, _ =>
@@ -418,7 +418,7 @@ public static partial class PiiMasker
         {
             // Complete adjacent numbers are separate phones. Keep the original space between them.
             if (phoneField) result = PhoneFieldPattern().ReplaceWithRetry(result, MaskPhones);
-            result = AdjacentPhonePattern().ReplaceWithRetry(result, MaskPhones);
+            result = ReplaceDomesticPhones(result, AdjacentPhonePattern(), MaskPhones, scanPairs: true);
 
             string MaskPhones(Match match)
             {
@@ -494,13 +494,13 @@ public static partial class PiiMasker
         if (options.Phone)
         {
             if (!ReferenceEquals(text, result) && result.Contains('+')) result = CompactPhones(result);
-            result = PolishLandlinePattern().ReplaceWithRetry(result, _ =>
+            result = ReplaceDomesticPhones(result, PolishLandlinePattern(), _ =>
             {
                 Increment(counts, PiiKind.Phone);
                 return substitute?.Invoke(PiiKind.Phone, _.Value) ?? PhonePlaceholder;
             });
 
-            result = PolishGroupedPhonePattern().ReplaceWithRetry(result, m =>
+            result = ReplaceDomesticPhones(result, PolishGroupedPhonePattern(), m =>
             {
                 if (m.Value[0] != '(' && char.IsAsciiDigit(m.Value[2]) && !IsPlausiblePolishGroupedPhone(m.Value))
                 {
@@ -1350,6 +1350,55 @@ public static partial class PiiMasker
         return digits is >= 9 and <= 15;
     }
 
+    // Find possible phone numbers before checking labels, nearby numbers and currencies. The \G anchor
+    // keeps the regex at the candidate's start while preserving the original context. This gives each
+    // candidate its own timeout even after a large column of amounts.
+    private static string ReplaceDomesticPhones(string text, Regex pattern, MatchEvaluator replace, bool scanPairs = false)
+    {
+        StringBuilder? result = null;
+        HashSet<int>? rejected = null;
+        var copied = 0;
+        for (var start = 0; start <= text.Length - 9; start++)
+        {
+            if (start > 0 && char.IsDigit(text[start - 1])) continue;
+            if (!CouldStartPhone(text.AsSpan(start), scanPairs) || rejected?.Remove(start) == true) continue;
+            var match = pattern.MatchWithRetry(text, start);
+            if (!match.Success) continue;
+            if (scanPairs && match.Groups["rejected"].Success)
+            {
+                // A rejected series has no valid ending. Each subsequent number follows a digit and a
+                // space, which rules out PhoneLabelEnd and PhoneBeforeDetail as well. Skip those exact
+                // starts to avoid scanning the same suffix repeatedly. Later passes can still mask
+                // individual numbers.
+                rejected ??= [];
+                foreach (Capture part in match.Groups["phone"].Captures)
+                    if (part.Index != start) rejected.Add(part.Index);
+                continue;
+            }
+
+            result ??= new StringBuilder(text.Length);
+            result.Append(text, copied, start - copied).Append(replace(match));
+            copied = start + match.Length;
+            start = copied - 1;
+        }
+
+        return result is null ? text : result.Append(text, copied, text.Length - copied).ToString();
+
+        static bool CouldStartPhone(ReadOnlySpan<char> tail, bool allowCompact)
+        {
+            // Look for an area code in parentheses or separators in a 2-3-2-2 or 3-3-3 layout.
+            // Nine consecutive digits need a phone label. A decimal fraction rules them out.
+            if (tail[0] == '(') return char.IsAsciiDigit(tail[1]);
+            if (tail[0] is < '1' or > '9') return false;
+            if (Separator(tail[2])) return tail.Length >= 12 && Separator(tail[6]) && Separator(tail[9]);
+            if (Separator(tail[3])) return tail.Length >= 11 && Separator(tail[7]);
+            return allowCompact && !tail[..9].ContainsAnyExceptInRange('0', '9')
+                && !(tail.Length >= 11 && tail[9] is ',' or '.' && char.IsDigit(tail[10]));
+        }
+
+        static bool Separator(char ch) => ch is ' ' or '\u00A0' or '\u202F' or '-';
+    }
+
     private static bool IsPlausiblePolishGroupedPhone(string raw)
     {
         // Reject round millions from Polish financial documents (for example "100 000 000") and numbers starting with 0.
@@ -1449,10 +1498,12 @@ public static partial class PiiMasker
     [GeneratedRegex(@"\A\s*" + PhoneRun, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex PhoneFieldPattern();
 
-    [GeneratedRegex(PhoneLabelEnd + PhoneRun + "|" + @"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")"
+    private const string PhoneSeries = @"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")"
         + @"(?:(?<!\d[ \u00A0\u202F])|(?=\(|[1-9]\d{2}-\d{3}-|[1-9]\d-\d{3}-\d{2}-))"
-        + DomesticPhone + @"(?:[ \u00A0\u202F]" + DomesticPhone + ")+" + BeforeNextGroup + PhoneEnd + AmountEnd
-        + "|" + PhoneBeforeDetail,
+        + DomesticPhone + @"(?:[ \u00A0\u202F]" + DomesticPhone + ")+";
+
+    [GeneratedRegex(@"\G(?:" + PhoneLabelEnd + PhoneRun + "|" + PhoneSeries + BeforeNextGroup + PhoneEnd + AmountEnd
+        + "|" + PhoneBeforeDetail + "|(?<rejected>" + PhoneSeries + "))",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex AdjacentPhonePattern();
 
@@ -1515,7 +1566,7 @@ public static partial class PiiMasker
     // Polish landline phone: (22) 123-45-67, (022) 123-45-67 or 22 123 45 67 / 22-123-45-67. A digit next to a number written with
     // spaces may belong to a larger number; not next to parentheses, and not when it starts a postal code (00-950).
     [GeneratedRegex(
-        ExcludeLabeledCode + @"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")(?:\(0?[1-9]\d\)[ \u00A0\u202F\-]?|(?<!\d[ \u00A0\u202F])[1-9]\d[ \u00A0\u202F\-])\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2}" + BeforeNextGroup + PhoneEnd + @"(?!" + PhoneCurrency + ")",
+        @"\G" + ExcludeLabeledCode + @"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")(?:\(0?[1-9]\d\)[ \u00A0\u202F\-]?|(?<!\d[ \u00A0\u202F])[1-9]\d[ \u00A0\u202F\-])\d{3}[ \u00A0\u202F\-]\d{2}[ \u00A0\u202F\-]\d{2}" + BeforeNextGroup + PhoneEnd + @"(?!" + PhoneCurrency + ")",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex PolishLandlinePattern();
@@ -1523,8 +1574,8 @@ public static partial class PiiMasker
     // Polish phone grouped 3-3-3 (for example 601 234 567 or 601-234-567); excludes amounts with a fraction, a currency or an adjacent digit group
     // (a number written only with hyphens is not an amount, so a house number before it does not matter).
     [GeneratedRegex(
-        ShortNumberAfterPhone + "|"
-        + ExcludeLabeledCode + @"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")(?:[1-9]\d{2}-\d{3}-\d{3}|(?<!\d[ \u00A0\u202F])[1-9]\d{2}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{3}" + BeforeNextGroup + ")" + PhoneEnd + AmountEnd,
+        @"\G(?:" + ShortNumberAfterPhone + "|"
+        + ExcludeLabeledCode + @"(?:(?<![\dA-Za-z+\-])|" + AttachedPhoneLabel + @")(?:[1-9]\d{2}-\d{3}-\d{3}|(?<!\d[ \u00A0\u202F])[1-9]\d{2}[ \u00A0\u202F\-]\d{3}[ \u00A0\u202F\-]\d{3}" + BeforeNextGroup + ")" + PhoneEnd + AmountEnd + ")",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex PolishGroupedPhonePattern();

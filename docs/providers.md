@@ -1,5 +1,7 @@
 # Providers
 
+To register a gateway with its own validation rules, see [Write a chat provider](writing-a-provider.md).
+
 A provider is an entry in `Ziarno:Providers` with a `Type`. You can have several providers of the same type, for example two Azure resources.
 
 | Package and registration | `Type` | Required settings |

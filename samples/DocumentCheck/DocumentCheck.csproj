@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework Condition="'$(ZiarnoTargetFrameworks)' == 'net10.0'">net10.0</TargetFramework>
+    <TargetFramework Condition="'$(ZiarnoTargetFrameworks)' != 'net10.0'">net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Druk" Version="[0.2.0-preview.4]" />
+    <PackageReference Include="Druk.Fonts.Liberation" Version="[0.2.0-preview.4]" />
+    <PackageReference Include="Kadr" Version="[0.1.0-preview.6]" />
+    <PackageReference Include="Skan" Version="[0.1.0-preview.2]" />
+    <ProjectReference Include="../../src/Ziarno/Ziarno.csproj" Condition="'$(ZiarnoPackageVersion)' == ''" />
+    <PackageReference Include="Ziarno" Version="[$(ZiarnoPackageVersion)]" Condition="'$(ZiarnoPackageVersion)' != ''" />
+  </ItemGroup>
+</Project>

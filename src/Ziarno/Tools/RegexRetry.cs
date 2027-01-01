@@ -6,8 +6,9 @@ namespace Ziarno.Tools;
 /// <summary>
 /// Matching with a timeout that survives a paused thread. The timeout of an expression is wall clock time, so on an overloaded server even
 /// a text of a hundred characters exceeded it. In that case only the match is repeated. A text that really takes too long exceeds the
-/// timeout every time and the error reaches the caller, so nothing passes unchecked. Not for expressions with
-/// <see cref="RegexOptions.RightToLeft"/> or <c>\G</c>.
+/// timeout every time and the error reaches the caller, so nothing passes unchecked. For
+/// <see cref="RegexOptions.RightToLeft"/> or <c>\G</c>, retry a single match at an explicit start
+/// position. Iterating over matches assumes an ordinary left-to-right search.
 /// </summary>
 internal static class RegexRetry
 {

@@ -42,6 +42,34 @@ public sealed class ModelRetirementsTests
         Assert.Contains(date, Assert.Single(ModelRetirements.Warnings(Options(model, type), Day(2027, 1, 2))), StringComparison.Ordinal);
 
     [Theory]
+    [InlineData("gpt-4o-audio", "gpt-audio-1.5")]
+    [InlineData("gpt-4o-mini-audio", "gpt-audio-1.5")]
+    [InlineData("gpt-4o-realtime", "gpt-realtime-2.1")]
+    [InlineData("gpt-4o-mini-realtime", "gpt-realtime-2.1-mini")]
+    public void OpenAI_voice_alias_warnings_name_the_correct_successor(string model, string successor)
+    {
+        var date = Day(2027, 1, 20);
+        var options = Options(model);
+        Assert.Empty(ModelRetirements.Warnings(options, date.AddDays(-91)));
+        var warning = Assert.Single(ModelRetirements.Warnings(options, date.AddDays(-90)));
+        Assert.Contains($"({model})", warning, StringComparison.Ordinal);
+        Assert.Contains("2027-01-20 (days left: 90)", warning, StringComparison.Ordinal);
+        Assert.EndsWith($"Successor: {successor}.", warning, StringComparison.Ordinal);
+
+        // Azure and older preview models have separate retirement schedules.
+        ZiarnoOptions[] separateSchedules =
+        [
+            Options(model, OpenAIProvider.AzureType),
+            Options($"{model}-preview"),
+            Options($"{model}-preview-2024-12-17"),
+        ];
+        foreach (var other in separateSchedules)
+        {
+            Assert.DoesNotContain(ModelRetirements.Warnings(other, date), message => message.Contains("2027-01-20", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
     [InlineData("claude-opus-4-6", "Anthropic")]   // "not sooner than" is not a shutdown date
     [InlineData("gemini-3.5-flash", "Vertex")]
     [InlineData("gpt-5.4", "OpenAI")]
